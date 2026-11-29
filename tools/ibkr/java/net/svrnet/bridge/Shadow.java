@@ -23,7 +23,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * Shadow mode: every 5 minutes of each market's session, each of the day's orders in its state (not filled yet: the
  * price's distance above its limit; bought: its move since the buy; both in the share's daily volatilities, at the
  * last finished 5-minute bar) and the action the learnt intraday policy (config/intraday-policy.json, from
- * tools/intraday_policy.py) would take there. Only recorded (history/shadow/MARKET/DATE.jsonl, GET /shadow): no order
+ * tools/intraday_policy.py) would take there. Only recorded (history/shadow/MARKET/DATE.jsonl, in svr-net/eod as
+ * shadow-checks/MARKET/DATE.jsonl; GET /shadow): no order
  * is changed. A market without a policy yet records its states alone.
  */
 final class Shadow {
@@ -205,6 +206,7 @@ final class Shadow {
                 sb.append(Json.write(r)).append('\n');
             }
             Files.writeString(f, sb.toString(), StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            Mirror.file(f, "shadow-checks/" + m + "/" + today + ".jsonl", false);  // in the store too (every 15 minutes, at docker stop)
         } catch (IOException e) {
             Auto.err("shadow " + m + ": not written: " + e.getMessage());
         }
@@ -220,7 +222,12 @@ final class Shadow {
         List<Object> out = new ArrayList<>();
         try {
             Path f = Path.of(Auto.HISTORY, "shadow", m, date + ".jsonl");
-            if (Files.exists(f)) for (String l : Files.readAllLines(f, StandardCharsets.UTF_8)) if (!l.isBlank()) out.add(JsonParse.object(l));
+            String text = Files.exists(f) ? Files.readString(f, StandardCharsets.UTF_8) : null;
+            if (text == null) {  // not here (a new NAS folder): the store's copy
+                byte[] b = Store.TOKEN.isEmpty() ? null : Store.get("shadow-checks/" + m + "/" + date + ".jsonl");
+                if (b != null) text = new String(b, StandardCharsets.UTF_8);
+            }
+            if (text != null) for (String l : text.split("\n")) if (!l.isBlank()) out.add(JsonParse.object(l));
         } catch (IOException | RuntimeException e) {
             out.add(Map.of("status", "unreadable: " + e.getMessage()));
         }

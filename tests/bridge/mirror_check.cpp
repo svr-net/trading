@@ -23,7 +23,7 @@ static void put(const fs::path& p, const std::string& s) {
 int main() {
   using bridge::Mirror;
   const std::string today = "2026-11-29";
-  check(Mirror::kept("history.jsonl", today) && Mirror::kept("buys-on", today) && Mirror::kept("holds-UK.json", today) && Mirror::kept("model-UK-2026-11-27", today), "kept kinds");
+  check(Mirror::kept("history.jsonl", today) && Mirror::kept("buys-on", today) && Mirror::kept("buys-off-markets", today) && Mirror::kept("holds-UK.json", today) && Mirror::kept("model-UK-2026-11-27", today), "kept kinds");
   check(Mirror::kept("state/2026-11-22/UK-open", today) && !Mirror::kept("state/2026-11-21/UK-open", today) && !Mirror::kept("state/x/UK", today), "state marks of 7 days");
   check(!Mirror::kept("ibkr-UK.csv", today) && !Mirror::kept("sub/holds-UK.json", today) && !Mirror::kept("UK.json", today), "not the state");
 
@@ -59,8 +59,38 @@ int main() {
             h[2]["trades"] == bridge::ojson::array({4}) && h[0]["model"] == bridge::ojson::array({3}),
         h.dump());
 
-  const std::string reset = a.reset();
-  check(reset.rfind("archived 3 entries in archive-", 0) == 0 && fs::exists(root / "a/ibkr-UK.csv") && a.emptyHere(), reset);
+  // all data goes to the store: a data file (a shadow day) uploaded at once, then not again within the interval, and at the end
+  std::map<std::string, std::string> stored;
+  const auto save = [&](const std::string& p, const std::string& d) { stored[p] = d; };
+  const std::string sp = "shadow-checks/UK/2026-11-27.jsonl";
+  put(root / "a/shadow/UK/2026-11-27.jsonl", "{\"n\":1}\n");
+  a.file(root / "a/shadow/UK/2026-11-27.jsonl", sp, false);
+  a.uploadFiles(false, save);
+  check(stored[sp] == "{\"n\":1}\n" && a.filesWaiting() == 0, "the shadow day uploaded");
+  std::ofstream(root / "a/shadow/UK/2026-11-27.jsonl", std::ios::app) << "{\"n\":2}\n";
+  a.file(root / "a/shadow/UK/2026-11-27.jsonl", sp, false);
+  a.uploadFiles(false, save);
+  check(stored[sp].size() == 8 && a.filesWaiting() == 1, "not again within the interval");
+  a.uploadFiles(true, save);
+  check(stored[sp] == "{\"n\":1}\n{\"n\":2}\n" && a.filesWaiting() == 0, "all at the end");
+
+  // a reset: the state archived in the store first, then the folder
+  const std::string reset = a.reset(save);
+  std::string archived;
+  for (const auto& [k, v] : stored)
+    if (k.rfind("bridge/archive/", 0) == 0) archived = v;
+  check(reset.rfind("the state archived in the store (bridge/archive/", 0) == 0 && reset.find("archived 4 entries in archive-") != std::string::npos &&
+            bridge::ojson::parse(archived)["files"].size() == 3 && fs::exists(root / "a/ibkr-UK.csv") && a.emptyHere(),
+        reset);
+  const auto refuse = [](const std::string&, const std::string&) { throw std::runtime_error("GitHub answered 503"); };
+  put(root / "a/history.jsonl", "{}\n");
+  bool refused = false;
+  try {
+    a.reset(refuse);
+  } catch (const std::exception& e) {
+    refused = std::string(e.what()).rfind("reset refused", 0) == 0;
+  }
+  check(refused && fs::exists(root / "a/history.jsonl"), "a reset whose archive fails is refused and moves nothing");
 
   put(root / "UK.json", "{\"orders\":[{\"ticker\":\"AAA\",\"limit\":350.0},{\"ticker\":\"BBB\",\"limit\":120.0,\"capital\":1000},{\"ticker\":\"Z\",\"limit\":0}]}");
   ::setenv("ORDERS_FILE_UK", (root / "UK.json").c_str(), 1);
@@ -68,5 +98,5 @@ int main() {
   const auto o = bridge::book::orders("UK");
   check(o["orders"][0]["quantity"] == 1428 && o["orders"][1]["quantity"] == 833 && o["orders"][2]["quantity"] == 0 && o["market"] == "UK" && o["capital"] == 5000.0, o.dump());
   fs::remove_all(root);
-  std::cout << "mirror: the state's files, a snapshot restored only inside the folder, a reset archived; book: history by day and market, share counts; OK\n";
+  std::cout << "mirror: the state's files, a snapshot restored only inside the folder, data files into the store, a reset archived in the store first; book: history by day and market, share counts; OK\n";
 }

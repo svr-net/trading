@@ -1,15 +1,20 @@
 // The bridge's state kept in the private store too (svr-net/eod: bridge/state.json), so the NAS folder is disposable:
 // the Java bridge's Mirror. The order history (history.jsonl), each multi-day book's positions and stops
-// (holds-<MARKET>.json), the buying switch (buys-on), the model checks (model-*) and the step marks of the last 7 days
-// (state/). Uploaded within a minute of any change; at start an empty history folder is restored from it. A reset
-// archives the folder and writes an empty state, so a reset is never undone by a restore. A failed restore holds every
-// upload (the state here would be younger than the store's copy and would overwrite it).
+// (holds-<MARKET>.json), the buying switch (buys-on, buys-off-markets), the model checks (model-*) and the step marks of
+// the last 7 days (state/). Uploaded within a minute of any change; at start an empty history folder is restored from
+// it. A reset archives the state in the store (bridge/archive/<time>.json) and the folder, then writes an empty state:
+// never undone by a restore, nothing lost. A failed restore holds every upload (the state here would be younger than
+// the store's copy and would overwrite it). All data goes to svr-net/eod: the data files that are not the state (the
+// shadow checks' days) go to their own store paths (file, uploadFiles); the NAS folder is only a working copy.
 #pragma once
 
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <format>
+#include <functional>
+#include <map>
+#include <set>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -37,6 +42,56 @@ class Mirror {
 
   void changed() { dirty = true; }
 
+  // A data file here changed: into the store at `storePath` (within STORE_FILE_EVERY seconds, 900; at once when `now`).
+  void file(const std::filesystem::path& here, const std::string& storePath, bool now) {
+    std::lock_guard<std::mutex> l(filesM_);
+    files_[storePath] = here;
+    waiting_.insert(storePath);
+    if (now) sent_.erase(storePath);
+  }
+
+  // Uploads the waiting data files (all when `all`, else those not uploaded within the interval). `put`: the store's
+  // write (the checks' stand-in; else GitHub when the mirror is on).
+  void uploadFiles(bool all, const std::function<void(const std::string&, const std::string&)>& put = {}) {
+    if (!put && (!on || store::token().empty())) return;
+    if (held) return;
+    const long every = std::stol(env("STORE_FILE_EVERY", "900"));
+    std::vector<std::pair<std::string, std::filesystem::path>> due;
+    {
+      std::lock_guard<std::mutex> l(filesM_);
+      const auto now = std::chrono::steady_clock::now();
+      for (const auto& sp : waiting_) {
+        const auto at = sent_.find(sp);
+        if (!all && at != sent_.end() && now - at->second < std::chrono::seconds(every)) continue;
+        due.emplace_back(sp, files_[sp]);
+      }
+      for (const auto& d : due) waiting_.erase(d.first);
+    }
+    for (const auto& [sp, here] : due) {
+      try {
+        const std::string data = csv::slurp(here.string());
+        if (put) put(sp, data);
+        else store::put(sp, data, "bridge " + sp);
+        std::lock_guard<std::mutex> l(filesM_);
+        sent_[sp] = std::chrono::steady_clock::now();
+        filesNote_ = sp + " uploaded " + stamp();
+      } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> l(filesM_);
+        waiting_.insert(sp);
+        filesNote_ = sp + " upload failed (" + e.what() + "): tried again in a minute";
+        std::cerr << "bridge: store file: " << filesNote_ << std::endl;
+      }
+    }
+  }
+  std::string filesNote() {
+    std::lock_guard<std::mutex> l(filesM_);
+    return filesNote_;
+  }
+  std::size_t filesWaiting() {
+    std::lock_guard<std::mutex> l(filesM_);
+    return waiting_.size();
+  }
+
   std::string note() {
     std::lock_guard<std::mutex> l(noteM_);
     return note_;
@@ -51,7 +106,7 @@ class Mirror {
   static bool kept(const std::string& rel, const std::string& today = std::format("{:%F}", std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now()))) {
     std::string f = rel;
     std::replace(f.begin(), f.end(), '\\', '/');
-    if (f == "history.jsonl" || f == "buys-on") return true;
+    if (f == "history.jsonl" || f == "buys-on" || f == "buys-off-markets") return true;
     if (f.find('/') == std::string::npos && ((f.rfind("holds-", 0) == 0 && f.size() > 5 && f.compare(f.size() - 5, 5, ".json") == 0) || f.rfind("model-", 0) == 0))
       return true;
     if (f.rfind("state/", 0) == 0) {
@@ -147,14 +202,28 @@ class Mirror {
   }
 
   // Archives the state here (into archive-<time>/; IBKR's bars stay) and empties the store's copy.
-  std::string reset() {
+  // `put`: the store's write (the checks' stand-in; else GitHub when the mirror is on).
+  std::string reset(const std::function<void(const std::string&, const std::string&)>& put = {}) {
     namespace fs = std::filesystem;
     int n = 0;
     fs::path archive;
+    std::string kept;
     {
       std::lock_guard<std::mutex> l(lock);
       const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-      archive = dir / std::format("archive-{:%Y%m%d-%H%M%S}", now);
+      const std::string at = std::format("{:%Y%m%d-%H%M%S}", now);
+      archive = dir / ("archive-" + at);
+      // the state being reset, kept in the store first: a reset loses nothing (refused when it cannot be kept)
+      if (put || (on && !store::token().empty())) {
+        const std::string path = "bridge/archive/" + at + ".json";
+        try {
+          if (put) put(path, snapshot());
+          else store::put(path, snapshot(), "bridge state archived at a reset " + at);
+        } catch (const std::exception& e) {
+          throw std::runtime_error(std::string("reset refused: the state could not be archived in the store first (") + e.what() + ")");
+        }
+        kept = "the state archived in the store (" + path + "); ";
+      }
       fs::create_directories(archive);
       std::vector<fs::path> move;
       for (const auto& e : fs::directory_iterator(dir)) {
@@ -170,7 +239,7 @@ class Mirror {
     const std::string s = !on || store::token().empty() ? "no copy in the store (mirror off or no EOD_TOKEN)"
                           : ok().value_or(false) && !dirty ? "the store's copy is now empty (" + note() + ")"
                                                            : "the store's copy NOT emptied yet (" + note() + ")";
-    return "archived " + std::to_string(n) + " entries in " + fs::relative(archive, dir).generic_string() + "; " + s;
+    return kept + "archived " + std::to_string(n) + " entries in " + fs::relative(archive, dir).generic_string() + "; " + s;
   }
 
   // After the restore: uploads every minute (held when the restore failed).
@@ -182,6 +251,7 @@ class Mirror {
       for (;;) {
         std::this_thread::sleep_for(std::chrono::seconds(60));
         upload();
+        uploadFiles(false);
       }
     }).detach();
   }
@@ -190,6 +260,11 @@ class Mirror {
   std::mutex noteM_;
   std::string note_ = "not uploaded yet";
   std::optional<bool> ok_;
+  std::mutex filesM_;
+  std::map<std::string, std::filesystem::path> files_;
+  std::map<std::string, std::chrono::steady_clock::time_point> sent_;
+  std::set<std::string> waiting_;
+  std::string filesNote_;
   void setNote(std::optional<bool> ok, const std::string& n) {
     std::lock_guard<std::mutex> l(noteM_);
     ok_ = ok;
