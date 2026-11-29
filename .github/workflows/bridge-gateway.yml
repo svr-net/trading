@@ -10,6 +10,11 @@
 name: IBKR gateway
 on:
   workflow_dispatch:
+    inputs:
+      test:
+        description: "A login test at any time: IB Gateway logs in, the account is read, nothing trades (no automatic markets), 10 minutes"
+        type: boolean
+        default: false
   schedule:
     - cron: '50 5,6,11,16 * * 1-5'   # UTC: the first job at 06:50 London (summer or winter), the next ones queued behind it
 permissions:
@@ -37,6 +42,9 @@ jobs:
           now=$(date +%s); dow=$(TZ=Europe/London date +%u)
           start=$(TZ=Europe/London date -d "today $START" +%s); end=$(TZ=Europe/London date -d "today $END" +%s)
           if [ "$HAS_LOGIN" != true ]; then echo "no TWS_USERID secret yet"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${{ inputs.test }}" = true ]; then  # the login test: no automatic markets, 10 minutes
+            echo "MARKETS=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + 600))" >> "$GITHUB_OUTPUT"; echo "login test: 10 minutes, nothing trades"; exit 0
+          fi
           if [ "$dow" -gt 5 ] || [ "$now" -lt $((start - 600)) ] || [ "$now" -ge $((end - 300)) ]; then echo "outside the window"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; fi
           stop=$((now + 340 * 60)); [ "$stop" -gt "$end" ] && stop=$end
           echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$stop" >> "$GITHUB_OUTPUT"
