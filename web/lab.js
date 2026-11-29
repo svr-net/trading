@@ -1,7 +1,7 @@
 // The Lab (lab.html): the strategy engine compiled to WebAssembly (lab/worker.js) run in this browser on a market's
 // IBKR daily bars from the private store svr-net/eod (ibkr/MARKET/daily/, read with your GitHub token: the prices
 // never leave this device), laid out as the trading desk.
-import { token, dailyCsv, runs, pill } from './eod.js?v=1';
+import { token, dailyCsv, runs, pill } from './eod.js?v=2';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 const NAMES = { UK: 'London (AIM)', EU: 'Amsterdam · Xetra', US: 'New York', APAC: 'Sydney · Singapore', INDEX: 'Xetra ETFs' };
