@@ -134,7 +134,10 @@ function renderAlerts() {
   box.hidden = !(w && w.ok === false && items.length);
   box.replaceChildren(el('b', 'Unexpected at Interactive Brokers'), ...items.map((x) => el('div', x)));
 }
-function renderConn() { pill($('conn'), state.runs); }
+function renderConn() {
+  pill($('conn'), state.runs);
+  if (state.usage) $('conn').title = `GitHub Actions: ${state.usage.minutes} minutes since ${state.usage.since} (the IBKR gateway's runs; free for a public repository)`;
+}
 
 // ---- the selected market: today and the next session
 function renderMarket() {
@@ -408,6 +411,7 @@ $('settings').addEventListener('close', () => {
 let shownRuns = '';
 async function refreshRuns() {
   if (!token()) { state.runs = null; renderConn(); return; }
+  try { state.usage = await eodJson('bridge/cloud/usage.json'); } catch { state.usage = null; }
   try { state.runs = await runs(); } catch (e) { state.runs = null; log(`svr-net/eod not read: ${e.message}`, false); }
   renderConn(); renderMarket();
   const newest = state.runs?.[0]?.at || '';

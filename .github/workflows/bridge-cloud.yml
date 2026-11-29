@@ -20,9 +20,6 @@ on:
       tickers:
         description: "the model's tickers, comma-separated (leftovers, state; empty: the orders file's and the history's)"
         default: ''
-  schedule:
-    - cron: '*/5 * * * 1-5'   # UTC, weekdays; the tick does nothing outside a market's day (no IBKR session then)
-    - cron: '*/5 22-23 * * 0' # Sunday night UTC: Monday's APAC session
 permissions:
   contents: read
 # One IBKR session at a time (a new one takes over the last): the runs wait for each other.

@@ -1,0 +1,108 @@
+# IB Gateway and the bridge on GitHub Actions, with no NAS: the same container the NAS ran (ghcr.io/svr-net/
+# trading-ibkr: IB Gateway, IBC's login, the bridge's day), run in two jobs a weekday that cover the trading window
+# (London 06:45 to 17:30: UK and EU; WINDOW_START/WINDOW_END repository variables to change it). The bridge's state
+# comes back from svr-net/eod at each start and goes there as it changes; every 10 minutes the desk's files
+# (bridge/cloud/: the account, each market's Today, the bridge's actions) are written there when they changed. At the
+# end of each run, this workflow's minutes this month go to bridge/cloud/usage.json and the run's summary.
+# Secrets: TWS_USERID, TWS_PASSWORD (the paper login), EOD_TOKEN. Nothing is printed but outcomes (public logs).
+name: IBKR gateway
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '50 5,6,11 * * 1-5'   # UTC: the first job at 06:50 London (summer or winter), the next queued behind it
+permissions:
+  contents: read
+  packages: read
+  actions: read
+concurrency:
+  group: ibkr-gateway
+  cancel-in-progress: false   # a run started while one holds the day waits, then continues after it
+jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
+      MARKETS: ${{ vars.AUTO_MARKETS || 'UK,EU' }}
+      START: ${{ vars.WINDOW_START || '06:45' }}
+      END: ${{ vars.WINDOW_END || '17:30' }}
+    steps:
+      - name: Inside the window?
+        id: t
+        env:
+          HAS_LOGIN: ${{ secrets.TWS_USERID != '' }}
+        run: |
+          now=$(date +%s); dow=$(TZ=Europe/London date +%u)
+          start=$(TZ=Europe/London date -d "today $START" +%s); end=$(TZ=Europe/London date -d "today $END" +%s)
+          if [ "$HAS_LOGIN" != true ]; then echo "no TWS_USERID secret yet"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$dow" -gt 5 ] || [ "$now" -lt $((start - 600)) ] || [ "$now" -ge $((end - 300)) ]; then echo "outside the window"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; fi
+          stop=$((now + 340 * 60)); [ "$stop" -gt "$end" ] && stop=$end
+          echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$stop" >> "$GITHUB_OUTPUT"
+          echo "running until $(TZ=Europe/London date -d @$stop +%H:%M) London"
+      - uses: docker/login-action@v3
+        if: steps.t.outputs.go
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Start IB Gateway and the bridge
+        if: steps.t.outputs.go
+        env:
+          TWS_USERID: ${{ secrets.TWS_USERID }}
+          TWS_PASSWORD: ${{ secrets.TWS_PASSWORD }}
+        run: |
+          set -eu
+          key=$(openssl rand -hex 16); echo "::add-mask::$key"; echo "KEY=$key" >> "$GITHUB_ENV"
+          mkdir -p tls history
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout tls/key.pem -out tls/cert.pem -subj /CN=localhost 2>/dev/null
+          docker run -d --name ibkr -e TWS_USERID -e TWS_PASSWORD -e TRADING_MODE=paper -e BRIDGE_KEY="$key" -e EOD_TOKEN \
+            -e AUTO_MARKETS="$MARKETS" -e TZ=Europe/London -v "$PWD/tls:/certs:ro" -e TLS_SRC_CERT=/certs/cert.pem -e TLS_SRC_KEY=/certs/key.pem \
+            -v "$PWD/history:/data/history" -p 127.0.0.1:8765:8765 ghcr.io/svr-net/trading-ibkr:latest > /dev/null
+          for i in $(seq 1 60); do
+            g=$(curl -sk https://127.0.0.1:8765/status | jq -r '.gateway // empty' 2>/dev/null || true)
+            [ "$g" = true ] && { echo "IB Gateway logged in"; exit 0; }
+            sleep 10
+          done
+          echo "IB Gateway did not log in within 10 minutes"; docker logs ibkr 2>&1 | grep -iE 'login|2fa|second factor|error' | sed -E 's/[0-9]{6,}/#/g' | tail -5; exit 1
+      - name: The day (the desk's files every 10 minutes)
+        if: steps.t.outputs.go
+        run: |
+          get() { curl -sk --max-time 60 -H "X-Bridge-Key: $KEY" "https://127.0.0.1:8765$1"; }
+          put() {  # path, file: into svr-net/eod when it changed (the "at" and "age" fields aside)
+            new=$(jq -cS 'del(.at, .age)' "$2" 2>/dev/null) || return 0
+            [ -f "$2.last" ] && [ "$new" = "$(cat "$2.last")" ] && return 0
+            api=https://api.github.com/repos/svr-net/eod/contents/$1
+            sha=$(curl -s -H "Authorization: Bearer $EOD_TOKEN" "$api" | jq -r '.sha // empty')
+            jq -n --arg m "bridge $1" --arg c "$(base64 -w0 "$2")" --arg s "$sha" '{message: $m, content: $c} + (if $s == "" then {} else {sha: $s} end)' |
+              curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $EOD_TOKEN" "$api" -d @- | grep -q '^20' && echo "$new" > "$2.last"
+          }
+          now() { date -u +%FT%TZ; }
+          while [ "$(date +%s)" -lt "${{ steps.t.outputs.stop }}" ]; do
+            docker inspect -f '{{.State.Running}}' ibkr | grep -q true || { echo "the container stopped"; exit 1; }
+            get /portfolio | jq --arg at "$(now)" '{at: $at, account: (.account // {}), positions: (.positions // [])}' > account.json && put bridge/cloud/account.json account.json
+            for m in $(echo "$MARKETS" | tr ',' ' '); do
+              get "/trades?market=$m" | jq --arg at "$(now)" '. + {at: $at}' > "state-$m.json" && put "bridge/cloud/$m/state.json" "state-$m.json"
+            done
+            get /status | jq -c '.last // [] | .[]' | while read -r a; do
+              w=$(echo "$a" | jq -r .when); echo "$a" | jq -c --arg at "$(date -u -d "$w" +%FT%TZ 2>/dev/null || now)" '{at: $at, step: .action, market, ok, summary}'
+            done | jq -s '.' > runs.json && put bridge/cloud/runs.json runs.json
+            sleep 600
+          done
+      - name: Stop (the bridge's last state to svr-net/eod)
+        if: always() && steps.t.outputs.go
+        run: docker stop -t 120 ibkr > /dev/null 2>&1 || true
+      - name: This workflow's minutes this month
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          since=$(date -u +%Y-%m-01)
+          mins=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/runs?created=>=$since&per_page=100" |
+            jq '[.workflow_runs[] | select(.run_started_at and .updated_at) | ((.updated_at | fromdate) - (.run_started_at | fromdate)) / 60] | add // 0 | floor')
+          echo "IBKR gateway: $mins minutes of GitHub Actions since $since (free for a public repository)" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ -n "$EOD_TOKEN" ] || exit 0
+          jq -n --arg m "$since" --argjson n "$mins" --arg at "$(date -u +%FT%TZ)" '{at: $at, since: $m, minutes: $n}' > usage.json
+          api=https://api.github.com/repos/svr-net/eod/contents/bridge/cloud/usage.json
+          sha=$(curl -s -H "Authorization: Bearer $EOD_TOKEN" "$api" | jq -r '.sha // empty')
+          jq -n --arg c "$(base64 -w0 usage.json)" --arg s "$sha" '{message: "bridge usage", content: $c} + (if $s == "" then {} else {sha: $s} end)' |
+            curl -s -o /dev/null -X PUT -H "Authorization: Bearer $EOD_TOKEN" "$api" -d @-
