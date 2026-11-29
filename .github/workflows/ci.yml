@@ -129,6 +129,10 @@ jobs:
         env:
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
         run: node web/tests/e2e.mjs
+      - name: Browser test of the trading desk and the Lab (their data from svr-net/eod, against a scripted GitHub API)
+        env:
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
+        run: node web/tests/desk.mjs
       - uses: actions/download-artifact@v4
         with:
           name: site

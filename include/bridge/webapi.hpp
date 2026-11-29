@@ -335,6 +335,22 @@ class WebApi : public Broker {
     return out;
   }
 
+  // The account's values (portfolio/{account}/summary) by the socket client's names ("NetLiquidation:GBP", ...).
+  std::map<std::string, std::string> accountValues() {
+    static const std::map<std::string, std::string> names{{"netliquidation", "NetLiquidation"}, {"totalcashvalue", "TotalCashValue"},
+                                                          {"grosspositionvalue", "GrossPositionValue"}, {"unrealizedpnl", "UnrealizedPnL"},
+                                                          {"realizedpnl", "RealizedPnL"}, {"buyingpower", "BuyingPower"}};
+    std::map<std::string, std::string> out;
+    const json r = call("GET", "portfolio/" + account_ + "/summary");
+    for (const auto& [k, name] : names) {
+      if (!r.contains(k) || !r[k].is_object()) continue;
+      const json& v = r[k];
+      const std::string cur = webapi::strAt(v, {"currency"});
+      out[name + (cur.empty() ? "" : ":" + cur)] = std::to_string(webapi::numAt(v, {"amount"}));
+    }
+    return out;
+  }
+
   // --- orders
   std::vector<Ord> openOrders() override {
     std::vector<Ord> out;

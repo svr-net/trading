@@ -1,5 +1,7 @@
 // The Lab (lab.html): the strategy engine compiled to WebAssembly (lab/worker.js) run in this browser on a market's
-// daily bars from the bridge (GET /bars.csv, keyed: the prices never leave this device), laid out as the trading desk.
+// IBKR daily bars from the private store svr-net/eod (ibkr/MARKET/daily/, read with your GitHub token: the prices
+// never leave this device), laid out as the trading desk.
+import { token, dailyCsv, runs, pill } from './eod.js?v=1';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 const NAMES = { UK: 'London (AIM)', EU: 'Amsterdam · Xetra', US: 'New York', APAC: 'Sydney · Singapore', INDEX: 'Xetra ETFs' };
@@ -15,8 +17,6 @@ const STRATEGIES = [
 ];
 const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
-const bridgeUrl = () => stored('bridgeUrl', 'http://127.0.0.1:8765').replace(/\/+$/, '');
-const bridgeKey = () => stored('bridgeKey');
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
 const pct = (x, d = 1) => (x == null || Number.isNaN(+x) ? '–' : `${x >= 0 ? '+' : ''}${(100 * x).toFixed(d)}%`);
 const tone = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
@@ -109,14 +109,14 @@ function showResult(data) {
 $('run').addEventListener('click', async () => {
   const M = market, status = $('status'), btn = $('run');
   clearResult();
-  if (!bridgeKey()) { status.textContent = 'Set your bridge on the Trading desk first (☰ → Today, then Bridge): the bars come from your IBKR account.'; return; }
+  if (!token()) { status.textContent = 'Set your GitHub token on the Trading desk first (☰ → Data): the bars are in svr-net/eod.'; return; }
   btn.disabled = true;
-  status.textContent = 'Fetching the bars from your bridge…';
+  status.textContent = 'Fetching the bars from svr-net/eod…';
   let csv;
   try {
-    const r = await fetch(`${bridgeUrl()}/bars.csv?market=${encodeURIComponent(M)}`, { headers: { 'X-Bridge-Key': bridgeKey() } });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
-    csv = new Uint8Array(await r.arrayBuffer());
+    const text = await dailyCsv(M);
+    if (!text) throw new Error(`no IBKR daily bars for ${M} in svr-net/eod yet`);
+    csv = new TextEncoder().encode(text);
   } catch (e) {
     status.textContent = `No bars: ${e.message}.`;
     btn.disabled = false;
@@ -144,20 +144,15 @@ $('run').addEventListener('click', async () => {
   worker.postMessage({ csv, args, env: {}, files, gpu: !!full }, [csv.buffer]);
 });
 
-// ---- the menu and the bridge's status
+// ---- the menu and the bridge's last run
 function menuOpen(on) { $('menu-list').hidden = !on; $('menu-toggle').setAttribute('aria-expanded', on ? 'true' : 'false'); }
 $('menu-toggle').addEventListener('click', (e) => { e.stopPropagation(); menuOpen($('menu-list').hidden); });
 document.addEventListener('click', (e) => { if (!e.target.closest('.menu')) menuOpen(false); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menuOpen(false); });
 async function status() {
-  const c = $('conn');
-  if (!bridgeKey()) { c.dataset.state = 'bad'; c.textContent = 'Set your bridge on the desk'; return; }
-  try {
-    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 4000);
-    const s = await fetch(`${bridgeUrl()}/status`, { signal: ctl.signal }).then((r) => r.json());
-    c.dataset.state = s.gateway ? 'ok' : 'bad';
-    c.textContent = s.gateway ? `IBKR connected · bridge ${s.version}` : 'IB Gateway not answering';
-  } catch { c.dataset.state = 'bad'; c.textContent = 'Bridge not answering'; }
+  let list = null;
+  if (token()) try { list = await runs(); } catch { list = null; }
+  pill($('conn'), list);
 }
 
 fetch('data/strategies.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((x) => { index = x; renderMarkets(); renderChoices(); });

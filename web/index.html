@@ -18,10 +18,10 @@
       <div class="menu">
         <button type="button" id="menu-toggle" aria-expanded="false" aria-controls="menu-list"><span class="burger" aria-hidden="true">☰</span> <span id="menu-current">Orders</span></button>
         <nav class="views" id="menu-list" aria-label="Sections" hidden>
-          <a class="menu-link" href="desk.html"><b>Trading desk</b><small>Your account and trading: today, every market, history (needs your bridge)</small></a>
+          <a class="menu-link" href="desk.html"><b>Trading desk</b><small>Your account and trading: today, every market, history (from svr-net/eod)</small></a>
           <button type="button" data-view="orders"><b>Orders</b><small>The model's next-session picks, why, and their chances</small></button>
           <button type="button" data-view="backtest"><b>Backtest</b><small>How the strategy did in the past</small></button>
-          <a class="menu-link" href="lab.html"><b>Lab</b><small>Run the strategies on this device, on your bridge's bars</small></a>
+          <a class="menu-link" href="lab.html"><b>Lab</b><small>Run the strategies on this device, on IBKR's bars from svr-net/eod</small></a>
           <button type="button" data-view="about"><b>About</b><small>How it works</small></button>
         </nav>
       </div>
@@ -52,20 +52,6 @@
     </div>
   </section>
 
-  <section class="view" id="view-results" hidden aria-labelledby="results-title">
-    <h2 id="results-title">Your results</h2>
-    <p class="muted" id="results-empty">Connect your bridge under <a href="#broker" data-go="broker">Broker</a> to see your orders and fills here.</p>
-    <div id="today-box" hidden>
-      <h3>Today at Interactive Brokers <button type="button" id="today-refresh" class="small">Refresh</button></h3>
-      <p class="today-summary" id="today-summary"></p>
-      <div class="table-scroll"><table id="today"></table></div>
-      <p class="hint" id="today-hint">Live from your account through the bridge, refreshed every minute while this page is open. <b>Trade</b>: the shares bought (“160 of 3144” when only part of the order bought) and the average price paid, then the average sale price, or IBKR's current price for shares still held. UK prices are in pence. <b>Profit</b>: from the fills, after the commissions IBKR has reported, plus the open profit on shares still held.</p>
-    </div>
-    <h3 id="history-title" hidden>Day by day</h3>
-    <p class="muted" id="broker-summary"></p>
-    <div id="broker-history" class="days"></div>
-    <p class="hint"><b>Return (model)</b>: your trade's return after costs, and what the model expected for it. <b>Paid vs model</b>: how much more (red) or less (green) you paid than the price the model assumed. <b>Profit (fees)</b>: Interactive Brokers' realised profit and the commissions.</p>
-  </section>
 
   <section class="view" id="view-backtest" hidden aria-labelledby="past-title">
     <h2 id="past-title">How the strategy did in the past</h2>
@@ -79,45 +65,7 @@
     <p class="hint">A simulation of the strategy's book over the past years, every decision made only from what was known at the time, <b>before any cost</b> (the costs come off the next day's orders only). It is likely optimistic: the share lists are today's (companies that failed are missing), and no commission or tax is taken. Your own results are what counts.</p>
   </section>
 
-  <section class="view" id="view-broker" hidden aria-labelledby="broker-title">
-    <h2 id="broker-title">Account at Interactive Brokers <button type="button" id="portfolio-refresh" class="small">Refresh</button></h2>
-    <div class="watch-alert" id="account-watch" hidden></div>
-    <p class="muted" id="portfolio-summary">Connect your bridge below to see your whole account here.</p>
-    <div class="tiles" id="portfolio-account"></div>
-    <div class="table-scroll"><table id="portfolio"></table></div>
-    <p class="hint">Every position in the account, in any market, whether the strategy bought it or not, live from IBKR through the bridge (refreshed every minute while this section is open). <b>Value</b>: shares times IBKR's current price, in the share's currency. <b>Open profit</b>: against the average cost. UK prices are in pence.</p>
 
-    <h3>Today's orders</h3>
-    <div id="account-market-slot"></div>
-    <p class="muted" id="broker-status">Looking for your bridge…</p>
-    <div class="table-scroll"><table id="broker-orders"></table></div>
-    <div class="broker-actions">
-      <button type="button" id="broker-dry">Check (dry run)</button>
-      <button type="button" id="broker-place">Place orders</button>
-      <button type="button" id="broker-close">Close at the close</button>
-      <button type="button" id="broker-liquidate">Sell leftovers now</button>
-      <button type="button" id="broker-report">Record results</button>
-      <button type="button" id="broker-diag">Diagnostics</button>
-    </div>
-    <pre id="broker-log" class="broker-log"></pre>
-    <div class="table-scroll"><table id="broker-checks"></table></div>
-
-    <details class="fold" id="bridge-settings">
-      <summary>Bridge settings</summary>
-      <div class="broker-key"><label for="broker-url">Address</label> <input id="broker-url" type="url" autocomplete="off" placeholder="https://your-bridge:8765"></div>
-      <div class="broker-key"><label for="broker-key">Key</label> <input id="broker-key" type="password" autocomplete="off" placeholder="the BRIDGE_KEY of your bridge"> <button type="button" id="broker-save">Save</button></div>
-    </details>
-  </section>
-
-  <section class="view" id="view-lab" hidden aria-labelledby="lab-title">
-    <h2 id="lab-title">Lab: the strategies on this device</h2>
-    <p class="hint">The same strategy engine as the evening scan, compiled to WebAssembly and run here, in a background thread, on this market's daily bars from your Interactive Brokers account (through your bridge; the prices stay on this device). Choose a strategy and run it: its backtest (before costs) and the orders it would place next (costs applied at the end). IBKR's bars go back about two years and a strategy needs one of them to start, so the backtest is shorter than the scan's, which uses up to nine.</p>
-    <div class="lab-switches" id="lab-switches"></div>
-    <div class="broker-actions"><button type="button" id="lab-run">Run the strategy</button> <span class="muted" id="lab-status"></span></div>
-    <div class="verdict" id="lab-verdict"></div>
-    <div class="table-scroll"><table id="lab-orders"></table></div>
-    <pre class="broker-log" id="lab-log" hidden></pre>
-  </section>
 
   <section class="view" id="view-about" hidden aria-labelledby="about-title">
     <h2 id="about-title">How it works</h2>
@@ -140,6 +88,6 @@
   <div class="legend" id="ohlc-legend"></div>
   <p class="hint">Daily bars from your Interactive Brokers account, through your bridge: shown only here, never published. <b>Bollinger bands</b>: the 20-day mean and 2 standard deviations either side. <b>PSAR</b>: the dots, under the price in a rise, over it in a fall (0.02 a step, at most 0.2). <b>Buy cap</b>: the most this order pays in the opening auction. <b>Stop</b>: its stop today (the PSAR's level), from the last close. 3M to 2Y: the sessions shown (a line for the close once the candles would be too thin).</p>
 </dialog>
-<script type="module" src="app.js?v=85"></script>
+<script type="module" src="app.js?v=86"></script>
 </body>
 </html>

@@ -1,20 +1,21 @@
 # The bridge with no NAS: the day's order steps on IBKR's Web API (apps/ofm_bridge.cpp), with OAuth 1.0a keys kept
 # as this repository's secrets (IBKR_CONSUMER_KEY, IBKR_ACCESS_TOKEN, IBKR_ACCESS_TOKEN_SECRET, IBKR_SIGNATURE_KEY,
 # IBKR_ENCRYPTION_KEY, IBKR_DH_PRIME; tools/ibkr/oauth-keys.sh makes them). What it records goes to svr-net/eod
-# (EOD_TOKEN). The logs are public: the program prints counts and outcomes only. Started by hand for now (check first);
-# the schedule follows once the check passes against the paper account.
+# (EOD_TOKEN, under bridge/cloud/). The logs are public: the program prints outcomes only; the details go to the store.
+# Started by hand or from the desk (its buttons dispatch this workflow); the schedule follows once the check passes
+# against the paper account.
 name: Bridge (cloud)
 on:
   workflow_dispatch:
     inputs:
       step:
-        description: 'check | leftovers | close | report | state'
+        description: 'check | account | state | hold-place | hold-protect | hold-close | hold-liquidate | hold-record | leftovers | leftovers-check | close | report'
         default: check
       market:
         description: 'UK | EU | US | APAC | INDEX (not for check)'
         default: UK
       tickers:
-        description: "the model's tickers, comma-separated (leftovers, state)"
+        description: "the model's tickers, comma-separated (leftovers, state; empty: the orders file's and the history's)"
         default: ''
 permissions:
   contents: read
@@ -47,8 +48,15 @@ jobs:
           TICKERS: ${{ inputs.tickers }}
         run: |
           case "$STEP" in
-            check) build/ofm_bridge check ;;
+            check|account) build/ofm_bridge "$STEP" ;;
             close|report) build/ofm_bridge "$STEP" "$MARKET" ;;
             leftovers|state) build/ofm_bridge "$STEP" "$MARKET" "$TICKERS" ;;
+            leftovers-check) build/ofm_bridge leftovers "$MARKET" "$TICKERS" --check ;;
+            hold-place|hold-protect|hold-close|hold-liquidate|hold-record) build/ofm_bridge hold "${STEP#hold-}" "$MARKET" ;;
             *) echo "unknown step $STEP"; exit 2 ;;
+          esac
+          # after a step that trades, the desk's Today and the account follow
+          case "$STEP" in
+            check|account|state) ;;
+            *) build/ofm_bridge state "$MARKET" "$TICKERS" || true; build/ofm_bridge account || true ;;
           esac
