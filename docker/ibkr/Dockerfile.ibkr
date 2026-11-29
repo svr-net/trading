@@ -49,6 +49,37 @@ COPY --from=java /opt/twsapi/source/javaclient /javaclient
 FROM scratch AS cppclient-src
 COPY --from=java /opt/twsapi/source/cppclient /cppclient
 
+# --- The C++ bridge (src/bridge, include/bridge) on IBKR's C++ client --------------------------------------------
+# Its libraries, each in its own cached layer: protobuf exactly 3.12 (IBKR's generated code needs it), Intel's decimal
+# library (as IBKR's Intel_lib_build.txt builds it) and IBKR's client. Then the bridge and its checks (the hold book,
+# the day's steps, IBKR's connection without a gateway): the stage is made only when they pass. CI builds it on every
+# pull request (ci.yml, bridge-cpp); the NAS's image does not carry it until it replaces the Java bridge.
+FROM ubuntu:24.04 AS cppdeps
+RUN apt-get update && apt-get install --no-install-recommends --yes g++ make cmake ninja-build curl ca-certificates \
+      nlohmann-json3-dev tzdata && rm -rf /var/lib/apt/lists/*
+ARG PROTOBUF_URL=https://github.com/protocolbuffers/protobuf/releases/download/v3.12.4/protobuf-cpp-3.12.4.tar.gz
+RUN set -e; mkdir -p /tmp/pb /opt/pb/lib /opt/pb/include; curl -fsSL "$PROTOBUF_URL" | tar xz -C /tmp/pb --strip-components 1; \
+    cmake -S /tmp/pb/cmake -B /tmp/pb-build -G Ninja -DCMAKE_BUILD_TYPE=Release -Dprotobuf_BUILD_TESTS=OFF \
+      -Dprotobuf_BUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_CXX_FLAGS=-w > /dev/null; \
+    cmake --build /tmp/pb-build --target libprotobuf > /dev/null; \
+    cp /tmp/pb-build/libprotobuf.a /opt/pb/lib/ && cp -r /tmp/pb/src/google /opt/pb/include/ && rm -rf /tmp/pb /tmp/pb-build
+ARG BID_URL=https://www.netlib.org/misc/intel/IntelRDFPMathLib20U2.tar.gz
+RUN set -e; mkdir -p /tmp/bid /opt/bid; curl -fsSL "$BID_URL" | tar xz -C /tmp/bid --strip-components 1; \
+    cd /tmp/bid/LIBRARY && make -s CC=gcc CALL_BY_REF=0 GLOBAL_RND=0 GLOBAL_FLAGS=0 UNCHANGED_BINARY_FLAGS=0 _CFLAGS_OPT=-fPIC > /dev/null 2>&1; \
+    cp libbid.a /opt/bid/ && rm -rf /tmp/bid
+COPY --from=java /opt/twsapi/source/cppclient/client /opt/twsapi-client
+
+FROM cppdeps AS cppbridge
+WORKDIR /src
+COPY CMakeLists.txt ./
+COPY include/ include/
+COPY src/ src/
+COPY tests/bridge/ tests/bridge/
+RUN mkdir -p apps strategies backends && touch apps/ofm_strategy.cpp apps/ofm_anmc.cpp \
+ && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTWSAPI_DIR=/opt/twsapi-client -DPROTOBUF_DIR=/opt/pb -DBID_LIB=/opt/bid/libbid.a > /dev/null \
+ && cmake --build build --target bridge_ib_check bridge_holds_check bridge_steps_check \
+ && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check
+
 # --- The container --------------------------------------------------------------------------------------------
 # IB Gateway and IBC come from this image; only what the container runs is kept (slim-rootfs.sh): the image is the
 # last stage, FROM scratch: IB Gateway (its own Java runtime), IBC, the bridge, bash, busybox, Xvfb, openssl, curl,
