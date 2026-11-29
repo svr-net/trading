@@ -90,11 +90,12 @@
   <form method="dialog" class="settings-form">
     <h2>Data</h2>
     <p class="muted small">The bridge runs on GitHub Actions and keeps everything in the private store svr-net/eod. A fine-grained GitHub token reads it: repository access svr-net/eod (Contents: read) and svr-net/trading (Actions: read and write, so the buttons can start the bridge). It is kept in this browser only.</p>
-    <label>GitHub token <input id="set-token" type="password" autocomplete="off" placeholder="github_pat_…"></label>
+    <label>GitHub token <input id="set-token" type="password" autocomplete="new-password" placeholder="github_pat_…"></label>
+    <p class="small"><button type="button" id="set-test" class="ghost">Test</button> <span id="set-result" class="muted"></span></p>
     <div class="actions"><button value="cancel" class="ghost">Cancel</button><button id="set-save" value="save" class="primary">Save</button></div>
   </form>
 </dialog>
 
-<script src="desk.js?v=6" type="module"></script>
+<script src="desk.js?v=8" type="module"></script>
 </body>
 </html>

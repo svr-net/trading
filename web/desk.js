@@ -3,7 +3,7 @@
 // the runs and the history; shadow-checks/; ibkr/ daily bars), read here with your GitHub token (kept in this browser
 // only, never in the page). The buttons start the bridge's workflow (Bridge (cloud), svr-net/trading). The next
 // session's trades and their chances come from the page's published results (data/<market>.json, no prices).
-import { token, setToken, eod, eodJson, eodLines, eodList, dispatch, runs, ago, pill } from './eod.js?v=2';
+import { token, setToken, eod, eodJson, eodLines, eodList, dispatch, runs, ago, pill, testToken } from './eod.js?v=3';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 // Each market's regular session in its own time zone (the bridge trades the opening and the closing auction).
@@ -101,13 +101,17 @@ function renderAccount() {
   const box = $('account');
   box.replaceChildren();
   const acct = state.portfolio?.account || {};
-  const pick = (k) => Object.entries(acct).find(([key]) => key.startsWith(`${k}:`) && !key.endsWith(':BASE')) || Object.entries(acct).find(([key]) => key === k || key.startsWith(`${k}:`));
+  // the profits are IBKR's ledger totals in the base currency ($LEDGER-UnrealizedPnL:BASE); the others in the account's currency
+  const pick = (k) => (/PnL/.test(k) && Object.entries(acct).find(([key]) => key === `$LEDGER-${k}:BASE`))
+    || Object.entries(acct).find(([key]) => key.startsWith(`${k}:`) && !key.endsWith(':BASE')) || Object.entries(acct).find(([key]) => key === k || key.startsWith(`${k}:`));
   const tiles = [['NetLiquidation', 'Net liquidation'], ['TotalCashValue', 'Cash'], ['GrossPositionValue', 'In positions'], ['UnrealizedPnL', 'Open profit'], ['RealizedPnL', 'Realised today'], ['BuyingPower', 'Buying power']];
   for (const [k, label] of tiles) {
     const hit = pick(k);
     const t = el('div', null, 'tile');
     const v = hit ? +hit[1] : null;
-    t.append(el('span', label, 'k'), el('span', hit ? num(v) : '–', `v ${/PnL/.test(k) ? tone(v) : ''}`), el('span', hit && hit[0].includes(':') ? hit[0].split(':')[1] : '', 's'));
+    const cur = hit && hit[0].includes(':') ? hit[0].split(':')[1] : '';
+    const base = Object.keys(acct).find((key) => key.startsWith('NetLiquidation:') && !key.endsWith(':BASE'))?.split(':')[1] || '';
+    t.append(el('span', label, 'k'), el('span', hit ? num(v) : '–', `v ${/PnL/.test(k) ? tone(v) : ''}`), el('span', cur === 'BASE' ? base : cur, 's'));
     box.append(t);
   }
 }
@@ -399,6 +403,10 @@ function renderHistory() {
 
 // ---- settings
 $('settings-open').addEventListener('click', () => { menuOpen(false); $('set-token').value = token(); $('settings').showModal(); });
+$('set-test').addEventListener('click', async () => {
+  $('set-result').textContent = 'Asking GitHub…';
+  $('set-result').textContent = await testToken(($('set-token').value || '').trim());
+});
 $('settings').addEventListener('close', () => {
   if ($('settings').returnValue !== 'save') return;
   setToken($('set-token').value.trim());

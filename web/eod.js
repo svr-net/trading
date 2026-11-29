@@ -65,3 +65,20 @@ export function pill(c, list, why = '') {
   c.dataset.state = !last ? 'unknown' : last.ok ? 'ok' : 'bad';
   c.textContent = last ? `bridge ${last.ok ? 'ran' : 'failed'} ${last.step}${last.market ? ` ${last.market}` : ''} · ${ago(last.at)}` : 'the bridge has not run yet';
 }
+
+// What GitHub says about a key: whose it is, and whether it reads svr-net/eod (for the desk's Test).
+export async function testToken(t) {
+  const h = { Authorization: `Bearer ${t}`, Accept: 'application/vnd.github+json' };
+  const shown = t ? `${t.slice(0, 11)}…${t.slice(-4)} (${t.length} characters)` : 'no key';
+  if (!t) return `${shown}: paste the key first`;
+  if (!/^(github_pat_|ghp_)/.test(t)) return `${shown}: this is not a GitHub key (they start github_pat_ or ghp_); a saved password may have been filled in`;
+  let who;
+  try {
+    const u = await fetch(`${GH.replace('repos/', '')}user`, { headers: h, cache: 'no-store' });
+    if (u.status === 401) return `${shown}: GitHub does not accept this key (mistyped, cut short, expired or deleted)`;
+    who = u.ok ? (await u.json()).login : `GitHub answered ${u.status}`;
+  } catch { return `${shown}: GitHub could not be reached`; }
+  const r = await fetch(`${GH}svr-net/eod/contents/bridge/cloud/runs.json`, { headers: h, cache: 'no-store' });
+  if (r.ok) return `${shown}: OK, ${who}'s key reads svr-net/eod`;
+  return `${shown}: ${who}'s key is valid but cannot read svr-net/eod (GitHub answered ${r.status}): give it Repository access to eod with Contents: read`;
+}

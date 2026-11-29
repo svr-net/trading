@@ -28,7 +28,7 @@ const now = new Date().toISOString();
 const month = today.slice(0, 7);
 const files = {
   'bridge/cloud/runs.json': JSON.stringify([{ at: now, step: 'hold place', market: 'UK', ok: true, summary: 'UK multi-day book (place): 2 held', lines: [] }]),
-  'bridge/cloud/account.json': JSON.stringify({ at: now, account: { 'NetLiquidation:GBP': '10234.5', 'TotalCashValue:GBP': '6000' },
+  'bridge/cloud/account.json': JSON.stringify({ at: now, account: { 'NetLiquidation:GBP': '10234.5', 'TotalCashValue:GBP': '6000', '$LEDGER-UnrealizedPnL:BASE': '15.25', '$LEDGER-UnrealizedPnL:EUR': '3' },
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }] }),
   [`shadow-checks/UK/${today}.jsonl`]: `${JSON.stringify({ ticker: 'AAA', time: '10:05', status: 'bought', moveSigma: 0.4, action: 'hold', policy: 'learnt 2026-11-20' })}\n`,
@@ -48,11 +48,12 @@ await ctx.route('**/*', async (route) => {
   if (u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com') return route.fulfill({ status: 200, body: '' });
   if (u.hostname !== 'api.github.com') { outside.push(u.href); return route.abort(); }
   const auth = route.request().headers().authorization;
-  if (auth !== 'Bearer test-token') return route.fulfill({ status: 401, body: '{}' });
+  if (auth !== 'Bearer test-token' && auth !== 'Bearer github_pat_test0000') return route.fulfill({ status: 401, body: '{}' });
   if (u.pathname === '/repos/svr-net/trading/actions/workflows/bridge-cloud.yml/dispatches') {
     dispatched.push(JSON.parse(route.request().postData()));
     return route.fulfill({ status: 204, body: '' });
   }
+  if (u.pathname === '/user') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ login: 'tester' }) });
   const p = u.pathname.replace('/repos/svr-net/eod/contents/', '');
   if (p === 'ibkr/UK/daily') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ name: `${month}.csv` }]) });
   if (p in files) return route.fulfill({ status: 200, contentType: 'text/plain', body: files[p] });
@@ -71,7 +72,7 @@ await step('the pill: the bridge\'s last run', async () => {
   await page.waitForFunction(() => /bridge ran hold place UK/.test(document.getElementById('conn').textContent), null, { timeout: 15000 });
 });
 await step('the account and positions from bridge/cloud/account.json', async () => {
-  await page.waitForFunction(() => /10,234\.50/.test(document.getElementById('account').textContent) && /AAA/.test(document.getElementById('positions').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /10,234\.50/.test(document.getElementById('account').textContent) && /15\.25GBP/.test(document.getElementById('account').textContent.replace(/\s/g, '')) && /AAA/.test(document.getElementById('positions').textContent), null, { timeout: 15000 });
 });
 await step('Today from bridge/cloud/UK/state.json', async () => {
   await page.waitForFunction(() => /bought, held/.test(document.getElementById('today').textContent), null, { timeout: 15000 });
@@ -93,6 +94,16 @@ await step('the history: the NAS bridge\'s and the cloud bridge\'s days', async 
   await page.click('#menu-toggle');
   await page.click('.views button[data-view="history"]');
   await page.waitForFunction(() => document.querySelectorAll('#hist-days details').length === 2 && /2 trading days/.test(document.getElementById('hist-summary').textContent), null, { timeout: 15000 }).catch(async (e) => { throw new Error(`${e.message.split('\n')[0]}: ${await page.$eval('#hist-summary', (x) => x.textContent)}`); });
+});
+await step("the Data screen's Test: a good key, a refused key, a password", async () => {
+  await page.click('#menu-toggle'); await page.click('#settings-open');
+  await page.fill('#set-token', 'github_pat_test0000'); await page.click('#set-test');
+  await page.waitForFunction(() => /OK, tester's key reads svr-net\/eod/.test(document.getElementById('set-result').textContent), null, { timeout: 10000 });
+  await page.fill('#set-token', 'github_pat_wrong0000'); await page.click('#set-test');
+  await page.waitForFunction(() => /does not accept this key/.test(document.getElementById('set-result').textContent), null, { timeout: 10000 });
+  await page.fill('#set-token', 'my-password'); await page.click('#set-test');
+  await page.waitForFunction(() => /not a GitHub key/.test(document.getElementById('set-result').textContent), null, { timeout: 10000 });
+  await page.keyboard.press('Escape');
 });
 await step('the Lab takes its bars from svr-net/eod', async () => {
   await page.goto(`${base}/lab.html?market=uk`);
