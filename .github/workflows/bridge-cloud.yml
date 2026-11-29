@@ -1,6 +1,6 @@
 # The bridge with no NAS: the day's order steps on IBKR's Web API (apps/ofm_bridge.cpp), with OAuth 1.0a keys kept
 # as this repository's secrets (IBKR_CONSUMER_KEY, IBKR_ACCESS_TOKEN, IBKR_ACCESS_TOKEN_SECRET, IBKR_SIGNATURE_KEY,
-# IBKR_ENCRYPTION_KEY, IBKR_DH_PRIME; tools/ibkr/oauth-keys.sh makes them). Every 5 minutes on weekdays the tick
+# IBKR_ENCRYPTION_KEY, IBKR_DH_PRIME; tools/ibkr/oauth-setup.sh makes and saves them). Every 5 minutes on weekdays the tick
 # runs each automatic market's steps due then (include/bridge/schedule.hpp: the leftovers, the multi-day book's
 # placing, its protection, the 5-minute checks, the close, the report, the daily bars, Today and the account); each
 # step runs once a day (its marks in the store). A step can also be started by hand or from the desk's buttons.
