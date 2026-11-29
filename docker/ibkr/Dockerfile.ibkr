@@ -77,8 +77,8 @@ COPY src/ src/
 COPY tests/bridge/ tests/bridge/
 RUN mkdir -p apps strategies backends && touch apps/ofm_strategy.cpp apps/ofm_anmc.cpp \
  && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTWSAPI_DIR=/opt/twsapi-client -DPROTOBUF_DIR=/opt/pb -DBID_LIB=/opt/bid/libbid.a > /dev/null \
- && cmake --build build --target bridge_ib_check bridge_holds_check bridge_steps_check bridge_store_check bridge_mirror_check bridge_oauth_check \
- && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_store_check && build/bridge_mirror_check && build/bridge_oauth_check
+ && cmake --build build --target bridge_ib_check bridge_holds_check bridge_steps_check bridge_store_check bridge_mirror_check bridge_oauth_check bridge_webapi_check \
+ && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_store_check && build/bridge_mirror_check && build/bridge_oauth_check && build/bridge_webapi_check
 
 # --- The container --------------------------------------------------------------------------------------------
 # IB Gateway and IBC come from this image; only what the container runs is kept (slim-rootfs.sh): the image is the
