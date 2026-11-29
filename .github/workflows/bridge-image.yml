@@ -86,6 +86,22 @@ jobs:
         run: |
           docker buildx build --platform linux/amd64 --target javaclient-src --output type=local,dest=javaclient-src -f docker/ibkr/Dockerfile.ibkr .
           tar czf twsapi-javaclient.tgz -C javaclient-src javaclient && ls -l twsapi-javaclient.tgz
+      # IBKR's C++ client sources into the private store (svr-net/eod vendor/twsapi-cpp), for the C++ bridge: written only
+      # when they changed (a new TWS API version).
+      - name: IBKR's C++ client sources into the private store
+        env:
+          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64 --target cppclient-src --output type=local,dest=cppclient-src -f docker/ibkr/Dockerfile.ibkr .
+          find cppclient-src -maxdepth 3 | head -40
+          git clone -q --depth 1 "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod-store
+          rm -rf eod-store/vendor/twsapi-cpp && mkdir -p eod-store/vendor && cp -r cppclient-src/cppclient eod-store/vendor/twsapi-cpp
+          cd eod-store
+          git add -A vendor/twsapi-cpp
+          if git diff --cached --quiet; then echo "the C++ client sources unchanged"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "IBKR's C++ client sources (TWS API, from the bridge image's installer)"
+          for k in 1 2 3; do git push -q origin HEAD:main && break; git pull -q --rebase origin main; done
       - uses: actions/upload-artifact@v4
         with:
           name: twsapi-javaclient

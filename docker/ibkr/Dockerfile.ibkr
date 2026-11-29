@@ -44,6 +44,11 @@ RUN set -e; mkdir -p /build/check; \
 FROM scratch AS javaclient-src
 COPY --from=java /opt/twsapi/source/javaclient /javaclient
 
+# IBKR's C++ client sources (with the Intel decimal library it builds with), exported by bridge-image.yml into the
+# private store (vendor/twsapi-cpp) for the C++ bridge.
+FROM scratch AS cppclient-src
+COPY --from=java /opt/twsapi/source/cppclient /cppclient
+
 # --- The container --------------------------------------------------------------------------------------------
 # IB Gateway and IBC come from this image; only what the container runs is kept (slim-rootfs.sh): the image is the
 # last stage, FROM scratch: IB Gateway (its own Java runtime), IBC, the bridge, bash, busybox, Xvfb, openssl, curl,
