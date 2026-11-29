@@ -101,13 +101,17 @@ function renderAccount() {
   const box = $('account');
   box.replaceChildren();
   const acct = state.portfolio?.account || {};
-  const pick = (k) => Object.entries(acct).find(([key]) => key.startsWith(`${k}:`) && !key.endsWith(':BASE')) || Object.entries(acct).find(([key]) => key === k || key.startsWith(`${k}:`));
+  // the profits are IBKR's ledger totals in the base currency ($LEDGER-UnrealizedPnL:BASE); the others in the account's currency
+  const pick = (k) => (/PnL/.test(k) && Object.entries(acct).find(([key]) => key === `$LEDGER-${k}:BASE`))
+    || Object.entries(acct).find(([key]) => key.startsWith(`${k}:`) && !key.endsWith(':BASE')) || Object.entries(acct).find(([key]) => key === k || key.startsWith(`${k}:`));
   const tiles = [['NetLiquidation', 'Net liquidation'], ['TotalCashValue', 'Cash'], ['GrossPositionValue', 'In positions'], ['UnrealizedPnL', 'Open profit'], ['RealizedPnL', 'Realised today'], ['BuyingPower', 'Buying power']];
   for (const [k, label] of tiles) {
     const hit = pick(k);
     const t = el('div', null, 'tile');
     const v = hit ? +hit[1] : null;
-    t.append(el('span', label, 'k'), el('span', hit ? num(v) : '–', `v ${/PnL/.test(k) ? tone(v) : ''}`), el('span', hit && hit[0].includes(':') ? hit[0].split(':')[1] : '', 's'));
+    const cur = hit && hit[0].includes(':') ? hit[0].split(':')[1] : '';
+    const base = Object.keys(acct).find((key) => key.startsWith('NetLiquidation:') && !key.endsWith(':BASE'))?.split(':')[1] || '';
+    t.append(el('span', label, 'k'), el('span', hit ? num(v) : '–', `v ${/PnL/.test(k) ? tone(v) : ''}`), el('span', cur === 'BASE' ? base : cur, 's'));
     box.append(t);
   }
 }
