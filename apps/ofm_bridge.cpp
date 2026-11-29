@@ -8,6 +8,7 @@
 //   marks/MARKET-DATE.json  the day's steps done (the tick runs each once)
 //   runs.json               the last 100 runs: when, which step, its outcome and its lines (the desk's Activity)
 //   conids-MARKET.json      IBKR's contract ids of the market's shares (found once)
+// The private keys and the DH prime may be in the store instead of the secrets: bridge/keys/ibkr-paper.json.
 // and beside it: ibkr/MARKET/daily/yyyy-mm.csv (IBKR's daily bars), shadow-checks/MARKET/DATE.jsonl (the 5-minute checks).
 // The workflow logs are public: they show each step's outcome only; the details (shares, prices) go to the store.
 //   ofm_bridge tick                        every automatic market's steps due now (AUTO_MARKETS, default UK,EU)
@@ -27,6 +28,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -542,6 +544,20 @@ int main(int argc, char** argv) {
       if (!any) {
         std::cout << "tick: no market in its day: nothing to do\n";
         return 0;
+      }
+    }
+    // the private keys and the DH prime from the store when the secrets do not carry them (bridge/keys/ibkr-paper.json,
+    // stored at the user's choice; IBKR_KEYS names another file)
+    if (bridge::env("IBKR_SIGNATURE_KEY").empty() && storeOn()) {
+      try {
+        if (const auto b = fromStore(bridge::env("IBKR_KEYS", "bridge/keys/ibkr-paper.json"))) {
+          const ojson k = ojson::parse(*b);
+          for (const auto& [name, key] : {std::pair<const char*, const char*>{"IBKR_SIGNATURE_KEY", "signatureKey"}, {"IBKR_ENCRYPTION_KEY", "encryptionKey"},
+                                          {"IBKR_DH_PRIME", "dhPrime"}, {"IBKR_DH_GENERATOR", "dhGenerator"}})
+            if (bridge::env(name).empty() && k.contains(key) && k[key].is_string()) ::setenv(name, k[key].get<std::string>().c_str(), 1);
+        }
+      } catch (const std::exception& e) {
+        std::cerr << "the keys in the store not read: " << outline(e.what()) << "\n";
       }
     }
     const auto keys = bridge::webapi::keysFromEnv();
