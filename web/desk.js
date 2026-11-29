@@ -3,7 +3,7 @@
 // the runs and the history; shadow-checks/; ibkr/ daily bars), read here with your GitHub token (kept in this browser
 // only, never in the page). The buttons start the bridge's workflow (Bridge (cloud), svr-net/trading). The next
 // session's trades and their chances come from the page's published results (data/<market>.json, no prices).
-import { token, setToken, eod, eodJson, eodLines, eodList, dispatch, runs, ago, pill } from './eod.js?v=2';
+import { token, setToken, eod, eodJson, eodLines, eodList, dispatch, runs, ago, pill, testToken } from './eod.js?v=3';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 // Each market's regular session in its own time zone (the bridge trades the opening and the closing auction).
@@ -399,6 +399,10 @@ function renderHistory() {
 
 // ---- settings
 $('settings-open').addEventListener('click', () => { menuOpen(false); $('set-token').value = token(); $('settings').showModal(); });
+$('set-test').addEventListener('click', async () => {
+  $('set-result').textContent = 'Asking GitHub…';
+  $('set-result').textContent = await testToken(($('set-token').value || '').trim());
+});
 $('settings').addEventListener('close', () => {
   if ($('settings').returnValue !== 'save') return;
   setToken($('set-token').value.trim());
