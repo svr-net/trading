@@ -91,6 +91,17 @@ if(nlohmann_json_FOUND)
       endif()
     endforeach()
   endif()
+  # IBKR's Web API with OAuth 1.0a (include/bridge/oauth.hpp), with OpenSSL: checked against ibind's test vectors
+  find_package(OpenSSL QUIET)
+  if(OpenSSL_FOUND)
+    add_executable(bridge_oauth_check tests/bridge/oauth_check.cpp)
+    target_include_directories(bridge_oauth_check PRIVATE include)
+    target_link_libraries(bridge_oauth_check PRIVATE OpenSSL::Crypto nlohmann_json::nlohmann_json)
+    set_target_properties(bridge_oauth_check PROPERTIES CXX_STANDARD 20)
+    if(NOT MSVC)
+      target_compile_options(bridge_oauth_check PRIVATE -Wall -Wextra -Wshadow -Werror)
+    endif()
+  endif()
 endif()
 
 # The C++ bridge's IBKR connection (src/bridge/ib.cpp) on IBKR's own C++ client: built where its sources are given
