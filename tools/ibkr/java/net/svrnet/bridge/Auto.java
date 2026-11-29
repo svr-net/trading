@@ -1318,7 +1318,7 @@ final class Auto {
         add.accept("Bridge loops", new Object[] {late.isEmpty(), late.isEmpty() ? "the scheduler, the watchdog and the background reads turning"
                 : "late (seconds since their last turn): " + late + "; the container restarts the bridge after 3 minutes of this"});
         add.accept("State in the store", new Object[] {!Mirror.ON ? null : Mirror.held ? Boolean.FALSE : Mirror.ok, !Mirror.ON ? "off (STATE_MIRROR=0)"
-                : "svr-net/eod " + Mirror.PATH + ": " + Mirror.note + (Mirror.dirty ? "; changes waiting" : "") + "; at start: " + restored});
+                : "svr-net/eod " + Mirror.PATH + ": " + Mirror.note + (Mirror.dirty ? "; changes waiting" : "") + (Mirror.filesNote.isEmpty() ? "" : "; data files: " + Mirror.filesNote + (Mirror.WAITING.isEmpty() ? "" : " (" + Mirror.WAITING.size() + " waiting)")) + "; at start: " + restored});
         add.accept("Store cache", new Object[] {Store.lastStale.isEmpty() ? true : null, Store.lastStale.isEmpty()
                 ? "every store read from GitHub or its unchanged copy here" : "last served from the copy here: " + Store.lastStale});
         add.accept("Bridge update", new Object[] {true, "newest image checked when no market is near its day: " + UPDATE_NOTE});

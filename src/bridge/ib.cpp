@@ -1,0 +1,903 @@
+// The C++ bridge's IBKR connection (bridge/ib.hpp) on IBKR's C++ client: the Java bridge's Ib, method for method.
+#include "bridge/ib.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <format>
+#include <iostream>
+#include <mutex>
+#include <regex>
+#include <set>
+#include <thread>
+
+#include "Contract.h"
+#include "DefaultEWrapper.h"
+#include "EClientSocket.h"
+#include "EReader.h"
+#include "EReaderOSSignal.h"
+#include "Execution.h"
+#include "Order.h"
+#include "OrderCancel.h"
+#include "OrderState.h"
+#include "CommissionAndFeesReport.h"
+#include "PriceIncrement.h"
+#include "bar.h"
+
+#include "bridge/holds.hpp"
+
+namespace bridge {
+
+namespace {
+
+const std::set<std::string>& deadStatus() {
+  static const std::set<std::string> d{"Cancelled", "ApiCancelled", "Inactive"};
+  return d;
+}
+
+double num(Decimal d) {
+  if (d.isUnset()) return 0;
+  const double v = DecimalFunctions::decimalToDouble(d);
+  return std::isfinite(v) ? v : 0;
+}
+double fin(double x) { return std::isfinite(x) && std::fabs(x) < 1e300 ? x : 0; }
+
+::Contract contractOf(const Share& s) {
+  ::Contract c;
+  if (s.conId != 0) c.conId = s.conId;
+  if (!s.symbol.empty() && s.conId == 0) c.symbol = s.symbol;
+  c.secType = "STK";
+  if (!s.exchange.empty()) c.exchange = s.exchange;
+  if (!s.currency.empty() && s.conId == 0) c.currency = s.currency;
+  if (!s.primaryExchange.empty() && s.conId == 0) c.primaryExchange = s.primaryExchange;
+  return c;
+}
+Share shareOf(const ::Contract& c) { return {int(c.conId), c.symbol, c.exchange, c.primaryExchange, c.currency}; }
+
+Ord ordOf(const ::Contract& c, const ::Order& o, const ::OrderState* st) {
+  Ord r;
+  r.orderId = int(o.orderId), r.permId = o.permId, r.parentId = int(o.parentId), r.share = shareOf(c), r.action = o.action, r.type = o.orderType;
+  r.qty = num(o.totalQuantity), r.limit = fin(o.lmtPrice), r.aux = fin(o.auxPrice), r.trailPercent = fin(o.trailingPercent), r.trailStop = fin(o.trailStopPrice);
+  r.ref = o.orderRef, r.tif = o.tif, r.goodTill = o.goodTillDate, r.status = st ? st->status : "", r.filled = 0, r.remaining = num(o.totalQuantity);
+  return r;
+}
+
+// A request's answer: what came back, ended (or failed) when done.
+struct Req {
+  std::mutex m;
+  std::condition_variable cv;
+  bool done = false;
+  std::vector<std::string> errors;
+  std::vector<ContractDetails> details;
+  std::vector<Bar> bars;
+  std::vector<std::pair<::Contract, ::Execution>> execs;
+  std::vector<Ord> ords;
+  std::vector<Position> positions;
+  std::vector<Holding> holdings;
+  std::vector<PriceIncrement> increments;
+  void finish() {
+    {
+      std::lock_guard<std::mutex> l(m);
+      done = true;
+    }
+    cv.notify_all();
+  }
+  bool wait(int seconds) {
+    std::unique_lock<std::mutex> l(m);
+    return cv.wait_for(l, std::chrono::seconds(seconds), [&] { return done; });
+  }
+};
+
+// An order this connection placed, or saw: its last status and IBKR's messages.
+struct Live {
+  std::mutex m;
+  std::string status;
+  double filled = 0, remaining = 0;
+  long long permId = 0;
+  std::vector<std::string> log;
+};
+
+}  // namespace
+
+struct Ib::Impl : public DefaultEWrapper {
+  Ib* owner = nullptr;
+  EReaderOSSignal signal{2000};
+  EClientSocket client{this, &signal};
+  std::unique_ptr<EReader> reader;
+  std::thread pump;
+  std::atomic<int> reqIds{1000};
+
+  mutable std::mutex mapsM;  // the maps below (never held while waiting)
+  std::map<int, std::shared_ptr<Req>> reqs;
+  std::map<int, std::shared_ptr<Live>> orders;
+  std::map<std::string, std::pair<double, double>> commissions;  // execId: commission, realised profit
+  std::map<int, std::map<int, double>> quotes;  // a stream's fields by IBKR's tick type
+  std::map<int, int> dataTypes;
+  std::map<int, std::pair<::Contract, ::Order>> sent;  // a top-level order's contract and order, for a re-place on 103
+  std::map<std::string, std::string> acct;
+  std::vector<std::string> notesList;
+  std::vector<std::string> accountList;
+  std::string account;
+
+  std::mutex callM;  // one list request at a time (open orders, positions, completed orders, the portfolio, market rules)
+  std::shared_ptr<Req> openReq, positionsReq, completedReq, portfolioReq, ruleReq;
+  int ruleId = -1;
+
+  std::mutex idM;
+  int nextId = -1;
+  std::mutex readyM;
+  std::condition_variable readyCv;
+  bool ready = false;
+  std::mutex timeM;
+  std::condition_variable timeCv;
+  long long time = 0;
+  bool timeAsked = false;
+
+  std::shared_ptr<Req> req(int id) {
+    auto r = std::make_shared<Req>();
+    std::lock_guard<std::mutex> l(mapsM);
+    reqs[id] = r;
+    return r;
+  }
+  std::shared_ptr<Req> reqOf(int id) {
+    std::lock_guard<std::mutex> l(mapsM);
+    const auto it = reqs.find(id);
+    return it == reqs.end() ? nullptr : it->second;
+  }
+  void drop(int id) {
+    std::lock_guard<std::mutex> l(mapsM);
+    reqs.erase(id);
+  }
+  std::shared_ptr<Live> live(int id, bool make) {
+    std::lock_guard<std::mutex> l(mapsM);
+    auto it = orders.find(id);
+    if (it != orders.end()) return it->second;
+    if (!make) return nullptr;
+    return orders[id] = std::make_shared<Live>();
+  }
+  void note(const std::string& m) {
+    std::lock_guard<std::mutex> l(mapsM);
+    if (std::find(notesList.begin(), notesList.end(), m) == notesList.end()) notesList.push_back(m);
+  }
+  std::shared_ptr<Req> current(std::shared_ptr<Req>& slot) {
+    std::lock_guard<std::mutex> l(mapsM);
+    return slot;
+  }
+  void set(std::shared_ptr<Req>& slot, std::shared_ptr<Req> v) {
+    std::lock_guard<std::mutex> l(mapsM);
+    slot = std::move(v);
+  }
+
+  // --- EWrapper
+  void nextValidId(int id) override {
+    {
+      std::lock_guard<std::mutex> l(idM);
+      if (nextId < int(id)) nextId = int(id);
+    }
+    {
+      std::lock_guard<std::mutex> l(readyM);
+      ready = true;
+    }
+    readyCv.notify_all();
+  }
+  void managedAccounts(const std::string& list) override {
+    std::vector<std::string> a;
+    std::size_t p = 0;
+    while (p <= list.size()) {
+      std::size_t e = list.find(',', p);
+      if (e == std::string::npos) e = list.size();
+      std::string x = list.substr(p, e - p);
+      x.erase(0, x.find_first_not_of(" \t"));
+      x.erase(x.find_last_not_of(" \t") + 1);
+      if (!x.empty()) a.push_back(x);
+      p = e + 1;
+    }
+    if (a.empty()) return;
+    std::lock_guard<std::mutex> l(mapsM);
+    accountList = a;
+    account = a[0];
+  }
+  void currentTime(long long t) override {
+    {
+      std::lock_guard<std::mutex> l(timeM);
+      time = t;
+      timeAsked = false;
+    }
+    timeCv.notify_all();
+  }
+  void tickSize(int id, TickType field, Decimal size) override {
+    if (size.isUnset()) return;
+    std::lock_guard<std::mutex> l(mapsM);
+    const auto it = quotes.find(int(id));
+    if (it != quotes.end()) it->second[int(field)] = num(size);
+  }
+  void tickPrice(int id, TickType field, double price, const TickAttrib&) override {
+    std::lock_guard<std::mutex> l(mapsM);
+    const auto it = quotes.find(int(id));
+    if (it != quotes.end() && (price > 0 || int(field) == 36)) it->second[int(field)] = price;
+  }
+  void marketDataType(int id, int type) override {
+    std::lock_guard<std::mutex> l(mapsM);
+    if (quotes.count(int(id))) dataTypes[int(id)] = type;
+  }
+  void contractDetails(int reqId, const ContractDetails& d) override {
+    if (auto r = reqOf(reqId)) {
+      std::lock_guard<std::mutex> l(r->m);
+      r->details.push_back(d);
+    }
+  }
+  void contractDetailsEnd(int reqId) override {
+    if (auto r = reqOf(reqId)) r->finish();
+  }
+  void historicalData(int reqId, const ::Bar& b) override {
+    if (auto r = reqOf(int(reqId))) {
+      Bar x;
+      x.time = b.time, x.open = b.open, x.high = b.high, x.low = b.low, x.close = b.close, x.volume = b.volume.isUnset() ? NAN : num(b.volume);
+      std::lock_guard<std::mutex> l(r->m);
+      r->bars.push_back(x);
+    }
+  }
+  void historicalDataEnd(int reqId, const std::string&, const std::string&) override {
+    if (auto r = reqOf(reqId)) r->finish();
+  }
+  void marketRule(int id, const std::vector<PriceIncrement>& inc) override {
+    auto r = current(ruleReq);
+    if (r && id == ruleId) {
+      {
+        std::lock_guard<std::mutex> l(r->m);
+        r->increments = inc;
+      }
+      r->finish();
+    }
+  }
+  void position(const std::string&, const ::Contract& c, Decimal pos, double avgCost) override {
+    if (auto r = current(positionsReq)) {
+      std::lock_guard<std::mutex> l(r->m);
+      r->positions.push_back({shareOf(c), num(pos), avgCost});
+    }
+  }
+  void positionEnd() override {
+    if (auto r = current(positionsReq)) r->finish();
+  }
+  void updatePortfolio(const ::Contract& c, Decimal position, double marketPrice, double, double averageCost, double unrealizedPNL, double,
+                       const std::string&) override {
+    if (auto r = current(portfolioReq)) {
+      std::lock_guard<std::mutex> l(r->m);
+      r->holdings.push_back({shareOf(c), num(position), marketPrice, unrealizedPNL, averageCost});
+    }
+  }
+  void updateAccountValue(const std::string& key, const std::string& value, const std::string& currency, const std::string&) override {
+    if (!current(portfolioReq)) return;
+    std::lock_guard<std::mutex> l(mapsM);
+    acct[key + (currency.empty() ? "" : ":" + currency)] = value;
+  }
+  void accountDownloadEnd(const std::string&) override {
+    if (auto r = current(portfolioReq)) r->finish();
+  }
+  void openOrder(int orderId, const ::Contract& c, const ::Order& o, const OrderState& st) override {
+    {
+      std::lock_guard<std::mutex> l(idM);
+      if (int(orderId) >= nextId && nextId >= 0) nextId = int(orderId) + 1;  // never an id an order IBKR lists already holds
+    }
+    if (auto l = live(int(orderId), false)) {
+      std::lock_guard<std::mutex> g(l->m);
+      if (l->permId == 0) l->permId = o.permId;
+    }
+    if (auto r = current(openReq)) {
+      std::lock_guard<std::mutex> l(r->m);
+      r->ords.push_back(ordOf(c, o, &st));
+    }
+  }
+  void openOrderEnd() override {
+    if (auto r = current(openReq)) r->finish();
+  }
+  void completedOrder(const ::Contract& c, const ::Order& o, const OrderState& st) override {
+    if (auto r = current(completedReq)) {
+      std::lock_guard<std::mutex> l(r->m);
+      r->ords.push_back(ordOf(c, o, &st));
+    }
+  }
+  void completedOrdersEnd() override {
+    if (auto r = current(completedReq)) r->finish();
+  }
+  void execDetails(int reqId, const ::Contract& c, const ::Execution& e) override {
+    if (auto r = reqOf(reqId)) {
+      std::lock_guard<std::mutex> l(r->m);
+      r->execs.emplace_back(c, e);
+    }
+  }
+  void execDetailsEnd(int reqId) override {
+    if (auto r = reqOf(reqId)) r->finish();
+  }
+  void commissionAndFeesReport(const CommissionAndFeesReport& r) override {
+    if (r.execId.empty()) return;
+    std::lock_guard<std::mutex> l(mapsM);
+    commissions[r.execId] = {r.commissionAndFees, r.realizedPNL};
+  }
+  void orderStatus(int id, const std::string& st, Decimal filled, Decimal remaining, double, long long permId, int, double, int, const std::string&,
+                   double) override {
+    auto l = live(int(id), true);
+    std::lock_guard<std::mutex> g(l->m);
+    l->status = st;
+    l->filled = num(filled);
+    l->remaining = num(remaining);
+    if (permId != 0) l->permId = permId;
+  }
+  void error(int id, long long, int code, const std::string& msg, const std::string&) override {
+    if (code == 2104 || code == 2106 || code == 2107 || code == 2108 || code == 2158 || code == 2119) return;  // data farm notices
+    if (auto l = live(id, false)) {
+      {
+        std::lock_guard<std::mutex> g(l->m);
+        l->log.push_back(std::to_string(code) + ": " + msg);
+      }
+      bool resend;
+      {
+        std::lock_guard<std::mutex> g(mapsM);
+        resend = code == 103 && sent.count(id);
+      }
+      if (resend) {  // off the reader's thread (it must keep reading)
+        std::thread([o = owner, id] { o->replace(id); }).detach();
+        return;
+      }
+      // refused (2139 paper trading not acknowledged, 201 rejected, 203 not allowed, 110 price, 103 duplicate id)
+      if (code == 2139 || code == 201 || code == 203 || code == 110 || code == 103) {
+        std::lock_guard<std::mutex> g(l->m);
+        l->status = "Inactive";
+      }
+      return;
+    }
+    if (auto r = reqOf(id); r && code != 2176 && code < 2100) {  // a request failed (162 no data, 200 no such contract): it ends now
+      {
+        std::lock_guard<std::mutex> g(r->m);
+        r->errors.push_back(std::to_string(code) + ": " + msg);
+      }
+      r->finish();
+      return;
+    }
+    note(std::to_string(code) + ": " + msg);  // the data's messages too (354 not subscribed, 10089, 101 too many lines): diag reports them
+  }
+  void connectionClosed() override { note("the connection closed"); }
+};
+
+Ib::Ib() : impl_(std::make_unique<Impl>()) { impl_->owner = this; }
+Ib::~Ib() { close(); }
+
+std::unique_ptr<Ib> Ib::connect(const std::string& host, int port, int clientId, int tries) {
+  std::string last;
+  for (int k = 0; k < tries; ++k) {
+    auto ib = std::make_unique<Ib>();
+    try {
+      ib->open(host, port, clientId);
+      return ib;
+    } catch (const std::exception& e) {
+      ib->close();
+      last = e.what();
+      if (k == tries - 1) break;
+      std::cout << "  connecting as client " << clientId << ": " << last << "; again in 20 seconds" << std::endl;
+      ib->sleep(20);
+    }
+  }
+  throw std::runtime_error(last);
+}
+
+std::unique_ptr<Ib> Ib::connect(int clientId) {
+  const char* h = std::getenv("IB_HOST");
+  const char* p = std::getenv("IB_PORT");
+  return connect(h && *h ? h : "127.0.0.1", p && *p ? std::atoi(p) : 4002, clientId, 3);
+}
+
+void Ib::open(const std::string& host, int port, int clientId) {
+  auto& m = *impl_;
+  if (!m.client.eConnect(host.c_str(), port, clientId)) throw std::runtime_error("IB Gateway did not accept the API connection at " + host + ":" + std::to_string(port));
+  m.reader = std::make_unique<EReader>(&m.client, &m.signal);
+  m.reader->start();
+  m.pump = std::thread([&m] {
+    while (m.client.isConnected()) {
+      m.signal.waitForSignal();
+      try {
+        m.reader->processMsgs();
+      } catch (const std::exception& e) {
+        m.note(std::string("reader: ") + e.what());
+      }
+    }
+  });
+  std::unique_lock<std::mutex> l(m.readyM);
+  if (!m.readyCv.wait_for(l, std::chrono::seconds(20), [&] { return m.ready; }))
+    throw std::runtime_error("IB Gateway connected but sent no order id within 20 seconds");
+}
+
+bool Ib::connected() const { return impl_->client.isConnected(); }
+std::string Ib::account() const {
+  std::lock_guard<std::mutex> l(impl_->mapsM);
+  return impl_->account;
+}
+std::vector<std::string> Ib::accounts() const {
+  std::lock_guard<std::mutex> l(impl_->mapsM);
+  return impl_->accountList;
+}
+
+void Ib::close() {
+  auto& m = *impl_;
+  if (m.client.isConnected()) m.client.eDisconnect();
+  m.signal.issueSignal();  // the pump wakes, sees the connection closed and ends
+  if (m.pump.joinable()) m.pump.join();
+  m.reader.reset();
+}
+
+void Ib::sleep(double seconds) { std::this_thread::sleep_for(std::chrono::milliseconds(long(seconds * 1000))); }
+
+// --- requests
+Share Ib::qualifyOne(const Share& s) {
+  auto& m = *impl_;
+  const int id = ++m.reqIds;
+  auto r = m.req(id);
+  m.client.reqContractDetails(id, contractOf(s));
+  const bool ok = r->wait(kRequestTimeout);
+  m.drop(id);
+  if (!ok) return {};
+  std::lock_guard<std::mutex> l(r->m);
+  std::vector<std::pair<long, ::Contract>> byId;
+  const auto add = [](std::vector<std::pair<long, ::Contract>>& v, const ::Contract& c) {
+    for (const auto& x : v)
+      if (x.first == c.conId) return;
+    v.emplace_back(c.conId, c);
+  };
+  for (const auto& x : r->details) add(byId, x.contract);
+  if (byId.size() > 1 && !s.primaryExchange.empty()) {  // several listings: the one whose primary is the exchange asked for, when exactly one is
+    std::vector<std::pair<long, ::Contract>> on;
+    for (const auto& x : r->details)
+      if (x.contract.primaryExchange == s.primaryExchange) add(on, x.contract);
+    if (on.size() == 1) byId = on;
+  }
+  if (byId.size() != 1) return {};
+  const Share q = shareOf(byId[0].second);
+  return q.conId == 0 ? Share{} : q;
+}
+
+Share Ib::qualify(const Share& s) {
+  Share q = qualifyOne(s);
+  if (q.valid() || s.conId != 0 || s.symbol.empty()) return q;
+  // Xetra's ETFs are IBIS2 at IBKR, not IBIS (24 Nov); then IBKR's SMART routing with the listing exchange as its primary
+  if (s.exchange == "IBIS") {
+    if ((q = qualifyOne({0, s.symbol, "IBIS2", "", s.currency})).valid()) return q;
+    if ((q = qualifyOne({0, s.symbol, "SMART", "IBIS2", s.currency})).valid()) return q;
+  }
+  if (!s.exchange.empty() && s.exchange != "SMART")
+    if ((q = qualifyOne({0, s.symbol, "SMART", s.exchange, s.currency})).valid()) return q;
+  return {};
+}
+
+Share Ib::exitShare(const Share& s) {
+  const Share q = qualify({s.conId, s.conId != 0 ? "" : s.symbol, "", "", s.conId != 0 ? "" : s.currency});
+  if (!q.valid()) return {};
+  return q.routed(!q.primaryExchange.empty() ? q.primaryExchange : q.exchange);
+}
+
+Ticks Ib::ticks(const Share& s) {
+  auto& m = *impl_;
+  const int id = ++m.reqIds;
+  auto r = m.req(id);
+  m.client.reqContractDetails(id, contractOf(s));
+  const bool ok = r->wait(kRequestTimeout);
+  m.drop(id);
+  Ticks t{{}, 0.01, 1};
+  ContractDetails d;
+  {
+    std::lock_guard<std::mutex> l(r->m);
+    if (!ok || r->details.empty()) return t;
+    d = r->details[0];
+  }
+  const auto split = [](const std::string& x) {
+    std::vector<std::string> v;
+    std::size_t p = 0;
+    while (p <= x.size()) {
+      std::size_t e = x.find(',', p);
+      if (e == std::string::npos) e = x.size();
+      if (e > p) v.push_back(x.substr(p, e - p));
+      p = e + 1;
+    }
+    return v;
+  };
+  const auto ids = split(d.marketRuleIds), exs = split(d.validExchanges);
+  std::string rid;
+  const auto at = std::find(exs.begin(), exs.end(), s.exchange);
+  if (!s.exchange.empty() && at != exs.end() && ids.size() == exs.size()) rid = ids[std::size_t(at - exs.begin())];
+  else if (!ids.empty()) rid = ids[0];
+  if (!rid.empty()) {
+    std::lock_guard<std::mutex> call(m.callM);
+    auto rr = std::make_shared<Req>();
+    m.ruleId = std::atoi(rid.c_str());
+    m.set(m.ruleReq, rr);
+    m.client.reqMarketRule(m.ruleId);
+    const bool got = rr->wait(10);
+    m.set(m.ruleReq, nullptr);
+    std::lock_guard<std::mutex> l(rr->m);
+    if (got)
+      for (const auto& p : rr->increments) t.ladder.emplace_back(p.lowEdge, p.increment);
+    std::sort(t.ladder.begin(), t.ladder.end());
+  }
+  t.minTick = d.minTick;
+  t.magnifier = d.priceMagnifier > 0 ? d.priceMagnifier : 1.0;
+  return t;
+}
+
+std::string& Ib::barsError() {
+  thread_local std::string e;
+  return e;
+}
+
+std::vector<Bar> Ib::history(const Share& s, const std::string& end, const std::string& duration, const std::string& size, int seconds, const std::string& what) {
+  auto& m = *impl_;
+  const int id = ++m.reqIds;
+  auto r = m.req(id);
+  m.client.reqHistoricalData(id, contractOf(s), end, duration, size, "TRADES", 1, 1, false, TagValueListSPtr());
+  const bool ok = r->wait(seconds);
+  m.drop(id);
+  if (!ok) {
+    m.client.cancelHistoricalData(id);
+    barsError() = "exception: " + what + ": no answer from IBKR in " + std::to_string(seconds) + " s";
+    return {};
+  }
+  std::lock_guard<std::mutex> l(r->m);
+  barsError() = r->errors.empty() ? (r->bars.empty() ? "no error: no bars" : "") : r->errors.back();
+  return r->bars;
+}
+
+std::vector<Bar> Ib::bars(const Share& s, const std::string& duration, int seconds) { return history(s, "", duration, "1 day", seconds, "daily bars"); }
+std::vector<Bar> Ib::intradayBars(const Share& s, const std::string& end, const std::string& duration, int seconds) {
+  return history(s, end, duration, "5 mins", seconds, "5-minute bars");
+}
+
+int Ib::stream(const Share& s, const std::string& generic, int type) {
+  auto& m = *impl_;
+  const int id = ++m.reqIds;
+  {
+    std::lock_guard<std::mutex> l(m.mapsM);
+    m.quotes[id] = {};
+  }
+  m.client.reqMarketDataType(type);
+  m.client.reqMktData(id, contractOf(s), generic, false, false, TagValueListSPtr());
+  return id;
+}
+void Ib::unstream(int id) {
+  impl_->client.cancelMktData(id);
+  std::lock_guard<std::mutex> l(impl_->mapsM);
+  impl_->quotes.erase(id);
+  impl_->dataTypes.erase(id);
+}
+std::map<std::string, double> Ib::fields(int id) const {
+  std::map<int, double> q;
+  {
+    std::lock_guard<std::mutex> l(impl_->mapsM);
+    const auto it = impl_->quotes.find(id);
+    if (it != impl_->quotes.end()) q = it->second;
+  }
+  std::map<std::string, double> out;
+  for (const auto& [k, v] : q) {
+    std::string n;
+    switch (k) {
+      case 0: case 69: n = "bidSize"; break;
+      case 1: case 66: n = "bid"; break;
+      case 2: case 67: n = "ask"; break;
+      case 3: case 70: n = "askSize"; break;
+      case 4: case 68: n = "last"; break;
+      case 6: case 72: n = "high"; break;
+      case 7: case 73: n = "low"; break;
+      case 8: case 74: n = "volume"; break;
+      case 9: case 75: n = "close"; break;
+      case 14: case 76: n = "open"; break;
+      case 34: n = "auctionVolume"; break;
+      case 35: n = "auctionPrice"; break;
+      case 36: n = "auctionImbalance"; break;
+      default: continue;
+    }
+    const bool price = !(n.size() >= 4 && n.compare(n.size() - 4, 4, "Size") == 0) && n != "volume" && n.rfind("auctionV", 0) != 0 && n != "auctionImbalance";
+    if (std::isfinite(v) && std::fabs(v) < 1e300 && (price ? v > 0 : v > -1e300)) out[n] = v;
+  }
+  return out;
+}
+int Ib::dataType(int id) const {
+  std::lock_guard<std::mutex> l(impl_->mapsM);
+  const auto it = impl_->dataTypes.find(id);
+  return it == impl_->dataTypes.end() ? 0 : it->second;
+}
+std::map<std::string, double> Ib::quote(const Share& s, double seconds, const std::vector<std::string>& want) {
+  const int id = stream(s, "", 4);
+  std::map<std::string, double> got;
+  for (int i = 0; i < seconds * 2; ++i) {
+    sleep(0.5);
+    got = fields(id);
+    bool any = false;
+    for (const auto& w : want) any = any || got.count(w);
+    if (any) {
+      sleep(1.0);  // the rest of the quote's fields
+      got = fields(id);
+      break;
+    }
+  }
+  unstream(id);
+  return got;
+}
+
+long long Ib::serverTime(int seconds) {
+  auto& m = *impl_;
+  {
+    std::lock_guard<std::mutex> l(m.timeM);
+    m.timeAsked = true;
+  }
+  m.client.reqCurrentTime();
+  std::unique_lock<std::mutex> l(m.timeM);
+  return m.timeCv.wait_for(l, std::chrono::seconds(seconds), [&] { return !m.timeAsked; }) ? m.time : 0;
+}
+
+std::vector<std::string> Ib::notes() const {
+  std::lock_guard<std::mutex> l(impl_->mapsM);
+  return impl_->notesList;
+}
+
+std::map<std::string, std::string> Ib::accountValues() const {
+  std::lock_guard<std::mutex> l(impl_->mapsM);
+  return impl_->acct;
+}
+
+double Ib::referenceClose(const Share& s) {
+  const auto b = bars(s, "2 D", 20);
+  if (!b.empty() && b.back().close > 0) return b.back().close;
+  const auto q = quote(s, 8, {"close", "last"});
+  if (q.count("close")) return q.at("close");
+  if (q.count("last")) return q.at("last");
+  return NAN;
+}
+
+double Ib::floorPrice(const Share& s) {
+  std::vector<double> lows;
+  const auto b = bars(s, "1 M", 20);
+  for (std::size_t i = b.size() > 20 ? b.size() - 20 : 0; i < b.size(); ++i)
+    if (b[i].low > 0) lows.push_back(b[i].low);
+  if (lows.empty()) {
+    const auto q = quote(s, 10, {"low", "last", "bid", "close"});
+    for (const char* k : {"low", "last", "bid", "close"})
+      if (q.count(k)) lows.push_back(q.at(k));
+  }
+  if (lows.empty()) return NAN;
+  const double lo = *std::min_element(lows.begin(), lows.end());
+  return roundTo(lo, ticks(s).at(lo), "down");
+}
+
+std::vector<Position> Ib::positions() {
+  auto& m = *impl_;
+  std::lock_guard<std::mutex> call(m.callM);
+  auto r = std::make_shared<Req>();
+  m.set(m.positionsReq, r);
+  m.client.reqPositions();
+  const bool ok = r->wait(kRequestTimeout);
+  m.client.cancelPositions();
+  m.set(m.positionsReq, nullptr);
+  if (!ok) throw std::runtime_error("positions: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s");
+  std::lock_guard<std::mutex> l(r->m);
+  return r->positions;
+}
+
+std::vector<Holding> Ib::portfolio() {
+  auto& m = *impl_;
+  std::lock_guard<std::mutex> call(m.callM);
+  auto r = std::make_shared<Req>();
+  m.set(m.portfolioReq, r);
+  const std::string a = account();
+  m.client.reqAccountUpdates(true, a);
+  const bool ok = r->wait(kRequestTimeout);
+  m.client.reqAccountUpdates(false, a);
+  m.set(m.portfolioReq, nullptr);
+  if (!ok) throw std::runtime_error("portfolio: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s");
+  std::vector<Holding> out;
+  std::lock_guard<std::mutex> l(r->m);
+  for (const auto& h : r->holdings) {  // one per contract, the last
+    const auto it = std::find_if(out.begin(), out.end(), [&](const Holding& x) { return x.share.conId == h.share.conId; });
+    if (it != out.end()) *it = h;
+    else out.push_back(h);
+  }
+  return out;
+}
+
+std::vector<Ord> Ib::openOrders() {
+  auto& m = *impl_;
+  std::lock_guard<std::mutex> call(m.callM);
+  auto r = std::make_shared<Req>();
+  m.set(m.openReq, r);
+  m.client.reqAllOpenOrders();
+  const bool ok = r->wait(kRequestTimeout);
+  m.set(m.openReq, nullptr);
+  if (!ok) throw std::runtime_error("open orders: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s");
+  std::vector<Ord> out;
+  std::vector<long long> keys;
+  std::lock_guard<std::mutex> l(r->m);
+  for (Ord o : r->ords) {
+    if (auto lv = m.live(o.orderId, false)) {  // its latest status, when it is the same order
+      std::lock_guard<std::mutex> g(lv->m);
+      if (!lv->status.empty() && !(o.permId != 0 && lv->permId != 0 && lv->permId != o.permId)) o.status = lv->status, o.filled = lv->filled, o.remaining = lv->remaining;
+    }
+    const long long key = o.permId != 0 ? o.permId : -(long long)o.orderId;
+    const auto at = std::find(keys.begin(), keys.end(), key);
+    if (at != keys.end()) out[std::size_t(at - keys.begin())] = o;
+    else keys.push_back(key), out.push_back(o);
+  }
+  return out;
+}
+
+std::vector<Ord> Ib::completedOrders() {
+  auto& m = *impl_;
+  std::lock_guard<std::mutex> call(m.callM);
+  auto r = std::make_shared<Req>();
+  m.set(m.completedReq, r);
+  m.client.reqCompletedOrders(false);
+  const bool ok = r->wait(20);
+  m.set(m.completedReq, nullptr);
+  if (!ok) {
+    std::cerr << "  completed orders: no answer from IBKR in 20 s; without them" << std::endl;
+    return {};
+  }
+  std::lock_guard<std::mutex> l(r->m);
+  return r->ords;
+}
+
+std::vector<Fill> Ib::fills() {
+  auto& m = *impl_;
+  const int id = ++m.reqIds;
+  auto r = m.req(id);
+  m.client.reqExecutions(id, ExecutionFilter());
+  const bool ok = r->wait(kRequestTimeout);
+  m.drop(id);
+  if (!ok) throw std::runtime_error("fills: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s");
+  sleep(0.5);  // their commission reports follow the list
+  std::vector<Fill> out;
+  std::lock_guard<std::mutex> l(r->m);
+  for (const auto& [c, e] : r->execs) {
+    Fill f;
+    f.share = shareOf(c), f.side = e.side, f.shares = num(e.shares), f.price = e.price, f.ref = e.orderRef, f.permId = e.permId, f.execId = e.execId, f.time = hhmmUtc(e.time);
+    std::lock_guard<std::mutex> g(m.mapsM);
+    const auto cr = m.commissions.find(e.execId);
+    if (cr != m.commissions.end()) f.commission = cr->second.first, f.realizedPnl = cr->second.second;
+    out.push_back(f);
+  }
+  return out;
+}
+
+std::string Ib::hhmmUtc(const std::string& t) {
+  using namespace std::chrono;
+  std::string s = t;
+  s.erase(0, s.find_first_not_of(" \t"));
+  s.erase(s.find_last_not_of(" \t") + 1);
+  if (s.empty()) return "";
+  std::vector<std::string> p;
+  std::size_t a = 0;
+  while (a < s.size()) {
+    std::size_t e = s.find_first_of(" \t", a);
+    if (e == std::string::npos) e = s.size();
+    if (e > a) p.push_back(s.substr(a, e - a));
+    a = e + 1;
+  }
+  try {
+    if (p.size() >= 3) {
+      const sys_seconds naive = parseStamp(p[0] + "-" + p[1]);
+      const local_seconds local{naive.time_since_epoch()};
+      const auto utc = locate_zone(p[2])->to_sys(local);
+      return std::format("{:%H:%M}", utc);
+    }
+    const std::string x = p[0].find('-') != std::string::npos ? p[0] : p[0] + "-" + (p.size() > 1 ? p[1] : "00:00:00");
+    return std::format("{:%H:%M}", parseStamp(x));
+  } catch (...) {
+    return "";
+  }
+}
+
+int Ib::place(const Share& s, const NewOrder& n) {
+  auto& m = *impl_;
+  int id;
+  {
+    std::lock_guard<std::mutex> l(m.idM);
+    id = m.nextId++;
+  }
+  ::Order o;
+  o.action = n.action;
+  o.orderType = n.type;
+  o.totalQuantity = DecimalFunctions::doubleToDecimal(n.qty);
+  if (n.limit != 0) o.lmtPrice = n.limit;
+  if (n.aux != 0) o.auxPrice = n.aux;
+  if (n.trailPercent != 0) o.trailingPercent = n.trailPercent;
+  if (n.trailStop != 0) o.trailStopPrice = n.trailStop;
+  if (n.limitOffset != 0) o.lmtPriceOffset = n.limitOffset;
+  if (!n.ref.empty()) o.orderRef = n.ref;
+  if (!n.tif.empty()) o.tif = n.tif;
+  if (!n.goodTill.empty()) o.goodTillDate = n.goodTill;
+  if (n.parentId != 0) o.parentId = n.parentId;
+  o.transmit = n.transmit;
+  const ::Contract k = contractOf(s);
+  {
+    std::lock_guard<std::mutex> l(m.mapsM);
+    m.orders[id] = std::make_shared<Live>();
+    if (n.parentId == 0 && n.transmit) m.sent[id] = {k, o};
+  }
+  m.client.placeOrder(id, k, o);
+  return id;
+}
+
+// IBKR refused an order's id as a duplicate (103: an id an earlier session's order still holds; 24 Nov, APAC): the
+// order again under a fresh id, once; the same Live follows both ids. Only a top-level order.
+bool Ib::replace(int id) {
+  auto& m = *impl_;
+  std::pair<::Contract, ::Order> x;
+  std::shared_ptr<Live> l;
+  {
+    std::lock_guard<std::mutex> g(m.mapsM);
+    const auto it = m.sent.find(id);
+    const auto lo = m.orders.find(id);
+    if (it == m.sent.end() || lo == m.orders.end()) return false;
+    x = it->second;
+    l = lo->second;
+    m.sent.erase(it);
+  }
+  int fresh;
+  {
+    std::lock_guard<std::mutex> g(m.idM);
+    if (m.nextId <= id) m.nextId = id + 1;
+    fresh = m.nextId++;
+  }
+  {
+    std::lock_guard<std::mutex> g(m.mapsM);
+    m.orders[fresh] = l;
+  }
+  {
+    std::lock_guard<std::mutex> g(l->m);
+    l->log.push_back("placed again as order " + std::to_string(fresh) + " (IBKR refused id " + std::to_string(id) + " as a duplicate)");
+  }
+  m.client.placeOrder(fresh, x.first, x.second);
+  return true;
+}
+
+void Ib::cancel(int orderId) { impl_->client.cancelOrder(orderId, OrderCancel()); }
+
+// Where an order stands after up to `seconds`: live (Submitted or PreSubmitted), filled, or dead (cancelled, inactive,
+// refused). Without a clear status, whether IBKR lists it among its open orders, else its fills.
+Fate Ib::fate(int orderId, int seconds) {
+  auto l = impl_->live(orderId, true);
+  const auto status = [&] {
+    std::lock_guard<std::mutex> g(l->m);
+    return l->status;
+  };
+  for (int i = 0; i < seconds * 2; ++i) {
+    sleep(0.5);
+    const std::string st = status();
+    if (st == "Filled" || deadStatus().count(st) || st == "Submitted" || st == "PreSubmitted") break;
+  }
+  std::vector<std::string> msgs;
+  long long permId;
+  {
+    std::lock_guard<std::mutex> g(l->m);
+    static const std::regex numbers("\\d+\\.\\d+");
+    for (const auto& m : l->log) {
+      std::string x = std::regex_replace(m, numbers, "#");
+      if (x.size() > 160) x = x.substr(0, 160);
+      if (std::find(msgs.begin(), msgs.end(), x) == msgs.end()) msgs.push_back(x);
+    }
+    permId = l->permId;
+  }
+  const std::string st = status();
+  if (st == "Filled") return {"filled", msgs};
+  if (deadStatus().count(st)) return {"dead", msgs};
+  if (st == "Submitted" || st == "PreSubmitted") return {"live", msgs};
+  try {
+    for (const auto& o : openOrders())
+      if (!o.dead() && (o.orderId == orderId || (permId != 0 && o.permId == permId))) return {"live", msgs};
+    for (const auto& f : fills())
+      if (permId != 0 && f.permId == permId) return {"filled", msgs};
+  } catch (const std::exception& e) {
+    msgs.push_back(e.what());
+  }
+  return {"dead", msgs};
+}
+
+}  // namespace bridge

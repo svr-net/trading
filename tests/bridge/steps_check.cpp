@@ -1,0 +1,120 @@
+// The day's other steps (bridge::steps) on the stand-in IBKR, as the Java bridge's StepsCheck (its leftovers, close
+// and report cases; the state mirror, the charts and IBKR's reader are checked with their own ports).
+#include <cstdlib>
+#include <iostream>
+
+#include "bridge/steps.hpp"
+#include "fake_broker.hpp"
+
+using bridge::NewOrder;
+using bridge::ojson;
+using bridge::test::FakeBroker;
+using T = FakeBroker::T;
+
+static const std::string TODAY = "2026-11-23";
+
+static void check(bool ok, const std::string& why) {
+  if (!ok) {
+    std::cerr << "FAILED: " << why << "\n";
+    std::exit(1);
+  }
+}
+static bool contains(const std::string& s, const std::string& x) { return s.find(x) != std::string::npos; }
+
+static bridge::Share share(const std::string& sym) { return FakeBroker().qualify({0, sym, "LSE", "", "GBP"}); }
+
+static T* buy(FakeBroker& b, const std::string& sym, double qty, const std::string& ref) {
+  const int id = b.place(share(sym), NewOrder::of("BUY", "LMT", qty, bridge::test::closes().at(sym), 0, ref, "DAY"));
+  for (auto& t : b.trades)
+    if (t->id == id) return t.get();
+  check(false, "not placed");
+  return nullptr;
+}
+
+// The model's shares from an earlier day sold at the next price; the hold book's never; a share whose sale waits not sold twice.
+static std::string leftovers() {
+  FakeBroker b;
+  b.fill(buy(b, "AAA", 10, "ofm-UK-2026-11-19"), 10, 350);
+  b.fill(buy(b, "BBB", 5, "ofm-UKH-2026-11-20"), 5, 120);
+  const auto c = bridge::steps::leftovers(b, "UK", "AAA,BBB", true, TODAY);
+  check(c.code == 1 && c.last == "UK: 1 of the model's shares still held" && c.lines == std::vector<std::string>{"AAA: 10 shares still held"}, c.out());
+  const auto s = bridge::steps::leftovers(b, "UK", "AAA,BBB", false, TODAY);
+  auto sells = b.where([](const T& t) { return t.order.action == "SELL"; });
+  check(s.code == 0 && sells.size() == 1 && sells[0]->share.symbol == "AAA" && sells[0]->order.qty == 10 && sells[0]->order.ref == "ofm-UK-leftover-" + TODAY &&
+            s.last.rfind("UK leftovers: 1 held from earlier days: AAA", 0) == 0,
+        s.out());
+  const auto again = bridge::steps::leftovers(b, "UK", "AAA,BBB", false, TODAY);
+  check(b.where([](const T& t) { return t.order.action == "SELL"; }).size() == 1 && contains(again.out(), "AAA: a sale is already waiting"), again.out());
+  FakeBroker empty;
+  const auto none = bridge::steps::leftovers(empty, "UK", "AAA", true, TODAY);
+  check(none.code == 0 && none.last == "UK: none of the model's shares held", none.out());
+  return s.out() + "\n" + again.out() + "\n";
+}
+
+// The close: today's orders cancelled, what they bought sold at the close (MOC), never twice.
+static std::string close() {
+  FakeBroker b;
+  const std::string ref = "ofm-UK-" + TODAY;
+  T* c = buy(b, "CCC", 20, ref);
+  b.fill(c, 12, 80);  // partly filled: the rest still working
+  T* d = buy(b, "DDD", 7, ref);  // never filled
+  const auto r = bridge::steps::close(b, "UK", TODAY);
+  auto sells = b.where([](const T& t) { return t.order.action == "SELL"; });
+  check(c->status == "Cancelled" && d->status == "Cancelled", c->status + " " + d->status);
+  check(r.code == 0 && sells.size() == 1 && sells[0]->share.symbol == "CCC" && sells[0]->order.qty == 12 && sells[0]->order.type == "MOC" && sells[0]->order.ref == ref + "-close",
+        r.out());
+  const auto again = bridge::steps::close(b, "UK", TODAY);
+  check(b.where([](const T& t) { return t.order.action == "SELL"; }).size() == 1 && contains(again.out(), "CCC: its sale at the close is already placed"), again.out());
+  FakeBroker empty;
+  const auto nothing = bridge::steps::close(empty, "UK", TODAY);
+  check(nothing.code == 0 && nothing.last == "UK close: nothing held", nothing.out());
+  return r.out() + "\n" + again.out() + "\n";
+}
+
+// The report: today's fills by share, the day's and the hold book's, with the return and how it was sold.
+static std::string report() {
+  FakeBroker b;
+  b.fill(buy(b, "CCC", 10, "ofm-UK-" + TODAY), 10, 80);
+  const int sid = b.place(share("CCC"), NewOrder::of("SELL", "MOC", 10, 0, 0, "ofm-UK-" + TODAY + "-close", "DAY"));
+  for (auto& t : b.trades)
+    if (t->id == sid) b.fill(t.get(), 10, 88);
+  b.fill(buy(b, "AAA", 3, "ofm-UKH-" + TODAY), 3, 350);
+  b.fill(buy(b, "BBB", 4, "ofm-UK-2026-11-20"), 4, 120);
+  const ojson r = bridge::steps::report(b, "UK", TODAY);
+  const ojson& t = r["trades"];
+  check(t.size() == 1 && t[0]["ticker"] == "CCC" && t[0]["bought"].get<double>() == 10 && t[0]["sold"].get<double>() == 10 &&
+            std::fabs(t[0]["ret"].get<double>() - 0.1) < 1e-12 && t[0]["soldBy"] == "close",
+        r.dump());
+  return r.dump() + "\n";
+}
+
+// The state (the desk's Today): a buy filled and sold at its take-profit, a buy waiting, a share held from an earlier day.
+static std::string state() {
+  FakeBroker b;
+  const std::string ref = "ofm-UK-" + TODAY;
+  T* c = buy(b, "CCC", 10, ref);
+  b.fill(c, 10, 80);
+  const int tk = b.place(share("CCC"), NewOrder::of("SELL", "LMT", 10, 88, 0, "ofm-UKS" + std::string("T-") + TODAY, "DAY").child(c->id, true));
+  (void)tk;
+  T* take = b.where([&](const T& x) { return x.order.parentId == c->id; })[0];
+  b.fill(take, 10, 88);
+  buy(b, "DDD", 7, ref);
+  b.fill(buy(b, "AAA", 3, "ofm-UK-2026-11-19"), 3, 350);
+  const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY);
+  std::map<std::string, std::string> states;
+  for (const auto& r : s["shares"]) states[r["ticker"]] = r["state"];
+  check(states["DDD"] == "waiting to buy" && states["AAA"] == "held from an earlier day" && s["shares"].size() == 3, s.dump());
+  return s.dump() + "\n";
+}
+
+int main() {
+  const bool quiet = std::getenv("QUIET") != nullptr;
+  const auto show = [&](const std::string& out, const char* ok) {
+    if (!quiet) std::cout << out;
+    std::cout << ok << "\n";
+  };
+  show(leftovers(), "leftovers: the model's shares from earlier days sold at the next price, the hold book's never, a waiting sale not doubled; OK");
+  show(close(), "close: today's orders cancelled, what they bought sold at the close, never twice; OK");
+  show(report(), "report: today's fills by share with the return and how it was sold; OK");
+  show(state(), "state: the desk's Today (bought and sold, waiting to buy, held from an earlier day); OK");
+}

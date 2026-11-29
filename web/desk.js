@@ -1,6 +1,9 @@
-// The trading desk: the IBKR account, each market's session and day, and the next session's trades, live through the
-// bridge on the NAS (the same address and key as the Daily Trades page, kept in this browser only). The next
+// The trading desk: the IBKR account, each market's session and day, and the next session's trades. All data is in the
+// private store svr-net/eod, written by the bridge on GitHub Actions (bridge/cloud/: the account, each market's day,
+// the runs and the history; shadow-checks/; ibkr/ daily bars), read here with your GitHub token (kept in this browser
+// only, never in the page). The buttons start the bridge's workflow (Bridge (cloud), svr-net/trading). The next
 // session's trades and their chances come from the page's published results (data/<market>.json, no prices).
+import { token, setToken, eod, eodJson, eodLines, eodList, dispatch, runs, ago, pill } from './eod.js?v=1';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 // Each market's regular session in its own time zone (the bridge trades the opening and the closing auction).
@@ -13,15 +16,9 @@ const SESSIONS = {
 };
 const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
-const bridgeUrl = () => stored('bridgeUrl', 'http://127.0.0.1:8765').replace(/\/+$/, '');
-const bridgeKey = () => stored('bridgeKey');
-const bridge = (path, body) => fetch(bridgeUrl() + path, {
-  method: body ? 'POST' : 'GET',
-  headers: { 'X-Bridge-Key': bridgeKey(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
-  body: body ? JSON.stringify(body) : undefined,
-}).then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok && !j.log && !j.items && !j.positions) throw new Error(j.error || `HTTP ${r.status}`); return j; });
+const marketDay = (m) => new Intl.DateTimeFormat('en-CA', { timeZone: SESSIONS[m][0] }).format(new Date());
 
-const state = { market: stored('deskMarket', 'UK'), status: null, portfolio: null, watch: null, trades: {}, next: {}, shadow: {}, chart: null };
+const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, shadow: {}, chart: null };
 if (!MARKETS.includes(state.market)) state.market = 'UK';
 
 // ---- small helpers
@@ -128,8 +125,8 @@ function renderPositions() {
       const cost = r.avgCost * r.qty, ret = cost ? r.unrealized / Math.abs(cost) : null;
       return [[r.symbol, '', () => openChart(marketOfPosition(r), r.symbol, null)], [r.exchange || ''], [num(r.qty, 0), 'num'], [num(r.avgCost, 3), 'num'], [num(r.price, 3), 'num'],
         [`${num(r.value)} ${r.currency}`, 'num'], [`${signed(r.unrealized)} (${pct(ret)})`, `num ${tone(r.unrealized)}`]];
-    }), p ? 'No positions: everything is in cash.' : 'Reading the account from IBKR…');
-  $('pos-note').textContent = p ? `${rows.length} position${rows.length === 1 ? '' : 's'} in all markets${p.age != null ? ` · read ${p.age} s ago` : ''}` : '';
+    }), p ? 'No positions: everything is in cash.' : token() ? 'Reading the account from svr-net/eod…' : 'Set your GitHub token to see the account.');
+  $('pos-note').textContent = p ? `${rows.length} position${rows.length === 1 ? '' : 's'} in all markets${p.age != null && !Number.isNaN(p.age) ? ` · read ${p.age < 120 ? `${p.age} s` : `${Math.round(p.age / 60)} min`} ago` : ''}` : '';
 }
 function renderAlerts() {
   const w = state.watch, box = $('alerts');
@@ -137,12 +134,7 @@ function renderAlerts() {
   box.hidden = !(w && w.ok === false && items.length);
   box.replaceChildren(el('b', 'Unexpected at Interactive Brokers'), ...items.map((x) => el('div', x)));
 }
-function renderConn() {
-  const s = state.status, c = $('conn');
-  if (!s) { c.dataset.state = 'bad'; c.textContent = bridgeKey() ? 'Bridge not answering' : 'Set your bridge'; return; }
-  c.dataset.state = s.gateway ? 'ok' : 'bad';
-  c.textContent = s.gateway ? `IBKR connected · bridge ${s.version}` : 'IB Gateway not answering';
-}
+function renderConn() { pill($('conn'), state.runs); }
 
 // ---- the selected market: today and the next session
 function renderMarket() {
@@ -153,15 +145,15 @@ function renderMarket() {
   $('mkt-lab').textContent = `Explore ${m} in the Lab`;
   $('mkt-research').href = `index.html?market=${m.toLowerCase()}#orders`;
   $('lab-link').href = `lab.html?market=${m.toLowerCase()}`;
-  const a = state.status?.auto?.[m];
-  $('mkt-note').textContent = a ? `orders placed ${a.place}, sold ${a.close} (${a.zone})` : '';
+  const lastRun = (state.runs || []).find((r) => r.market === m);
+  $('mkt-note').textContent = lastRun ? `last run: ${lastRun.step} ${ago(lastRun.at)}${lastRun.ok ? '' : ' (failed)'}` : '';
   const t = state.trades[m];
   table($('today'), [['Share'], ['State'], ['Bought', 'num'], ['Sold', 'num'], ['Held', 'num'], ['P&L', 'num']],
     (t?.shares || []).map((r) => {
       const pnl = (r.pnl || 0) + (r.open || 0);
       return [[r.ticker, '', () => openChart([m], r.ticker, null)], [r.state || ''], [r.bought ? `${num(r.bought, 0)} @ ${num(r.buy, 3)}` : '–', 'num'],
         [r.sold ? `${num(r.sold, 0)} @ ${num(r.sell, 3)}` : '–', 'num'], [r.held ? num(r.held, 0) : '–', 'num'], [r.bought || r.held ? `${signed(pnl)} ${r.currency || ''}` : '–', `num ${tone(pnl)}`]];
-    }), t ? (t.error || 'Nothing traded today.') : 'Reading today from IBKR…');
+    }), t ? (t.error || 'Nothing traded today.') : token() ? 'Reading today from svr-net/eod…' : 'Set your GitHub token to see today.');
   const nx = state.next[m];
   $('next-note').textContent = nx ? `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the strategy's earlier orders.` : 'Loading…';
   renderShadow();
@@ -179,7 +171,7 @@ const ACTIONS = { hold: 'hold', keep: 'keep the order', sell: 'sell now', even: 
 const actionName = (a) => ACTIONS[String(a || '').replace('.', '_')] || a || '–';
 function renderShadow() {
   const m = state.market, sh = state.shadow[m];
-  if (!sh) { $('shadow-note').textContent = bridgeKey() ? 'Reading…' : 'Set your bridge to see the checks.'; table($('shadow'), [['Share']], [], ''); return; }
+  if (!sh) { $('shadow-note').textContent = token() ? 'Reading…' : 'Set your GitHub token to see the checks.'; table($('shadow'), [['Share']], [], ''); return; }
   if (sh.error) { $('shadow-note').textContent = `Not read: ${sh.error}`; table($('shadow'), [['Share']], [], ''); return; }
   const rows = sh.rows || [], last = new Map(), acted = new Map();
   for (const r of rows) {
@@ -194,19 +186,41 @@ function renderShadow() {
     `No check today yet (every 5 minutes of the ${m} session).`);
 }
 async function refreshShadow(m) {
-  if (!bridgeKey()) return;
-  try { state.shadow[m] = await bridge(`/shadow?market=${m}`); } catch (e) { state.shadow[m] = { error: e.message }; }
+  if (!token()) return;
+  try {
+    const rows = await eodLines(`shadow-checks/${m}/${marketDay(m)}.jsonl`);
+    state.shadow[m] = { rows, hasPolicy: rows.some((r) => String(r.policy || '').startsWith('learnt')), note: rows.length ? `Last check ${rows[rows.length - 1].time || ''}.` : '' };
+  } catch (e) { state.shadow[m] = { error: e.message }; }
   if (m === state.market) renderShadow();
 }
 
-// ---- the chart: daily bars from IBKR (through the bridge), the order's levels on it
+// ---- the chart: IBKR's daily bars from svr-net/eod (ibkr/MARKET/daily/yyyy-mm.csv), the order's levels on it
+async function barsOf(m, ticker) {
+  const months = (await eodList(`ibkr/${m}/daily`)).filter((n) => n.endsWith('.csv')).slice(-5);
+  const sym = ticker.split(':').pop();
+  const bars = [];
+  for (const n of months) {
+    const lines = ((await eod(`ibkr/${m}/daily/${n}`)) || '').split(/\r?\n/);
+    const head = (lines.shift() || '').split(',');
+    const at = (k) => head.indexOf(k);
+    for (const l of lines) {
+      if (!l) continue;
+      const c = l.replace(/"[^"]*"/g, (q) => q.replace(/,/g, ' ').replace(/"/g, '')).split(',');
+      const t = c[at('ticker')];
+      if (t !== ticker && t.split(':').pop() !== sym) continue;
+      bars.push({ d: c[at('date')], o: +c[at('open')], h: +c[at('high')], l: +c[at('low')], c: +c[at('close')] });
+    }
+  }
+  if (!bars.length) throw new Error(`no daily bars for ${ticker} in svr-net/eod`);
+  return bars.sort((x, y) => (x.d < y.d ? -1 : 1)).slice(-90);
+}
 async function openChart(markets, ticker, order) {
   $('chart-card').hidden = false;
   $('chart-title').textContent = `${ticker}`;
   $('chart-note').textContent = 'Loading…';
   for (const m of markets) {
     try {
-      const r = await bridge(`/chart?market=${m}&ticker=${encodeURIComponent(ticker)}&days=90`);
+      const r = { bars: await barsOf(m, ticker) };
       state.chart = { bars: r.bars, order, ticker, m };
       drawChart();
       $('chart-note').textContent = `${m} · ${r.bars.length} daily bars from IBKR${order ? ' · the next session’s levels from the last close: buy limit, take-profit, stop-loss, buy-back' : ''}${m === 'UK' ? ' · prices in pence' : ''}`;
@@ -268,18 +282,16 @@ window.addEventListener('resize', drawChart);
 // ---- actions on the selected market
 for (const b of document.querySelectorAll('[data-act]')) {
   b.addEventListener('click', async () => {
-    const m = state.market, path = b.dataset.act, dry = Boolean(b.dataset.dry);
-    const ask = { '/place': dry ? null : `Place the ${m} orders with Interactive Brokers now?`, '/close': `Cancel today's unfilled ${m} orders and sell what is left at the close?`,
-      '/liquidate': `Sell now every ${m} position the bridge holds from an earlier day (its stops cancelled first)? Today's trades are left alone.`, '/report': null,
-      '/intraday': `Fetch the last 120 sessions of 5-minute bars for ${m}'s candidates from IBKR into the store? It runs in the background for about an hour and pauses for the bridge's own steps.` }[path];
+    const m = state.market, step = b.dataset.act;
+    const ask = { 'hold-place': `Place the ${m} orders with Interactive Brokers now?`, close: `Cancel today's unfilled ${m} orders and sell what is left at the close?`,
+      'hold-liquidate': `Sell now every ${m} position the bridge holds from an earlier day (its stops cancelled first)? Today's trades are left alone.` }[step];
     if (ask && !window.confirm(ask)) return;
+    if (!token()) { log('Set your GitHub token first.', false); return; }
     b.disabled = true;
-    log(`${m} ${b.textContent}…`);
     try {
-      const r = await bridge(path, dry ? { market: m, dryRun: true } : path === '/intraday' ? { market: m, days: 120 } : { market: m });
-      log(`${m} ${b.textContent}: ${r.log || (r.ok ? 'done' : JSON.stringify(r))}`, r.ok !== false);
-      refreshTrades(m);
-      refreshAccount();
+      await dispatch(step, m);
+      log(`${m} ${b.textContent}: started on GitHub Actions; its outcome appears here and in Today in a few minutes.`, true);
+      setTimeout(() => { refreshRuns(); refreshTrades(m); refreshAccount(); }, 150000);
     } catch (e) { log(`${m} ${b.textContent} failed: ${e.message}`, false); }
     b.disabled = false;
   });
@@ -315,9 +327,29 @@ function renderHistoryMarkets() {
 }
 async function refreshHistory() {
   renderHistoryMarkets();
-  if (!bridgeKey()) { $('hist-summary').textContent = 'Set your bridge to see your history.'; return; }
-  try { histData = await bridge('/history'); } catch (e) { $('hist-summary').textContent = `History not available: ${e.message}`; return; }
+  if (!token()) { $('hist-summary').textContent = 'Set your GitHub token to see your history.'; return; }
+  try { histData = await readHistory(); } catch (e) { $('hist-summary').textContent = `History not available: ${e.message}`; return; }
   renderHistory();
+}
+// The history by day and market, newest first: the bridge's on GitHub Actions (bridge/cloud/history.jsonl) after the
+// NAS bridge's (its state copy, bridge/state.json), a newer record of the same kind replacing an older one.
+async function readHistory() {
+  const lines = [];
+  const nas = await eodJson('bridge/state.json').catch(() => null);
+  const old = nas?.files?.['history.jsonl'];
+  if (old) for (const l of old.split('\n')) { try { if (l.trim()) lines.push(JSON.parse(l)); } catch { /* skipped */ } }
+  lines.push(...await eodLines('bridge/cloud/history.jsonl'));
+  const days = new Map();
+  for (const r of lines) {
+    if (!r.date || !r.market) continue;
+    const k = `${r.date} ${r.market}`;
+    if (!days.has(k)) days.set(k, { date: r.date, market: r.market, orders: [], trades: [], model: [] });
+    const d = days.get(k);
+    if (r.kind === 'placed') d.orders = r.orders || [];
+    else if (r.kind === 'result') d.trades = r.trades || [];
+    else if (r.kind === 'model') d.model = r.trades || [];
+  }
+  return { days: [...days.values()].sort((a, b) => (a.date === b.date ? (a.market < b.market ? 1 : -1) : a.date < b.date ? 1 : -1)) };
 }
 function renderHistory() {
   const box = $('hist-days');
@@ -363,31 +395,41 @@ function renderHistory() {
 }
 
 // ---- settings
-$('settings-open').addEventListener('click', () => { menuOpen(false); $('set-url').value = bridgeUrl(); $('set-key').value = bridgeKey(); $('settings').showModal(); });
+$('settings-open').addEventListener('click', () => { menuOpen(false); $('set-token').value = token(); $('settings').showModal(); });
 $('settings').addEventListener('close', () => {
   if ($('settings').returnValue !== 'save') return;
-  store('bridgeUrl', $('set-url').value.trim()); store('bridgeKey', $('set-key').value.trim());
-  log('Bridge settings saved.', true);
+  setToken($('set-token').value.trim());
+  log('GitHub token saved in this browser.', true);
   refreshAll();
 });
 
 // ---- the reads
-async function refreshStatus() {
-  try {
-    const ctl = new AbortController(); setTimeout(() => ctl.abort(), 4000);
-    state.status = await fetch(`${bridgeUrl()}/status`, { signal: ctl.signal }).then((r) => r.json());
-  } catch { state.status = null; }
+// The bridge's runs (bridge/cloud/runs.json): the connection pill, each market's last run and the Activity list.
+let shownRuns = '';
+async function refreshRuns() {
+  if (!token()) { state.runs = null; renderConn(); return; }
+  try { state.runs = await runs(); } catch (e) { state.runs = null; log(`svr-net/eod not read: ${e.message}`, false); }
   renderConn(); renderMarket();
+  const newest = state.runs?.[0]?.at || '';
+  if (newest && newest !== shownRuns) {
+    for (const r of state.runs.slice(0, 15).reverse()) if (!shownRuns || r.at > shownRuns) log(`${new Date(r.at).toLocaleString('en-GB')} · ${r.step}${r.market ? ` ${r.market}` : ''}: ${r.summary}`, r.ok);
+    shownRuns = newest;
+  }
 }
 async function refreshAccount() {
-  if (!bridgeKey()) return;
-  try { state.portfolio = await bridge('/portfolio'); } catch (e) { state.portfolio = state.portfolio || null; $('pos-note').textContent = `Account not read: ${e.message}`; }
-  try { state.watch = await bridge('/watch'); } catch { state.watch = null; }
+  if (!token()) return;
+  try {
+    const a = await eodJson('bridge/cloud/account.json');
+    state.portfolio = a ? { account: a.account || {}, positions: a.positions || [], age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { account: {}, positions: [] };
+  } catch (e) { $('pos-note').textContent = `Account not read: ${e.message}`; }
   renderAccount(); renderPositions(); renderAlerts();
 }
 async function refreshTrades(m) {
-  if (!bridgeKey()) return;
-  try { state.trades[m] = await bridge(`/trades?market=${m}`); } catch (e) { state.trades[m] = { error: e.message, shares: [] }; }
+  if (!token()) return;
+  try {
+    const s = await eodJson(`bridge/cloud/${m}/state.json`);
+    state.trades[m] = s && s.date === marketDay(m) ? s : { shares: [], error: s ? `Nothing read for today yet (last: ${s.date}).` : 'Nothing read for this market yet.' };
+  } catch (e) { state.trades[m] = { error: e.message, shares: [] }; }
   renderMarkets(); if (m === state.market) renderMarket();
 }
 async function refreshNext() {
@@ -397,17 +439,17 @@ async function refreshNext() {
   renderMarkets(); renderMarket();
 }
 function refreshAll() {
-  refreshStatus(); refreshAccount(); refreshNext();
+  refreshRuns(); refreshAccount(); refreshNext();
   for (const m of MARKETS) refreshTrades(m);
   refreshShadow(state.market);
 }
 
 renderMarkets(); renderMarket(); renderAccount(); renderPositions();
 showView(location.hash.slice(1) || stored('deskView', 'today'));
-if (!bridgeKey()) { log('Set your bridge (top right) to see the account and trade.'); $('settings-open').click(); }
+if (!token()) { log('Set your GitHub token (menu: Data) to see the account and trade.'); $('settings-open').click(); }
 refreshAll();
 setInterval(() => { if (!document.hidden) renderMarkets(); }, 15000);
-setInterval(() => { if (!document.hidden) { refreshStatus(); refreshAccount(); } }, 60000);
+setInterval(() => { if (!document.hidden) { refreshRuns(); refreshAccount(); } }, 60000);
 setInterval(() => { if (!document.hidden) for (const m of MARKETS) refreshTrades(m); }, 60000);
 setInterval(() => { if (!document.hidden) refreshShadow(state.market); }, 60000);
 setInterval(() => { if (!document.hidden) refreshNext(); }, 10 * 60000);

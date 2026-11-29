@@ -1,0 +1,135 @@
+// The C++ bridge's view of IBKR (the Java bridge's Broker, tools/ibkr/java/.../Broker.java, field for field): what the
+// order steps need, as plain values. The only class that talks to IBKR's API implements it (bridge/ib.hpp, on IBKR's
+// C++ client); the checks use a stand-in (tests/bridge/fake_broker.hpp). Prices are IBKR's (LSE shares in its own scale).
+#pragma once
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+namespace bridge {
+
+// A share at IBKR: its id, symbol, exchange (routing), primary exchange and currency.
+struct Share {
+  int conId = 0;
+  std::string symbol, exchange, primaryExchange, currency;
+  Share routed(const std::string& ex) const { return {conId, symbol, ex, primaryExchange, currency}; }
+  bool valid() const { return conId != 0 || !symbol.empty(); }
+};
+
+// A holding: its share, shares held, average cost.
+struct Position {
+  Share share;
+  double qty = 0, avgCost = 0;
+};
+
+// An order: what it is and where it stands (an id, IBKR's permanent id, its status and fills).
+struct Ord {
+  int orderId = 0;
+  long long permId = 0;
+  int parentId = 0;
+  Share share;
+  std::string action, type;
+  double qty = 0, limit = 0, aux = 0, trailPercent = 0, trailStop = 0;
+  std::string ref, tif, goodTill, status;
+  double filled = 0, remaining = 0;
+  bool dead() const { return status == "Cancelled" || status == "ApiCancelled" || status == "Inactive"; }
+};
+
+// A fill: its share, side (BOT or SLD), shares, price, the order's reference and permanent id, its id, the time, its commission.
+struct Fill {
+  Share share;
+  std::string side;
+  double shares = 0, price = 0;
+  std::string ref;
+  long long permId = 0;
+  std::string execId, time;
+  double commission = 0, realizedPnl = 0;
+};
+
+// The share's price increments by price band (low edge, increment), its smallest tick and price magnifier.
+struct Ticks {
+  std::vector<std::pair<double, double>> ladder;
+  double minTick = 0, magnifier = 1;
+  double at(double price) const {
+    double inc = minTick;
+    for (const auto& [lo, step] : ladder)
+      if (price >= lo - 1e-12) inc = step;
+    return inc > 0 ? inc : 0.01;
+  }
+};
+
+// A holding in the account's portfolio: its share, shares, IBKR's price, unrealised profit and average cost.
+struct Holding {
+  Share share;
+  double qty = 0, marketPrice = 0, unrealizedPnl = 0, avgCost = 0;
+};
+
+// A new order to place (the fields an order step sets; zero or empty: not set).
+struct NewOrder {
+  std::string action, type;
+  double qty = 0, limit = 0, aux = 0;
+  std::string ref, tif, goodTill;
+  int parentId = 0;
+  bool transmit = true;
+  double trailPercent = 0, trailStop = 0, limitOffset = 0;
+
+  static NewOrder of(const std::string& action, const std::string& type, double qty, double limit, double aux, const std::string& ref,
+                     const std::string& tif) {
+    NewOrder o;
+    o.action = action, o.type = type, o.qty = qty, o.limit = limit, o.aux = aux, o.ref = ref, o.tif = tif;
+    return o;
+  }
+  NewOrder child(int parent, bool transmitNow) const {
+    NewOrder o = *this;
+    o.parentId = parent, o.transmit = transmitNow;
+    return o;
+  }
+  NewOrder held() const {  // not sent yet: its child sends both
+    NewOrder o = *this;
+    o.transmit = false;
+    return o;
+  }
+  NewOrder until(const std::string& goodTillUtc) const {
+    NewOrder o = *this;
+    o.goodTill = goodTillUtc;
+    return o;
+  }
+};
+
+// IBKR's answer to an order after a wait: live (working), filled or dead, with its messages (numbers masked).
+struct Fate {
+  std::string fate;
+  std::vector<std::string> messages;
+};
+
+class Broker {
+ public:
+  virtual ~Broker() = default;
+  // The share, qualified at IBKR (invalid: IBKR does not know it).
+  virtual Share qualify(const Share& s) = 0;
+  // The share's sale contract (its id, routed to its primary exchange); invalid when unknown.
+  virtual Share exitShare(const Share& s) = 0;
+  virtual Ticks ticks(const Share& s) = 0;
+  // IBKR's last close (its daily bars, else the delayed quote's close or last); NaN when neither answers.
+  virtual double referenceClose(const Share& s) = 0;
+  // The lowest low of the last 20 days (else the delayed quote's lowest field); NaN when neither answers.
+  virtual double floorPrice(const Share& s) = 0;
+  virtual std::vector<Position> positions() = 0;
+  // The account's portfolio (IBKR's prices and unrealised profit).
+  virtual std::vector<Holding> portfolio() = 0;
+  // The open orders of every client of the account.
+  virtual std::vector<Ord> openOrders() = 0;
+  // The completed orders of the day (empty when IBKR does not answer in time).
+  virtual std::vector<Ord> completedOrders() = 0;
+  // The day's fills of the account.
+  virtual std::vector<Fill> fills() = 0;
+  // Places the order (its id set here) and returns its id.
+  virtual int place(const Share& s, const NewOrder& o) = 0;
+  virtual void cancel(int orderId) = 0;
+  // Where the order stands after up to `seconds` (order_fate).
+  virtual Fate fate(int orderId, int seconds) = 0;
+  virtual void sleep(double seconds) = 0;
+};
+
+}  // namespace bridge

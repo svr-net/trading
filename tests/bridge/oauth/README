@@ -1,0 +1,2 @@
+Throwaway RSA keys for tests/bridge/oauth_check.cpp only: generated for the test vectors (tools/check/oauth_ibind.py),
+never registered with IBKR and never used for anything else.

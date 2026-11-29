@@ -16,7 +16,7 @@ FROM alpine:${ALPINE} AS toolchain
 # An extra certificate authority only where the build's network re-signs HTTPS (a proxy): the build secret "ca", if given.
 RUN --mount=type=secret,id=ca,required=false \
     if [ -f /run/secrets/ca ]; then cat /run/secrets/ca >> /etc/ssl/certs/ca-certificates.crt; fi \
- && apk add --no-cache build-base cmake ninja pkgconf libgit2-dev curl-dev nlohmann-json zlib-dev ca-certificates jq
+ && apk add --no-cache build-base cmake ninja pkgconf libgit2-dev curl-dev nlohmann-json zlib-dev openssl-dev ca-certificates jq tzdata
 
 FROM toolchain AS build
 WORKDIR /src
@@ -25,13 +25,15 @@ COPY include/ include/
 COPY strategies/ strategies/
 COPY backends/ backends/
 COPY apps/ apps/
+COPY tests/ tests/
 RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null \
  && cmake --build build \
  && ./build/ofm_strategy --list
 
 FROM build AS check
 COPY tools/check/strategy_check.sh tools/check/
-RUN sh tools/check/strategy_check.sh build/ofm_strategy && build/ofm_scan test && touch /checked
+RUN sh tools/check/strategy_check.sh build/ofm_strategy && build/ofm_scan test \
+ && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_store_check && build/bridge_mirror_check && build/bridge_oauth_check && build/bridge_webapi_check && touch /checked
 
 FROM alpine:${ALPINE} AS tools
 RUN --mount=type=secret,id=ca,required=false \

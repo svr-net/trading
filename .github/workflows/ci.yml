@@ -29,6 +29,24 @@ jobs:
           ofm ofm_scan test
           ofm ofm_strategy --list
 
+  # The C++ bridge (src/bridge, include/bridge) on IBKR's C++ client from IBKR's installer, with protobuf 3.12 and Intel's
+  # decimal library (docker/ibkr/Dockerfile.ibkr, the cppbridge stage; cached layers): built and its checks run.
+  bridge-cpp:
+    if: ${{ !inputs.site-only }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/ibkr/Dockerfile.ibkr
+          target: cppbridge
+          platforms: linux/amd64
+          cache-from: type=gha,scope=bridge-cpp
+          cache-to: type=gha,mode=max,scope=bridge-cpp
+          push: false
+
   anmc:
     # The adaptive nested Monte Carlo against exact Black-Scholes answers (apps/ofm_anmc.cpp, docs/adaptive-nested-mc.md),
     # its differential network proxy on a book of 10 assets, and the network's fused kernels against double precision.
@@ -111,6 +129,10 @@ jobs:
         env:
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
         run: node web/tests/e2e.mjs
+      - name: Browser test of the trading desk and the Lab (their data from svr-net/eod, against a scripted GitHub API)
+        env:
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
+        run: node web/tests/desk.mjs
       - uses: actions/download-artifact@v4
         with:
           name: site

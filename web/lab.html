@@ -22,13 +22,13 @@
       <nav class="views" id="menu-list" aria-label="Sections" hidden>
         <a class="menu-link" href="desk.html#today"><b>Today</b><small>The account, every market's day and the next session's trades</small></a>
         <a class="menu-link" href="desk.html#history"><b>History</b><small>What was bought and sold, day by day, against the model</small></a>
-        <a class="menu-link" href="lab.html" aria-current="page"><b>Lab</b><small>Run the strategies on this device, on your bridge's bars</small></a>
+        <a class="menu-link" href="lab.html" aria-current="page"><b>Lab</b><small>Run the strategies on this device, on IBKR's bars from svr-net/eod</small></a>
         <a class="menu-link" href="index.html"><b>Research</b><small>The model's picks, why, and the backtests</small></a>
       </nav>
     </div>
   </header>
 
-  <p class="muted small lab-intro">The same strategy engine as the evening scan, compiled to WebAssembly and run in this browser on the market's daily bars from your Interactive Brokers account (through your bridge; the prices never leave this device). The backtest is before costs; the orders have their costs applied at the end. IBKR's bars go back about two years, so the backtest is shorter than the scan's.</p>
+  <p class="muted small lab-intro">The same strategy engine as the evening scan, compiled to WebAssembly and run in this browser on the market's IBKR daily bars from the private store svr-net/eod (read with your GitHub token; the prices never leave this device). The backtest is before costs; the orders have their costs applied at the end. IBKR's bars go back about two years, so the backtest is shorter than the scan's.</p>
 
   <section class="markets" id="markets" aria-label="Markets"></section>
 
@@ -59,6 +59,6 @@
     </section>
   </main>
 </div>
-<script src="lab.js?v=2" type="module"></script>
+<script src="lab.js?v=3" type="module"></script>
 </body>
 </html>

@@ -17,9 +17,11 @@ import java.util.stream.Stream;
 /**
  * The bridge's state kept in the private store too (svr-net/eod: bridge/state.json), so the NAS folder is disposable:
  * the order history (history.jsonl), each multi-day book's positions and stops (holds-<MARKET>.json), the buying
- * switch's last value (buys-on), the model checks recorded (model-*) and the step marks of the last 7 days (state/).
+ * switch's last values (buys-on, buys-off-markets), the model checks recorded (model-*) and the step marks of the last 7 days (state/).
  * Uploaded within a minute of any change (one file, one commit); at start, an empty history folder is restored from it.
- * A reset (POST /reset) archives the folder and writes an empty state, so a reset is never undone by a restore.
+ * A reset (POST /reset) archives the state in the store (bridge/archive/<time>.json) and the folder, then writes an
+ * empty state, so a reset is never undone by a restore and loses nothing. The data files that are not the state (the
+ * shadow checks) go to their own store paths (file, uploadFiles).
  * IBKR's daily bars, the auctions and the paths are stored on their own (ibkr/, auction/, paths/) and not mirrored.
  */
 final class Mirror {
@@ -35,9 +37,44 @@ final class Mirror {
         dirty = true;
     }
 
+    // The bridge's data files that are not the state (the shadow checks' days): each in the store at its own path,
+    // uploaded by the mirror's loop when it changed, at most every FILE_EVERY seconds, and at docker stop. All data
+    // goes to svr-net/eod; the NAS folder is only a working copy.
+    static final long FILE_EVERY = Long.parseLong(Bridge.env("STORE_FILE_EVERY", "900"));
+    static final Map<String, Path> FILES = new java.util.concurrent.ConcurrentHashMap<>();   // store path -> the file here
+    static final Map<String, Long> SENT = new java.util.concurrent.ConcurrentHashMap<>();    // store path -> when uploaded (nanoTime)
+    static final java.util.Set<String> WAITING = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    static volatile String filesNote = "";
+
+    /** A data file here changed: into the store at `storePath` (within FILE_EVERY seconds; at once when `now`). */
+    static void file(Path here, String storePath, boolean now) {
+        FILES.put(storePath, here);
+        WAITING.add(storePath);
+        if (now) SENT.remove(storePath);
+    }
+
+    /** Uploads the waiting data files (all of them when `all`, else those not uploaded within FILE_EVERY seconds). */
+    static void uploadFiles(boolean all) {
+        if (!ON || Store.TOKEN.isEmpty() || held) return;
+        for (String sp : new ArrayList<>(WAITING)) {
+            final Long at = SENT.get(sp);
+            if (!all && at != null && (System.nanoTime() - at) / 1_000_000_000L < FILE_EVERY) continue;
+            WAITING.remove(sp);
+            try {
+                Store.put(sp, Files.readAllBytes(FILES.get(sp)), "bridge " + sp);
+                SENT.put(sp, System.nanoTime());
+                filesNote = sp + " uploaded " + ZonedDateTime.now().format(DateTimeFormatter.ofPattern("HH:mm z"));
+            } catch (IOException | RuntimeException e) {
+                WAITING.add(sp);
+                filesNote = sp + " upload failed (" + e.getMessage() + "): tried again in a minute";
+                System.err.println("bridge: store file: " + filesNote);
+            }
+        }
+    }
+
     static boolean kept(Path rel) {
         final String f = rel.toString().replace('\\', '/');
-        if (f.equals("history.jsonl") || f.equals("buys-on")) return true;
+        if (f.equals("history.jsonl") || f.equals("buys-on") || f.equals("buys-off-markets")) return true;
         if (!f.contains("/") && (f.startsWith("holds-") && f.endsWith(".json") || f.startsWith("model-"))) return true;
         if (f.startsWith("state/")) {
             final String[] p = f.split("/");
@@ -137,7 +174,18 @@ final class Mirror {
     /** Archives the state here (into history/archive-<time>/; IBKR's bars stay) and empties the store's copy. */
     static String reset() throws IOException {
         synchronized (LOCK) {
-            final Path archive = DIR.resolve("archive-" + ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")));
+            final String stamp = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+            final Path archive = DIR.resolve("archive-" + stamp);
+            // the state being reset, kept in the store first (bridge/archive/<time>.json): a reset loses nothing
+            String kept = "";
+            if (ON && !Store.TOKEN.isEmpty()) {
+                try {
+                    Store.put("bridge/archive/" + stamp + ".json", snapshot().getBytes(StandardCharsets.UTF_8), "bridge state archived at a reset " + stamp);
+                    kept = "the state archived in the store (bridge/archive/" + stamp + ".json); ";
+                } catch (IOException | RuntimeException e) {
+                    throw new IOException("reset refused: the state could not be archived in the store first (" + e.getMessage() + ")");
+                }
+            }
             Files.createDirectories(archive);
             int n = 0;
             try (Stream<Path> l = Files.list(DIR)) {
@@ -153,7 +201,7 @@ final class Mirror {
             upload();
             final String store = !ON || Store.TOKEN.isEmpty() ? "no copy in the store (mirror off or no EOD_TOKEN)"
                     : Boolean.TRUE.equals(ok) && !dirty ? "the store's copy is now empty (" + note + ")" : "the store's copy NOT emptied yet (" + note + ")";
-            return "archived " + n + " entries in " + DIR.relativize(archive) + "; " + store;
+            return kept + "archived " + n + " entries in " + DIR.relativize(archive) + "; " + store;
         }
     }
 
@@ -170,6 +218,7 @@ final class Mirror {
                 Recordings.sleep(60);
                 try {
                     upload();
+                    uploadFiles(false);
                 } catch (RuntimeException e) {
                     System.err.println("bridge: state mirror: " + e);
                 }
@@ -177,7 +226,10 @@ final class Mirror {
         }, "mirror");
         t.setDaemon(true);
         t.start();
-        Runtime.getRuntime().addShutdownHook(new Thread(Mirror::upload, "mirror-last"));  // docker stop: the last changes too
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            upload();
+            uploadFiles(true);
+        }, "mirror-last"));  // docker stop: the last changes too
     }
 
     private Mirror() {

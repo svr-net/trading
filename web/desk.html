@@ -22,8 +22,8 @@
       <nav class="views" id="menu-list" aria-label="Sections" hidden>
         <button type="button" data-view="today"><b>Today</b><small>The account, every market's day and the next session's trades</small></button>
         <button type="button" data-view="history"><b>History</b><small>What was bought and sold, day by day, against the model</small></button>
-        <button type="button" id="settings-open"><b>Bridge</b><small>The address and key of your bridge</small></button>
-        <a class="menu-link" id="lab-link" href="lab.html"><b>Lab</b><small>Run the strategies on this device, on your bridge's bars</small></a>
+        <button type="button" id="settings-open"><b>Data</b><small>Your GitHub token: the desk's data is in svr-net/eod</small></button>
+        <a class="menu-link" id="lab-link" href="lab.html"><b>Lab</b><small>Run the strategies on this device</small></a>
         <a class="menu-link" href="index.html"><b>Research</b><small>The model's picks, why, and the backtests</small></a>
       </nav>
     </div>
@@ -55,12 +55,12 @@
       <p class="muted small" id="next-note"></p>
       <div class="table-scroll"><table id="next"></table></div>
       <div class="actions">
-        <button type="button" data-act="/place" data-dry="1">Check (dry run)</button>
-        <button type="button" data-act="/place" class="primary">Place orders</button>
-        <button type="button" data-act="/close">Close at the close</button>
-        <button type="button" data-act="/liquidate" class="danger">Sell leftovers now</button>
-        <button type="button" data-act="/report">Record results</button>
-        <button type="button" data-act="/intraday">Backfill 5-minute bars</button>
+        <button type="button" data-act="leftovers-check">Check (dry run)</button>
+        <button type="button" data-act="hold-place" class="primary">Place orders</button>
+        <button type="button" data-act="close">Close at the close</button>
+        <button type="button" data-act="hold-liquidate" class="danger">Sell leftovers now</button>
+        <button type="button" data-act="report">Record results</button>
+        <button type="button" data-act="state">Refresh today</button>
       </div>
     </section>
 
@@ -88,14 +88,13 @@
 
 <dialog id="settings">
   <form method="dialog" class="settings-form">
-    <h2>Bridge</h2>
-    <p class="muted small">The bridge on your NAS (docker/ibkr/ibkr-nas.sh). The address and key are kept in this browser only, shared with the Daily Trades page.</p>
-    <label>Address <input id="set-url" type="url" autocomplete="off" placeholder="https://your-bridge:8765"></label>
-    <label>Key <input id="set-key" type="password" autocomplete="off" placeholder="the BRIDGE_KEY of your bridge"></label>
+    <h2>Data</h2>
+    <p class="muted small">The bridge runs on GitHub Actions and keeps everything in the private store svr-net/eod. A fine-grained GitHub token reads it: repository access svr-net/eod (Contents: read) and svr-net/trading (Actions: read and write, so the buttons can start the bridge). It is kept in this browser only.</p>
+    <label>GitHub token <input id="set-token" type="password" autocomplete="off" placeholder="github_pat_…"></label>
     <div class="actions"><button value="cancel" class="ghost">Cancel</button><button id="set-save" value="save" class="primary">Save</button></div>
   </form>
 </dialog>
 
-<script src="desk.js?v=3" type="module"></script>
+<script src="desk.js?v=4" type="module"></script>
 </body>
 </html>

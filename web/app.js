@@ -48,8 +48,8 @@ const places = (r, source) => {
   return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 };
 
-// The markets traded automatically: the bridge's AUTO_MARKETS once it answers, remembered in this
-// browser for when it cannot be reached (away from home); UK and EU until it has answered once.
+// The markets traded automatically: as remembered in this browser (the NAS bridge's AUTO_MARKETS, when it last
+// answered); UK and EU otherwise.
 const LIVE_KEY = 'trading.live';
 let live = new Set(['UK', 'EU']);
 try { const v = JSON.parse(localStorage.getItem(LIVE_KEY)); if (Array.isArray(v) && v.length) live = new Set(v); } catch { /* none kept */ }
@@ -558,7 +558,6 @@ function drawOHLC(bars, o, n) {
 }
 // The sections, one at a time (the menu; #orders, #results, ... in the address, remembered).
 const VIEWS = ['orders', 'backtest', 'about'];
-let bridgeOk = false;
 function showView(v) {
   // the account, its trading and its history are the trading desk's (desk.html)
   if (['portfolio', 'broker', 'results'].includes(v)) { location.href = `desk.html#${v === 'results' ? 'history' : 'today'}`; return; }
@@ -568,8 +567,7 @@ function showView(v) {
   // account's orders (its positions are every market's), none for About.
   const sw = document.querySelector('.market-switch');
   if (sw) {
-    if (v === 'broker') $('account-market-slot').append(sw);
-    else $('header-market-slot').after(sw);
+    $('header-market-slot').after(sw);
     sw.hidden = v === 'about';
   }
   const item = document.querySelector(`.views button[data-view="${v}"] b`);
@@ -580,9 +578,6 @@ function showView(v) {
   try { localStorage.setItem('view', v); } catch { /* no storage */ }
   if (location.hash !== `#${v}`) history.replaceState(null, '', `${location.pathname}${location.search}#${v}`);
   if (v === 'backtest' && shown) drawChart(shown);  // a hidden canvas has no width
-  if ((v === 'results' || v === 'broker') && !bridgeOk) brokerProbe(true);
-  if (typeof todayLoop === 'function') todayLoop(v === 'results' && bridgeOk);
-  if (typeof portfolioLoop === 'function') portfolioLoop(v === 'broker');
 }
 for (const b of document.querySelectorAll('.views button')) b.addEventListener('click', () => showView(b.dataset.view));
 // The section menu: opened by its button, closed by a choice, a click elsewhere or Escape.
@@ -604,11 +599,6 @@ function showMarket(m) {
   try { localStorage.setItem('market', m); } catch { /* no storage */ }
   for (const b of document.querySelectorAll('.market-switch button')) b.setAttribute('aria-selected', String(b.dataset.market === m));
   const name = MARKETS[m];
-  // FOREX is research only, never traded: its tab has no broker views (Results and Broker are the bridge's).
-  const research = m === 'forex';
-  for (const b of document.querySelectorAll('.views button')) if (['results', 'broker', 'lab'].includes(b.dataset.view)) b.hidden = research;
-  if (research && (!$('view-results').hidden || !$('view-broker').hidden || !$('view-lab').hidden)) showView('orders');
-  labSwitches(m);
   $('asof').textContent = `Loading the latest ${name} scan…`;
   $('plan').innerHTML = '', $('verdict').innerHTML = '', $('recent').innerHTML = '', $('legend').innerHTML = '';
   $('broker-note').hidden = true;
@@ -656,361 +646,7 @@ function sideBySide(m) {
 for (const b of document.querySelectorAll('.market-switch button')) b.addEventListener('click', () => showMarket(b.dataset.market));
 showMarket(market);
 
-// Your broker: a bridge on this computer (tools/ibkr/java, docker/ibkr) next to IB Gateway. The
-// panel appears only when it answers; the orders and their prices come from it, never from the page.
-// The bridge's address: on this computer by default, or a server's HTTPS address (set in the panel, or
-// once with ?bridge=https://...), kept in this browser with the key.
-const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } catch { return d; } };
-const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* no storage */ } };
-// ?bridge= is taken once and dropped from the address, so a bookmark or a reload with it does not
-// overwrite an address saved later in the panel.
-try {
-  const u = new URL(location.href), q = u.searchParams.get('bridge');
-  if (q) { store('bridgeUrl', q); u.searchParams.delete('bridge'); history.replaceState(null, '', u.pathname + u.search + u.hash); }
-} catch { /* no URL */ }
-const bridgeUrl = () => stored('bridgeUrl', 'http://127.0.0.1:8765').replace(/\/+$/, '');
-const bridgeKey = () => stored('bridgeKey');
-const bridge = (path, body) => fetch(bridgeUrl() + path, {
-  method: body ? 'POST' : 'GET',
-  headers: { 'X-Bridge-Key': bridgeKey(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
-  body: body ? JSON.stringify(body) : undefined,
-}).then(async (r) => { const j = await r.json().catch(() => ({})); if (!r.ok && !j.log) throw new Error(j.error || `HTTP ${r.status}`); return j; });
-const brokerMarket = () => MARKETS[market];
-function brokerLog(text) { $('broker-log').textContent = text; }
-function brokerOrders() {
-  if (!bridgeKey()) { $('broker-orders').innerHTML = ''; brokerLog('Enter your bridge key to see the orders.'); return; }
-  const m = brokerMarket();
-  bridge(`/orders?market=${m}`).then((b) => {
-    const px = (x) => (x == null ? 'none' : x.toFixed(m === 'UK' ? 2 : 2));
-    table($('broker-orders'), [['Share'], ['Quantity', 'num'], ['Buy limit', 'num'], ['Stop-loss', 'num'], ['Take-profit', 'num']],
-      b.orders.length ? b.orders.map((o) => [[o.ticker], [String(o.quantity), 'num'], [px(o.limit), 'num'], [px(o.stop), 'num neg'], [px(o.take), 'num pos']])
-        : [{ gap: 'no orders for the next open' }]);
-    brokerLog(`${m}: ${b.orders.length} orders for the open after the close of ${b.asOf}, ${b.capital} a trade${m === 'UK' ? ' (prices in pence)' : ''}.`);
-    brokerHistory();
-  }).catch((e) => { $('broker-orders').innerHTML = ''; brokerLog(`Orders not available: ${e.message}`); brokerHistory(); });
-}
-function brokerAct(path, body, question) {
-  if (question && !window.confirm(question)) return;
-  brokerLog('Working…');
-  bridge(path, body).then((r) => { brokerLog(r.log || JSON.stringify(r)); brokerHistory(); }).catch((e) => brokerLog(`Failed: ${e.message}`));
-}
-// Looks for the bridge; the panel shows when it answers (or when opened by hand, to set the address).
-function brokerProbe(opened) {
-  $('broker-url').value = bridgeUrl();
-  $('broker-key').value = bridgeKey();
-  const ctl = new AbortController();
-  setTimeout(() => ctl.abort(), 3000);
-  fetch(`${bridgeUrl()}/status`, { signal: ctl.signal }).then((r) => r.json()).then((s) => {
-    bridgeOk = true;
-    $('results-empty').hidden = true;
-    const auto = Object.entries(s.auto || {}).map(([m, a]) => `${m}: orders at ${a.place}, sold at ${a.close}`).join('; ');
-    const last = (s.last || [])[0];
-    $('broker-status').textContent = `${s.gateway ? 'Connected to Interactive Brokers' : 'IB Gateway is not answering: start it and log in'} · automatic ${auto || 'off'}`
-      + (last ? ` · last action: ${last.market} ${last.action} ${last.when}, ${last.ok ? 'ok' : 'FAILED'}` : '');
-    // The markets the bridge trades are the live ones; the others are research.
-    const auto2 = new Set(Object.keys(s.auto || {}));
-    if (auto2.size) try { localStorage.setItem(LIVE_KEY, JSON.stringify([...auto2])); } catch { /* not kept */ }
-    if (auto2.size && [...auto2].join() !== [...live].join()) { live = auto2; if (shown) render(shown, MARKETS[market]); }
-    brokerOrders();
-    $('history-title').hidden = false;
-    if (!$('view-results').hidden) todayLoop(true);
-  }).catch(() => {
-    bridgeOk = false;
-    $('results-empty').hidden = false;
-    if (!opened) return;
-    $('broker-status').textContent = `No bridge answered at ${bridgeUrl()}. Set its address and key below, then Save.`;
-    $('broker-orders').innerHTML = '';
-  });
-}
-$('broker-save').addEventListener('click', () => {
-  store('bridgeUrl', $('broker-url').value.trim() || 'http://127.0.0.1:8765');
-  store('bridgeKey', $('broker-key').value.trim());
-  brokerProbe(true);
-});
-$('broker-dry').addEventListener('click', () => brokerAct('/place', { market: brokerMarket(), dryRun: true }));
-$('broker-place').addEventListener('click', () => brokerAct('/place', { market: brokerMarket() }, `Place the ${brokerMarket()} orders with Interactive Brokers?`));
-// The bridge's checks (GET /diag): the token, the orders, IB Gateway, the account, the data, the
-// schedule, the recordings; each passed, failed or a warning.
-$('broker-diag').addEventListener('click', () => {
-  brokerLog('Checking… (IB Gateway is asked too: up to a minute)');
-  $('broker-checks').replaceChildren();
-  bridge('/diag').then((r) => {
-    const mark = (ok) => (ok === true ? ['passed', 'pos'] : ok === false ? ['failed', 'neg'] : ['warning', '']);
-    table($('broker-checks'), [['Check'], ['Result'], ['Detail']], r.checks.map((c) => [[c.check], mark(c.ok), [c.detail]]));
-    const bad = r.checks.filter((c) => c.ok === false).length, warn = r.checks.filter((c) => c.ok == null).length;
-    brokerLog(bad ? `${bad} failed, ${warn} warnings.` : warn ? `All passed, ${warn} warnings.` : 'All passed.');
-  }).catch((e) => brokerLog(`Diagnostics failed: ${e.message} (an older bridge has none: redeploy it)`));
-});
-// Today at IBKR (GET /trades): every one of today's orders and every holding of the model's shares,
-// live, with what was bought and sold and the profit; refreshed every minute while Results is open.
-let todayTimer = null;
-function brokerToday() {
-  if (!bridgeKey()) return;
-  const m = brokerMarket();
-  $('today-box').hidden = false;
-  $('today-summary').textContent = 'Asking Interactive Brokers…';
-  bridge(`/trades?market=${m}`).then((t) => {
-    if (brokerMarket() !== m) return;
-    // The bridge reads IBKR in the background and answers at once: before its first read, a note.
-    if (!t.at) { $('today-summary').textContent = t.error || 'Being read from Interactive Brokers: in a minute.'; setTimeout(() => { if (brokerMarket() === m) brokerToday(); }, 20000); return; }
-    const px = (x) => (x == null ? '' : x >= 100 ? x.toFixed(1) : x.toFixed(x >= 10 ? 2 : 3));
-    const money = (x) => `${x >= 0 ? '+' : ''}${x.toFixed(2)}`;
-    const cls = (x) => (x > 0 ? 'num pos' : x < 0 ? 'num neg' : 'num');
-    const main = (t.shares.find((r) => r.bought || r.held) || {}).currency || '';
-    const rows = t.shares.map((r) => {
-      const profit = (r.pnl || 0) + (r.open || 0);
-      const counted = r.bought || r.held;
-      const qty = r.bought || r.held;
-      const trade = counted
-        ? `${qty}${r.ordered && r.bought && r.bought < r.ordered ? ` of ${r.ordered}` : ''} at ${px(r.buy)}\n${r.held ? (r.price != null ? `now ${px(r.price)}` : 'held') : `sold at ${px(r.sell)}`}`
-        : r.limit != null ? `buy at ${px(r.limit)}` : '';
-      const tone = /refused|earlier/.test(r.state) ? 'neg' : /held/.test(r.state) ? 'warn' : '';
-      return [[`${r.ticker}\n${r.state}`, `share ${tone}`], [trade, 'num'],
-        counted ? [`${money(profit)}${r.currency !== main ? ` ${r.currency}` : ''}`, cls(profit)] : ['', 'num']];
-    });
-    table($('today'), [['Share'], ['Trade', 'num'], [`Profit${main ? ` (${main})` : ''}`, 'num']],
-      rows.length ? rows : [{ gap: 'No orders today and nothing held.' }]);
-    const n = (f) => t.shares.filter(f).length;
-    const tot = {};
-    for (const r of t.shares) if (r.bought || r.held) tot[r.currency] = (tot[r.currency] || 0) + (r.pnl || 0) + (r.open || 0);
-    const held = n((r) => r.held > 0), old = n((r) => r.held > 0 && !r.bought);
-    const parts = [`${n((r) => r.bought > 0)} bought`, `${held} held now${old ? ` (${old} from an earlier day)` : ''}`,
-      `${n((r) => /^sold/.test(r.state))} sold`, `${n((r) => r.state === 'waiting to buy')} waiting to buy`];
-    const bad = n((r) => r.state === 'refused by IBKR');
-    if (bad) parts.push(`${bad} refused`);
-    const totals = Object.entries(tot).map(([c, v]) => `${money(v)} ${c}`).join(', ');
-    $('today-summary').innerHTML = `<b>${parts.join(' · ')}</b>${totals ? ` · profit today ${totals}` : ''} · ${t.at.slice(11, 16)}${t.age > 90 ? ` (${Math.round(t.age / 60)} min ago)` : ''}${t.note ? ` · last read failed: ${t.note}` : ''}`;
-  }).catch((e) => { if (brokerMarket() === m) $('today-summary').textContent = `Not available now: ${e.message}`; });
-}
-$('today-refresh').addEventListener('click', brokerToday);
-function todayLoop(on) {
-  clearInterval(todayTimer);
-  todayTimer = on ? setInterval(() => { if (!document.hidden) brokerToday(); }, 60000) : null;
-  if (on) brokerToday();
-}
-// The history kept by the bridge: each day's orders placed and what was traded (fills from IBKR).
-function brokerHistory() {
-  if (!bridgeKey()) return;
-  bridge('/history').then((h) => {
-    const code = (x) => x.split(':').pop().replace(' ', '.');  // EXCHANGE:CODE in multi-exchange markets; IBKR's "BT A"
-    // A broker's price against the model's (EODData's): LSE prices may be in pence on one side and pounds on the other.
-    const ratio = (a, b) => { const r = a / b; const s = [1, 0.01, 100].reduce((p, x) => (Math.abs(Math.log(r / x)) < Math.abs(Math.log(r / p)) ? x : p), 1); return r / s; };
-    let n = 0, wins = 0, pnl = {}, placedN = 0, checked = 0, agree = 0, gapN = 0, gapS = 0, retN = 0, retA = 0, retM = 0;
-    // Today is in "Today at Interactive Brokers" (live); the days before, one fold each, newest first.
-    const today = new Date().toLocaleDateString('en-CA');
-    const perDay = {};
-    for (const d of h.days.filter((x) => x.market === brokerMarket() && x.date && x.date !== today)) {
-      const day = (perDay[d.date] = perDay[d.date] || { rows: [], bought: 0, orders: 0, pnl: {} });
-      day.orders += d.orders.length;
-      const traded = Object.fromEntries(d.trades.map((t) => [code(t.ticker), t]));
-      const model = Object.fromEntries((d.model || []).map((t) => [code(t.ticker), t]));
-      const reported = d.trades.length > 0 || (d.model || []).length > 0;
-      placedN += d.orders.length;
-      const names = new Set([...d.orders.map((o) => code(o.ticker)), ...Object.keys(traded)]);
-      for (const name of names) {
-        const o = d.orders.find((x) => code(x.ticker) === name) || {};
-        const t = traded[name], mo = model[name];
-        const filled = t && t.bought > 0;
-        if (filled) {
-          n += 1;
-          if (t.ret > 0) wins += 1;
-          pnl[t.currency] = (pnl[t.currency] || 0) + t.pnl;  // IBKR's realised P&L, after its commissions
-          day.bought += 1, day.pnl[t.currency] = (day.pnl[t.currency] || 0) + t.pnl;
-        }
-        // The comparison: did both fill, the entry's gap (positive: paid more than the model assumed), the returns.
-        let gap = null;
-        if (mo && d.trades.length) {
-          checked += 1;
-          if ((mo.filled > 0) === Boolean(filled)) agree += 1;
-          if (filled && mo.filled > 0) {
-            gap = ratio(t.buy, mo.entry) - 1, gapN += 1, gapS += gap;
-            if (t.ret != null) retN += 1, retA += t.ret, retM += mo.ret;
-          }
-        }
-        const modelSays = mo ? (mo.filled > 0 ? pct(mo.ret, 2) : 'no buy') : '';
-        const yours = filled && t.ret != null ? pct(t.ret, 2) : (filled ? 'open' : (reported ? 'no buy' : 'waiting'));
-        day.rows.push([[name],
-          [`${yours}${modelSays ? ` (model ${modelSays})` : ''}`, `num ${filled && t.ret != null ? (t.ret >= 0 ? 'pos' : 'neg') : ''}`],
-          gap != null ? [pct(gap, 2), `num ${gap <= 0 ? 'pos' : 'neg'}`] : ['', 'num'],
-          filled ? [`${t.pnl.toFixed(2)} (fees ${t.commission.toFixed(2)})`, `num ${t.pnl > 0 ? 'pos' : t.pnl < 0 ? 'neg' : ''}`] : ['', 'num']]);
-      }
-    }
-    const box = $('broker-history');
-    box.replaceChildren();
-    // days with no order placed and nothing bought are left out (weekends' and quiet days' empty folds)
-    const dates = Object.keys(perDay).filter((x) => perDay[x].orders > 0 || perDay[x].bought > 0).sort().reverse();
-    if (!dates.length) box.append(cell('p', 'Nothing yet: each trading day with an order appears here once it is over.', 'muted'));
-    for (const date of dates) {
-      const day = perDay[date];
-      const money = Object.entries(day.pnl).map(([c, v]) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} ${c}`).join(', ');
-      const total = Object.values(day.pnl).reduce((a, b) => a + b, 0);
-      const fold = document.createElement('details');
-      fold.className = 'day';
-      const head = document.createElement('summary');
-      const when = new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-      head.append(cell('span', when, 'day-date'), cell('span', `${day.orders} orders · ${day.bought} bought`, 'day-count'),
-        cell('span', money || '–', `day-pnl ${total > 0 ? 'pos' : total < 0 ? 'neg' : ''}`));
-      const wrap = document.createElement('div');
-      wrap.className = 'table-scroll';
-      const t = document.createElement('table');
-      wrap.append(t);
-      table(t, [['Share'], ['Return (model)', 'num'], ['Paid vs model', 'num'], ['Profit (fees)', 'num']], day.rows);
-      fold.append(head, wrap);
-      box.append(fold);
-    }
-    const money = Object.entries(pnl).map(([c, v]) => `${v >= 0 ? '+' : ''}${v.toFixed(2)} ${c}`).join(', ');
-    const vs = checked
-      ? ` · against the model: fills agree on ${agree} of ${checked}` + (gapN ? `, entry ${pct(gapS / gapN, 2)} vs the model's on average` : '')
-        + (retN ? `, return ${pct(retA / retN, 2)} vs the model's ${pct(retM / retN, 2)} a trade` : '')
-      : '';
-    const days = new Set(h.days.filter((x) => x.market === brokerMarket()).map((x) => x.date)).size;
-    $('broker-summary').textContent = days
-      ? `${days} day${days === 1 ? '' : 's'} · ${placedN} orders · ${n} bought (${placedN ? Math.round(100 * n / placedN) : 0}%) · ${n ? Math.round(100 * wins / n) : 0}% of them gained · total ${money || '0'}${vs}`
-      : '';
-  }).catch(() => { /* an older bridge without history */ });
-}
-// The whole account at IBKR (GET /portfolio): every position and the account's values, refreshed every minute.
-let portfolioTimer = null;
-function brokerPortfolio() {
-  if (!bridgeKey()) return;
-  // the account watch (every 5 minutes at the bridge): what at IBKR it did not expect
-  bridge('/watch').then((w) => {
-    const box = $('account-watch');
-    const items = w && Array.isArray(w.items) ? w.items : [];
-    box.hidden = !(w && w.ok === false && items.length);
-    box.replaceChildren(cell('b', 'Unexpected at Interactive Brokers'), ...items.map((x) => cell('div', x)));
-  }).catch(() => { $('account-watch').hidden = true; });
-  $('portfolio-summary').textContent = 'Asking Interactive Brokers…';
-  bridge('/portfolio').then((p) => {
-    if (!p.positions || (p.error && !p.positions.length && !p.account)) {
-      $('portfolio-summary').textContent = p.error || 'Being read from Interactive Brokers: in a minute.';
-      setTimeout(() => { if (!$('view-broker').hidden) brokerPortfolio(); }, 20000);
-      return;
-    }
-    const num = (x, d = 2) => (x == null || Number.isNaN(+x) ? '' : (+x).toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d }));
-    const cls = (x) => (x > 0 ? 'num pos' : x < 0 ? 'num neg' : 'num');
-    const acct = p.account || {};
-    const pick = (k) => Object.entries(acct).filter(([key]) => key === k || key.startsWith(`${k}:`)).find(([key]) => !key.endsWith(':BASE')) || Object.entries(acct).find(([key]) => key.startsWith(`${k}:`));
-    const tiles = [['NetLiquidation', 'Net liquidation'], ['TotalCashValue', 'Cash'], ['GrossPositionValue', 'Positions'], ['UnrealizedPnL', 'Open profit'], ['RealizedPnL', 'Realised profit (today)'], ['BuyingPower', 'Buying power']];
-    const box = $('portfolio-account');
-    box.replaceChildren();
-    for (const [k, label] of tiles) {
-      const hit = pick(k);
-      if (!hit) continue;
-      const cur = hit[0].includes(':') ? hit[0].split(':')[1] : '';
-      const t = document.createElement('div');
-      t.className = 'tile';
-      t.append(cell('span', label, 'k'), cell('span', `${num(hit[1])} ${cur}`.trim(), `v ${/PnL/.test(k) ? cls(+hit[1]) : ''}`));
-      box.append(t);
-    }
-    const rows = [...p.positions].sort((a, b) => (a.currency + a.symbol).localeCompare(b.currency + b.symbol));
-    table($('portfolio'), [['Share'], ['Exchange'], ['Shares', 'num'], ['Avg cost', 'num'], ['Price', 'num'], ['Value', 'num'], ['Open profit', 'num']],
-      rows.length ? rows.map((r) => [[r.symbol], [r.exchange || ''], [num(r.qty, 0), 'num'], [num(r.avgCost, 3), 'num'], [num(r.price, 3), 'num'],
-        [`${num(r.value)} ${r.currency}`, 'num'], [`${num(r.unrealized)} ${r.currency}`, cls(r.unrealized)]]) : [{ gap: 'No positions: everything is in cash.' }]);
-    const byCur = {};
-    for (const r of rows) byCur[r.currency] = (byCur[r.currency] || 0) + r.unrealized;
-    $('portfolio-summary').textContent = `${rows.length} position${rows.length === 1 ? '' : 's'}` + (Object.keys(byCur).length ? ` · open profit ${Object.entries(byCur).map(([c, v]) => `${v >= 0 ? '+' : ''}${num(v)} ${c}`).join(', ')}` : '') + (p.age != null ? ` · read ${p.age} s ago` : '') + (p.note ? ` · ${p.note}` : '');
-  }).catch(() => { $('portfolio-summary').textContent = 'The bridge did not answer (an older bridge has no portfolio: run ibkr-nas.sh to update it).'; });
-}
-function portfolioLoop(on) {
-  if (portfolioTimer) clearInterval(portfolioTimer);
-  portfolioTimer = null;
-  if (!on) return;
-  brokerPortfolio();
-  portfolioTimer = setInterval(() => { if (!document.hidden) brokerPortfolio(); }, 60000);
-}
-$('portfolio-refresh').addEventListener('click', brokerPortfolio);
-$('broker-report').addEventListener('click', () => brokerAct('/report', { market: brokerMarket() }));
-$('broker-liquidate').addEventListener('click', () => brokerAct('/liquidate', { market: brokerMarket() }, `Sell now every ${brokerMarket()} position the bridge's book holds from an earlier day (its stops cancelled first)? Today's trades are left alone.`));
-$('broker-close').addEventListener('click', () => brokerAct('/close', { market: brokerMarket() }, `Cancel today's unfilled ${brokerMarket()} orders and sell what is left at the close?`));
-for (const b of document.querySelectorAll('.market-switch button')) b.addEventListener('click', () => { if (bridgeOk) { brokerOrders(); if (!$('view-results').hidden) brokerToday(); } });
-try { if (!bridgeKey()) $('bridge-settings').open = true; } catch { /* no storage */ }  // no bridge yet: its settings shown
-brokerProbe();
 let firstView = location.hash.slice(1);
 try { firstView = firstView || localStorage.getItem('view') || 'orders'; } catch { /* no storage */ }
 if (['portfolio', 'broker', 'results'].includes(firstView) && !location.hash) firstView = 'orders';  // a remembered old section
 showView(firstView);
-
-
-// The Lab: the model compiled to WebAssembly (web/lab/, docker/wasm/Dockerfile) run here, in a Web Worker, on the
-// market's daily bars from the bridge (GET /bars.csv, keyed: the prices never leave this device). Its switches
-// start as the market's live strategy's (data/strategies.json).
-// The strategies built into the engine (strategies/*.cpp); the market's live one is chosen first.
-const LAB_STRATEGIES = [
-  ['rsi2', 'RSI(2) pullback in an uptrend, daily'],
-  ['ibs', 'Internal bar strength: closes near the low, held a day'],
-  ['revday', 'Daily residual reversal, held a day'],
-  ['volrev', 'Heavy-volume 3-day falls, held days'],
-  ['hvp', 'High-volume return premium, held a week'],
-  ['tom', 'Turn of the month, high betas'],
-  ['breakout', '20-day breakout in an uptrend, daily'],
-];
-let labLive = null;  // the market's live strategy and its parameters (data/strategies.json)
-function labSwitches(m) {
-  const box = $('lab-switches');
-  if (!box) return;
-  fetch('data/strategies.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((idx) => {
-    const entry = (idx?.markets?.[m] || []).find((s) => s.role === 'live'), live = entry?.strategy, psar = !!entry?.params?.psar;
-    const stop = document.createElement('label'), sc = document.createElement('input');
-    sc.type = 'checkbox', sc.id = 'lab-psar', sc.checked = psar;
-    stop.append(sc, document.createTextNode(`A PSAR stop, bought back when its SAR turns up${psar ? ' (live)' : ''}`));
-    // The live settings in full (the nested Monte Carlo choosing the book, the stops learnt): heavy, so on the GPU
-    // (WebGPU) where the browser has one, else on the CPU (minutes).
-    const full = document.createElement('label'), fc = document.createElement('input');
-    fc.type = 'checkbox', fc.id = 'lab-live', fc.disabled = !entry?.params;
-    labLive = entry ? { strategy: entry.strategy, params: entry.params } : null;
-    full.append(fc, document.createTextNode(`The live settings in full: the nested Monte Carlo${'gpu' in navigator ? ' (on this device\'s GPU)' : ' (no WebGPU here: on the CPU, minutes)'}`));
-    box.replaceChildren(...LAB_STRATEGIES.map(([k, t]) => {
-      const l = document.createElement('label'), c = document.createElement('input');
-      c.type = 'radio', c.name = 'lab-strategy', c.value = k, c.checked = k === (live || 'rsi2');
-      l.append(c, document.createTextNode(`${t}${k === live ? ' (live)' : ''}`));
-      return l;
-    }), stop, full);
-  });
-}
-let labWorker = null;
-$('lab-run').addEventListener('click', async () => {
-  const M = MARKETS[market], status = $('lab-status');
-  $('lab-verdict').innerHTML = '', $('lab-orders').replaceChildren(), $('lab-log').hidden = true;
-  status.textContent = 'Fetching the bars from your bridge…';
-  let csv;
-  try {
-    const r = await fetch(`${bridgeUrl()}/bars.csv?market=${encodeURIComponent(M)}`, { headers: { 'X-Bridge-Key': bridgeKey() } });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
-    csv = new Uint8Array(await r.arrayBuffer());
-  } catch (e) {
-    status.textContent = /key|401|Failed to fetch|NetworkError|Load failed/i.test(String(e.message)) ? 'Connect your bridge under Broker (its address and key): the bars come from your IBKR account.' : `No bars: ${e.message}.`;
-    return;
-  }
-  const env = {}, chosen = $('lab-switches').querySelector('input[name="lab-strategy"]:checked')?.value || 'rsi2';
-  const files = {}, args = ['--csv', '/bars.csv', '--costs', M, '--strategy', chosen, '--backend', 'serial'];
-  const liveFull = $('lab-live')?.checked && labLive;
-  if (liveFull) {  // the live strategy with every parameter of config/markets.json (the nested Monte Carlo on)
-    args.splice(args.indexOf('--strategy') + 1, 1, labLive.strategy);
-    for (const [k, v] of Object.entries(labLive.params)) args.push('--param', `${k}=${v}`);
-  } else if ($('lab-psar')?.checked) args.push('--param', 'psar=1', '--param', 'rebuy=0');
-  if (['EU', 'APAC', 'INDEX'].includes(M)) { files['venues.txt'] = await (await fetch('lab/venues.txt')).text(); args.push('--venues', '/venues.txt'); }
-  if (M === 'UK') { files['aim.txt'] = await (await fetch('lab/aim.txt')).text(); args.push('--stamp-free', '/aim.txt'); }
-  status.textContent = `Running the model on ${(csv.length / 1e6).toFixed(1)} MB of bars…`;
-  if (labWorker) labWorker.terminate();
-  labWorker = new Worker('lab/worker.js', { type: 'module' });
-  labWorker.onmessage = ({ data }) => {
-    if (data.progress) { status.textContent = data.progress.replace(/^strategy: +/, '').slice(0, 120); return; }
-    if (data.error) { status.textContent = `The model stopped: ${data.error}`; $('lab-log').textContent = data.log.join('\n'); $('lab-log').hidden = false; return; }
-    const b = data.report?.backtest, n = data.orders?.orders?.length || 0;
-    status.textContent = `Done in ${(data.ms / 1000).toFixed(1)} s on this device${data.ran === 'on the CPU' ? '' : `: ${data.ran}`}.`;
-    $('lab-verdict').innerHTML = b && b.trades
-      ? `<div class="tile"><span class="k">On this device, ${b.from} – ${b.to}</span><span class="v">${pct(b.annualReturn)}</span><span class="s">a year · Sharpe ${b.sharpe.toFixed(2)} · worst fall ${pct(b.maxDrawdown, 0).slice(1)} · ${b.trades} trades</span></div>`
-      : '<div class="tile"><span class="k">On this device</span><span class="v">–</span><span class="s">too little history in the bars for the strategy (it needs a year)</span></div>';
-    table($('lab-orders'), [['Share'], ['Buy at open', 'num'], ['Sell at', 'num'], ['Expected', 'num']],
-      n ? data.orders.orders.map((o) => {
-        const last = o.close, cap = o.limit / last - 1;
-        const sale = o.bracketTake != null || o.bracketStop != null || o.days === 1
-          ? [sameDaySale({ takeRel: o.bracketTake != null ? o.bracketTake / last - 1 : null, stopRel: o.bracketStop != null ? o.bracketStop / last - 1 : null, rebuyRel: o.bracketRebuy != null ? o.bracketRebuy / last - 1 : null }), 'num']
-          : o.exitAbove == null ? ['when dropped', 'num'] : [`${pct(o.exitAbove, 2)}, ≤ ${o.days} d`, 'num pos'];
-        return [[o.ticker.split(':').pop()], [`≤ ${pct(cap, 1)}`, 'num'], sale, signed(o.expected, 2)];
-      }) : [{ gap: 'No orders: none expected to gain after its costs.' }]);
-    $('lab-log').textContent = data.log.filter((l) => /^strategy: /.test(l)).join('\n'), $('lab-log').hidden = false;
-  };
-  labWorker.postMessage({ csv, args, env, files, gpu: !!liveFull }, [csv.buffer]);
-});
