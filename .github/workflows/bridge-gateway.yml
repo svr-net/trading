@@ -1,6 +1,8 @@
 # IB Gateway and the bridge on GitHub Actions, with no NAS: the same container the NAS ran (ghcr.io/svr-net/
 # trading-ibkr: IB Gateway, IBC's login, the bridge's day), run in two jobs a weekday that cover the trading window
-# (London 06:45 to 17:30: UK and EU; WINDOW_START/WINDOW_END repository variables to change it). The bridge's state
+# (London 06:45 to 19:30: UK and EU, and after their reports the day's daily and 5-minute bars, which the 5-minute
+# policy learns from; WINDOW_START/WINDOW_END repository variables to change it). The 5-minute checks run inside the
+# bridge through each session. The bridge's state
 # comes back from svr-net/eod at each start and goes there as it changes; every 10 minutes the desk's files
 # (bridge/cloud/: the account, each market's Today, the bridge's actions) are written there when they changed. At the
 # end of each run, this workflow's minutes this month go to bridge/cloud/usage.json and the run's summary.
@@ -9,7 +11,7 @@ name: IBKR gateway
 on:
   workflow_dispatch:
   schedule:
-    - cron: '50 5,6,11 * * 1-5'   # UTC: the first job at 06:50 London (summer or winter), the next queued behind it
+    - cron: '50 5,6,11,16 * * 1-5'   # UTC: the first job at 06:50 London (summer or winter), the next ones queued behind it
 permissions:
   contents: read
   packages: read
@@ -25,7 +27,7 @@ jobs:
       EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
       MARKETS: ${{ vars.AUTO_MARKETS || 'UK,EU' }}
       START: ${{ vars.WINDOW_START || '06:45' }}
-      END: ${{ vars.WINDOW_END || '17:30' }}
+      END: ${{ vars.WINDOW_END || '19:30' }}
     steps:
       - name: Inside the window?
         id: t
