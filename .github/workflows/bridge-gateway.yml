@@ -96,7 +96,7 @@ jobs:
         run: |
           get() { curl -sk --max-time 60 -H "X-Bridge-Key: $KEY" "https://127.0.0.1:8765$1"; }
           put() {  # path, file: into svr-net/eod when it changed (the "at" and "age" fields aside)
-            new=$(jq -cS 'del(.at, .age)' "$2" 2>/dev/null) || return 0
+            new=$(jq -cS 'if type == "object" then del(.at, .age) else . end' "$2" 2>/dev/null) || return 0
             [ -f "$2.last" ] && [ "$new" = "$(cat "$2.last")" ] && return 0
             api=https://api.github.com/repos/svr-net/eod/contents/$1
             sha=$(curl -s -H "Authorization: Bearer $EOD_TOKEN" "$api" | jq -r '.sha // empty')
