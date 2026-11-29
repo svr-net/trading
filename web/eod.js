@@ -7,7 +7,7 @@ const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } cat
 export const token = () => stored('eodToken');
 export const setToken = (t) => { try { localStorage.setItem('eodToken', t); } catch { /* not kept */ } };
 const headers = (raw) => ({ Authorization: `Bearer ${token()}`, Accept: raw ? 'application/vnd.github.raw' : 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' });
-const why = (r) => new Error(r.status === 401 ? 'the GitHub token is not accepted' : r.status === 403 ? 'the GitHub token may not read svr-net/eod' : `GitHub answered ${r.status}`);
+const why = (r) => new Error(r.status === 401 ? 'the GitHub token is not accepted (expired or mistyped)' : r.status === 403 || r.status === 404 ? 'the token has no access to svr-net/eod (Contents: read)' : `GitHub answered ${r.status}`);
 
 // One file of svr-net/eod as text (null: not there).
 export async function eod(path) {
@@ -58,9 +58,9 @@ export const ago = (iso) => {
   return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`;
 };
 // The pill: the bridge's last run.
-export function pill(c, list) {
+export function pill(c, list, why = '') {
   if (!token()) { c.dataset.state = 'bad'; c.textContent = 'Set your GitHub token'; return; }
-  if (list == null) { c.dataset.state = 'bad'; c.textContent = 'svr-net/eod not read'; return; }
+  if (list == null) { c.dataset.state = 'bad'; c.textContent = `svr-net/eod not read${why ? `: ${why}` : ''}`; return; }
   const last = list[0];
   c.dataset.state = !last ? 'unknown' : last.ok ? 'ok' : 'bad';
   c.textContent = last ? `bridge ${last.ok ? 'ran' : 'failed'} ${last.step}${last.market ? ` ${last.market}` : ''} · ${ago(last.at)}` : 'the bridge has not run yet';

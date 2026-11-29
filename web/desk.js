@@ -3,7 +3,7 @@
 // the runs and the history; shadow-checks/; ibkr/ daily bars), read here with your GitHub token (kept in this browser
 // only, never in the page). The buttons start the bridge's workflow (Bridge (cloud), svr-net/trading). The next
 // session's trades and their chances come from the page's published results (data/<market>.json, no prices).
-import { token, setToken, eod, eodJson, eodLines, eodList, dispatch, runs, ago, pill } from './eod.js?v=1';
+import { token, setToken, eod, eodJson, eodLines, eodList, dispatch, runs, ago, pill } from './eod.js?v=2';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 // Each market's regular session in its own time zone (the bridge trades the opening and the closing auction).
@@ -135,7 +135,7 @@ function renderAlerts() {
   box.replaceChildren(el('b', 'Unexpected at Interactive Brokers'), ...items.map((x) => el('div', x)));
 }
 function renderConn() {
-  pill($('conn'), state.runs);
+  pill($('conn'), state.runs, state.runsWhy);
   if (state.usage) $('conn').title = `GitHub Actions: ${state.usage.minutes} minutes since ${state.usage.since} (the IBKR gateway's runs; free for a public repository)`;
 }
 
@@ -412,7 +412,7 @@ let shownRuns = '';
 async function refreshRuns() {
   if (!token()) { state.runs = null; renderConn(); return; }
   try { state.usage = await eodJson('bridge/cloud/usage.json'); } catch { state.usage = null; }
-  try { state.runs = await runs(); } catch (e) { state.runs = null; log(`svr-net/eod not read: ${e.message}`, false); }
+  try { state.runs = await runs(); state.runsWhy = ''; } catch (e) { state.runs = null; state.runsWhy = /fetch|network/i.test(e.message) ? 'the browser could not reach GitHub' : e.message; log(`svr-net/eod not read: ${e.message}`, false); }
   renderConn(); renderMarket();
   const newest = state.runs?.[0]?.at || '';
   if (newest && newest !== shownRuns) {
