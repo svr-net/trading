@@ -1,5 +1,5 @@
-# The bridge watched from outside: its state read from GitHub's runners (tools/ibkr/monitor.mjs) on
-# weekdays during the UK and EU sessions and on demand. No prices, keys or account numbers are
+# The NAS bridge watched from outside: its state read from GitHub's runners (tools/ibkr/monitor.mjs), on demand only
+# (no longer scheduled: the bridge runs on GitHub Actions, bridge-cloud.yml, and its failed steps turn its runs red). No prices, keys or account numbers are
 # printed (this repository's logs are public). BRIDGE_URL defaults to the NAS's address; the
 # BRIDGE_KEY secret (optional) adds the diagnostics.
 name: Bridge monitor
@@ -10,8 +10,6 @@ on:
       restart: { description: "Restart IB Gateway first (then wait 4 minutes for it to log in)", type: boolean, default: false }
       place: { description: "Then place these markets' orders again, e.g. UK,EU (already placed shares are skipped)", default: '' }
       test_order: { description: "Then ask IBKR whether it accepts orders now: a 1-share limit buy far from the market, cancelled at once (UK, EU, US, APAC or INDEX)", default: '' }
-  schedule:
-    - cron: '7,37 * * * 0-5'   # UTC, every half hour Sunday night to Friday: every market's session (APAC's from Sunday 22:00), the closes and reports
 permissions:
   contents: write  # web/data/broker.json (results only) to main when the broker's state changes
   actions: write   # the previous run's result (a failure pushed once a day, not every half hour); the page redeployed

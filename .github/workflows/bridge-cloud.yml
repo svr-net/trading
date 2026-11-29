@@ -1,34 +1,48 @@
 # The bridge with no NAS: the day's order steps on IBKR's Web API (apps/ofm_bridge.cpp), with OAuth 1.0a keys kept
 # as this repository's secrets (IBKR_CONSUMER_KEY, IBKR_ACCESS_TOKEN, IBKR_ACCESS_TOKEN_SECRET, IBKR_SIGNATURE_KEY,
-# IBKR_ENCRYPTION_KEY, IBKR_DH_PRIME; tools/ibkr/oauth-keys.sh makes them). What it records goes to svr-net/eod
-# (EOD_TOKEN, under bridge/cloud/). The logs are public: the program prints outcomes only; the details go to the store.
-# Started by hand or from the desk (its buttons dispatch this workflow); the schedule follows once the check passes
-# against the paper account.
+# IBKR_ENCRYPTION_KEY, IBKR_DH_PRIME; tools/ibkr/oauth-keys.sh makes them). Every 5 minutes on weekdays the tick
+# runs each automatic market's steps due then (include/bridge/schedule.hpp: the leftovers, the multi-day book's
+# placing, its protection, the 5-minute checks, the close, the report, the daily bars, Today and the account); each
+# step runs once a day (its marks in the store). A step can also be started by hand or from the desk's buttons.
+# Everything it records goes to svr-net/eod (EOD_TOKEN, under bridge/cloud/). The logs are public: they show each
+# step's outcome only; the details go to the store. A failed step turns the run red.
+# AUTO_MARKETS (a repository variable, default UK,EU): the markets the tick trades.
 name: Bridge (cloud)
 on:
   workflow_dispatch:
     inputs:
       step:
-        description: 'check | account | state | hold-place | hold-protect | hold-close | hold-liquidate | hold-record | leftovers | leftovers-check | close | report'
+        description: 'tick | check | account | state | hold-place | hold-protect | hold-close | hold-liquidate | hold-record | leftovers | leftovers-check | close | report | bars | shadow | test-order'
         default: check
       market:
-        description: 'UK | EU | US | APAC | INDEX (not for check)'
+        description: 'UK | EU | US | APAC | INDEX (not for tick, check, account)'
         default: UK
       tickers:
         description: "the model's tickers, comma-separated (leftovers, state; empty: the orders file's and the history's)"
         default: ''
+  schedule:
+    - cron: '*/5 * * * 1-5'   # UTC, weekdays; the tick does nothing outside a market's day (no IBKR session then)
+    - cron: '*/5 22-23 * * 0' # Sunday night UTC: Monday's APAC session
 permissions:
   contents: read
+# One IBKR session at a time (a new one takes over the last): the runs wait for each other.
 concurrency:
-  group: bridge-cloud
+  group: bridge-ibkr
   cancel-in-progress: false
 jobs:
   step:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - name: The built bridge (cached by its sources)
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: build/ofm_bridge
+          key: ofm-bridge-${{ hashFiles('apps/ofm_bridge.cpp', 'include/bridge/**', 'CMakeLists.txt') }}
       - name: Build ofm_bridge
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get install -y --no-install-recommends ninja-build nlohmann-json3-dev libcurl4-openssl-dev libssl-dev > /dev/null
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null
@@ -43,20 +57,21 @@ jobs:
           IBKR_DH_PRIME: ${{ secrets.IBKR_DH_PRIME }}
           IBKR_ACCOUNT: ${{ secrets.IBKR_ACCOUNT }}
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
-          STEP: ${{ inputs.step }}
+          AUTO_MARKETS: ${{ vars.AUTO_MARKETS || 'UK,EU' }}
+          STEP: ${{ inputs.step || 'tick' }}
           MARKET: ${{ inputs.market }}
           TICKERS: ${{ inputs.tickers }}
         run: |
           case "$STEP" in
-            check|account) build/ofm_bridge "$STEP" ;;
-            close|report) build/ofm_bridge "$STEP" "$MARKET" ;;
+            tick|check|account) build/ofm_bridge "$STEP" ;;
+            close|report|bars|shadow|test-order) build/ofm_bridge "$STEP" "$MARKET" ;;
             leftovers|state) build/ofm_bridge "$STEP" "$MARKET" "$TICKERS" ;;
             leftovers-check) build/ofm_bridge leftovers "$MARKET" "$TICKERS" --check ;;
             hold-place|hold-protect|hold-close|hold-liquidate|hold-record) build/ofm_bridge hold "${STEP#hold-}" "$MARKET" ;;
             *) echo "unknown step $STEP"; exit 2 ;;
           esac
-          # after a step that trades, the desk's Today and the account follow
+          # after a step started by hand that trades, the desk's Today and the account follow
           case "$STEP" in
-            check|account|state) ;;
+            tick|check|account|state|bars|shadow) ;;
             *) build/ofm_bridge state "$MARKET" "$TICKERS" || true; build/ofm_bridge account || true ;;
           esac

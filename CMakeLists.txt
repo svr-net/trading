@@ -70,7 +70,7 @@ endif()
 # The C++ bridge (include/bridge/: the hold book, the day's steps, ...), ported from the Java bridge (tools/ibkr/java)
 # with its checks against the same stand-in IBKR (tests/bridge/); C++20 for its time zones. Built where nlohmann-json is.
 if(nlohmann_json_FOUND)
-  foreach(check holds_check steps_check)
+  foreach(check holds_check steps_check schedule_check shadow_check)
     add_executable(bridge_${check} tests/bridge/${check}.cpp)
     target_include_directories(bridge_${check} PRIVATE include tests)
     target_link_libraries(bridge_${check} PRIVATE nlohmann_json::nlohmann_json)
