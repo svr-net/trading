@@ -155,6 +155,28 @@ final class Auto {
         return now(m).toLocalDate();
     }
 
+    /**
+     * The session whose close the day's orders must come from: the last weekday before the market's day (no holiday
+     * calendar: the day after a holiday buys nothing, the safe side). Older orders are a stale signal: not bought
+     * (1 Dec: the UK's orders from 27 Nov, the scans of 30 Nov having failed, bought VTU on 1 Dec).
+     */
+    static LocalDate lastSession(LocalDate day) {
+        LocalDate d = day.minusDays(1);
+        while (d.getDayOfWeek().getValue() >= 6) d = d.minusDays(1);
+        return d;
+    }
+
+    /** Why the orders file is not today's (empty when it is): from before the last session, or with no date. */
+    static String stale(Map<String, Object> book, LocalDate day) {
+        String asOf = String.valueOf(book.getOrDefault("asOf", ""));
+        if (asOf.isEmpty() || asOf.equals("null")) return "orders with no date";
+        try {
+            return LocalDate.parse(asOf).isBefore(lastSession(day)) ? "orders from " + asOf + ", not from the last session (" + lastSession(day) + ")" : "";
+        } catch (RuntimeException e) {
+            return "orders dated " + asOf;
+        }
+    }
+
     static ZonedDateTime at(ZonedDateTime now, String hhmm, int minutes) {
         String[] p = hhmm.split(":");
         return now.withHour(Integer.parseInt(p[0])).withMinute(Integer.parseInt(p[1])).withSecond(0).withNano(0).plusMinutes(minutes);
@@ -461,14 +483,14 @@ final class Auto {
         return new Done(r.code() == 0, r.last());
     }
 
-    /** The day's placing: a multi-day book is placed by hold-place; orders from more than 4 days ago are not placed. */
+    /** The day's placing: a multi-day book is placed by hold-place; orders not from the last session are not placed. */
     @SuppressWarnings("unchecked")
     static Done place(String m) {
         try {
             Map<String, Object> book = orders(m);
             String asOf = String.valueOf(book.getOrDefault("asOf", ""));
-            if (asOf.isEmpty() || asOf.equals("null") || LocalDate.parse(asOf).isBefore(marketDay(m).minusDays(4)))
-                return new Done(false, "orders from " + (asOf.isEmpty() || asOf.equals("null") ? "?" : asOf) + " are too old: not placed");
+            if (!stale(book, marketDay(m)).isEmpty())
+                return new Done(false, stale(book, marketDay(m)) + ": not placed (" + (asOf.isEmpty() ? "?" : asOf) + ")");
             if ("hold".equals(book.get("book"))) {
                 LIVE_HOLD.put(m, new Object[] {today(m), true});
                 markDone(m, "place");
@@ -512,11 +534,13 @@ final class Auto {
                 Files.write(Path.of(CACHE, m + "-" + name + ".json"), body);
                 book = JsonParse.object(new String(body, StandardCharsets.UTF_8));
             }
-            if (!marketBuys(m)) {  // no new buys in this market: its book's updates only (stops moved, shares the strategy drops sold)
+            String old = stale(book, marketDay(m));
+            if (!marketBuys(m) || !old.isEmpty()) {  // no new buys: its book's updates only (stops moved, shares the strategy drops sold)
                 book = new LinkedHashMap<>(book);
                 book.put("orders", new ArrayList<>());
             }
-            return holds(m, "place", book);
+            Steps.Result h = holds(m, "place", book);
+            return old.isEmpty() ? h : new Steps.Result(h.code(), h.lines(), old + ": no new buys; " + h.last());
         });
         return new Done(r.code() == 0 && !refused(r.out()), r.last());
     }

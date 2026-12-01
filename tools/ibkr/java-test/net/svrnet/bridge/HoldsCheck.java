@@ -598,6 +598,14 @@ public final class HoldsCheck {
         System.out.println("Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
         System.out.print(bracketBook());
         System.out.println("intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");
+        {  // only the last session's orders buy (1 Dec: Friday's bought on Tuesday, Monday's scans having failed)
+            java.time.LocalDate tue = java.time.LocalDate.of(2026, 12, 1), mon = java.time.LocalDate.of(2026, 11, 30);
+            check(Auto.stale(Map.of("asOf", "2026-11-30"), tue).isEmpty(), "Monday's orders on Tuesday");
+            check(!Auto.stale(Map.of("asOf", "2026-11-27"), tue).isEmpty(), "Friday's orders on Tuesday: stale");
+            check(Auto.stale(Map.of("asOf", "2026-11-27"), mon).isEmpty(), "Friday's orders on Monday");
+            check(!Auto.stale(Map.of("asOf", "2026-11-26"), mon).isEmpty() && !Auto.stale(Map.of(), tue).isEmpty(), "Thursday's on Monday, or no date: stale");
+            System.out.println("stale orders: only the last session's orders buy (Friday's on Monday, Monday's on Tuesday); OK");
+        }
         System.out.print(bracketIntraday());
         System.out.println("5-minute checks: the learnt rule kept at the placing; the stop trailed in place (the bracket kept), a loser sold with its bracket cancelled, nothing under the fixed bracket; OK");
         System.out.print(bracketRebuy());

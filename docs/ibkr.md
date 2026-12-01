@@ -46,8 +46,8 @@ seconds the bridge does whichever of the day's steps is due and not yet done:
   own orders placed in the last 10 days count, nothing else in the account is touched;
 - **hold-place** (UK 07:45 London, `AUTO_<MARKET>_PLACE`; retried every 5 minutes, at most 3 times):
   the book's updates (each position kept with its new stop, or sold at the open) and its buys for the
-  shares not held, good only through the opening auction; an orders file more than 4 days old is not
-  placed; `config/nas-buys.json` turns the buying off;
+  shares not held, good only through the opening auction; orders not from the last session's close (the
+  last weekday before the day) buy nothing; `config/nas-buys.json` turns the buying off;
 - **hold-protect** (every 5 minutes through the session): a buy-back filled after a stop becomes a
   position with its own stop and buy-back at once;
 - **close** and **hold-close** (UK 16:20, `AUTO_<MARKET>_CLOSE`; retried): the day's own orders
