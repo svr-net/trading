@@ -1,5 +1,5 @@
 // The private store svr-net/eod read from this browser with your GitHub token (kept in this browser only, never in the
-// page): the bridge's data (bridge/cloud/, shadow-checks/) and IBKR's daily bars (ibkr/MARKET/daily/yyyy-mm.csv).
+// page): the bridge's data (bridge/cloud/) and IBKR's daily bars (ibkr/MARKET/daily/yyyy-mm.csv).
 // Shared by the desk, the Lab and the research page.
 const GH = 'https://api.github.com/repos/';
 const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } catch { return d; } };

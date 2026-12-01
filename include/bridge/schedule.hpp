@@ -49,7 +49,7 @@ inline bool may(const ojson& marks, const std::string& step, int most) { return 
 // What the market's book is and may do today.
 struct Book {
   bool hold = false;     // its orders are a multi-day book ("book": "hold")
-  bool sameDay = false;  // its orders are held one day ("days": 1): the shadow checks follow them
+  bool sameDay = false;  // its orders are held one day ("days": 1)
   bool buys = true;      // new buys allowed (config/nas-buys.json)
 };
 
@@ -60,15 +60,12 @@ inline std::vector<std::string> due(const std::string& market, std::chrono::sys_
   if (!weekday(market, now)) return out;
   const auto& t = times().at(market);
   const auto place = at(market, t.place, now), close = at(market, t.close, now), report = at(market, t.report, now);
-  const auto& o = marketOpen().at(market);
-  const auto open = at(market, std::format("{:02}:{:02}", o.hour, o.minute), now);
   const auto in = [&](sys_seconds a, sys_seconds z) { return now >= a && now < z; };
   // the model's shares from earlier days, sold at the next price (before the day's placing)
   if (in(place - minutes(30), close - minutes(15)) && may(marks, "leftovers", 3)) out.push_back("leftovers");
   const bool settled = done(marks, "leftovers") || tries(marks, "leftovers") > 0 || (!out.empty() && out.back() == "leftovers");
   if (b.hold && b.buys && settled && in(place, close - minutes(15)) && may(marks, "hold-place", 3)) out.push_back("hold-place");
   if (b.hold && in(place, close) && (done(marks, "hold-place") || (!out.empty() && out.back() == "hold-place"))) out.push_back("hold-protect");
-  if (b.sameDay && in(open + minutes(6), close)) out.push_back("shadow");
   // the closing auction: from 10 minutes before the close step's time (a late start is the usual case), once
   // (today's day orders: cancelled and what they bought sold in the auction; the multi-day book's own close too)
   if (in(close - minutes(10), close + minutes(9)) && may(marks, "close", 2)) out.push_back("close");

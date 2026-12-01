@@ -31,7 +31,6 @@ const files = {
   'bridge/cloud/account.json': JSON.stringify({ at: now, account: { 'NetLiquidation:GBP': '10234.5', 'TotalCashValue:GBP': '6000', '$LEDGER-UnrealizedPnL:BASE': '15.25', '$LEDGER-UnrealizedPnL:EUR': '3' },
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }] }),
-  [`shadow-checks/UK/${today}.jsonl`]: `${JSON.stringify({ ticker: 'AAA', time: '10:05', status: 'bought', moveSigma: 0.4, action: 'hold', policy: 'learnt 2026-11-20' })}\n`,
   'bridge/state.json': JSON.stringify({ files: { 'history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-20', market: 'UK', trades: [{ ticker: 'BBB', bought: 5, buy: 120, ret: 0.02, pnl: 12, currency: 'GBP', commission: 3 }] })}\n` } }),
   'bridge/cloud/history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-27', market: 'UK', trades: [{ ticker: 'AAA', bought: 10, buy: 349.5, ret: -0.01, pnl: -35, currency: 'GBP', commission: 3 }] })}\n`,
   [`ibkr/UK/daily/${month}.csv`]: 'date,ticker,open,high,low,close,volume\r\n' + [1, 2, 3, 4, 5].map((d) => `${month}-0${d},AAA,${340 + d},${345 + d},${338 + d},${342 + d},1000`).join('\r\n') + '\r\n',
@@ -71,9 +70,6 @@ await step('the account and positions from bridge/cloud/account.json', async () 
 });
 await step('Today from bridge/cloud/UK/state.json', async () => {
   await page.waitForFunction(() => /bought, held/.test(document.getElementById('today').textContent), null, { timeout: 15000 });
-});
-await step('the 5-minute checks from shadow-checks/', async () => {
-  await page.waitForFunction(() => /10:05/.test(document.getElementById('shadow').textContent) && /learnt policy/.test(document.getElementById('shadow-note').textContent), null, { timeout: 15000 });
 });
 await step('a chart from the monthly bars', async () => {
   await page.click('#positions tbody td.link');

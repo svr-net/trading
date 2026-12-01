@@ -33,8 +33,8 @@ int main() {
   check(list(due("UK", utc("20261130-07:05:00"), ojson::object(), hold)).empty(), "before the session: nothing");
   check(list(due("UK", utc("20261130-07:20:00"), ojson::object(), hold)) == "leftovers,state", list(due("UK", utc("20261130-07:20:00"), ojson::object(), hold)));
   check(list(due("UK", utc("20261130-07:50:00"), ojson::object(), hold)) == "leftovers,hold-place,hold-protect,state", "the placing, the leftovers first");
-  check(list(due("UK", utc("20261130-09:00:00"), mark({"leftovers", "hold-place"}), hold)) == "hold-protect,shadow,state", "the session: protect and the shadow checks");
-  check(list(due("UK", utc("20261130-16:12:00"), mark({"leftovers", "hold-place"}), hold)) == "hold-protect,shadow,close,hold-close,state", "the close, from 10 minutes before");
+  check(list(due("UK", utc("20261130-09:00:00"), mark({"leftovers", "hold-place"}), hold)) == "hold-protect,state", "the session: protect (the 5-minute checks)");
+  check(list(due("UK", utc("20261130-16:12:00"), mark({"leftovers", "hold-place"}), hold)) == "hold-protect,close,hold-close,state", "the close, from 10 minutes before");
   check(list(due("UK", utc("20261130-16:31:00"), mark({"leftovers", "hold-place"}), hold)) == "hold-record,state", "the close missed: recorded");
   check(list(due("UK", utc("20261130-16:50:00"), mark({"leftovers", "hold-place", "close", "hold-close"}), hold)) == "report,state", "the report");
   check(bridge::schedule::barsDue("UK", utc("20261130-17:05:00"), ojson::object()) && !bridge::schedule::barsDue("UK", utc("20261130-16:55:00"), ojson::object()) &&
@@ -45,7 +45,7 @@ int main() {
   check(list(due("UK", utc("20261130-07:50:00"), mark({"leftovers"}), {true, false, false})) == "state", "buys off: no placing");
   // tried too often: not again
   ojson tried{{"hold-place", {{"ok", false}, {"tries", 3}}}, {"leftovers", {{"ok", true}, {"tries", 1}}}};
-  check(list(due("UK", utc("20261130-08:30:00"), tried, hold)) == "shadow,state", "three failed tries: no more placing");
+  check(list(due("UK", utc("20261130-08:30:00"), tried, hold)) == "state", "three failed tries: no more placing");
   // US in New York's time (summer: UTC-4), APAC in Sydney's (summer: UTC+11)
   check(list(due("US", utc("20260713-13:25:00"), ojson::object(), {false, false, true})) == "leftovers,state", "New York 09:25 EDT");
   check(list(due("APAC", utc("20261130-04:44:00"), mark({"leftovers"}), {false, false, true})) == "close,state", "Sydney 15:44 AEDT: the close");

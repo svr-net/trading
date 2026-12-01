@@ -1,6 +1,6 @@
 // The trading desk: the IBKR account, each market's session and day, and the next session's trades. All data is in the
 // private store svr-net/eod, written by the bridge on GitHub Actions (bridge/cloud/: the account, each market's day,
-// the runs and the history; shadow-checks/; ibkr/ daily bars), read here with your GitHub token (kept in this browser
+// the runs and the history; ibkr/ daily bars), read here with your GitHub token (kept in this browser
 // only, never in the page). The next
 // session's trades and their chances come from the page's published results (data/<market>.json, no prices).
 import { token, setToken, eod, eodJson, eodLines, eodList, runs, ago, pill, testToken } from './eod.js?v=3';
@@ -18,7 +18,7 @@ const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } cat
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
 const marketDay = (m) => new Intl.DateTimeFormat('en-CA', { timeZone: SESSIONS[m][0] }).format(new Date());
 
-const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, shadow: {}, chart: null };
+const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, chart: null };
 if (!MARKETS.includes(state.market)) state.market = 'UK';
 
 // ---- small helpers
@@ -77,7 +77,7 @@ function renderMarkets() {
       const b = el('button', null, 'mkt');
       b.type = 'button';
       b.dataset.m = m;
-      b.addEventListener('click', () => { state.market = m; store('deskMarket', m); renderMarkets(); renderMarket(); refreshTrades(m); refreshShadow(m); });
+      b.addEventListener('click', () => { state.market = m; store('deskMarket', m); renderMarkets(); renderMarket(); refreshTrades(m); });
       box.append(b);
     }
   }
@@ -163,42 +163,12 @@ function renderMarket() {
     }), t ? (t.error || 'Nothing traded today.') : token() ? 'Reading today from svr-net/eod…' : 'Set your GitHub token to see today.');
   const nx = state.next[m];
   $('next-note').textContent = nx ? `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the strategy's earlier orders.` : 'Loading…';
-  renderShadow();
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
-  table($('next'), [['Share'], ['Buy', 'num'], ['Take-profit', 'num'], ['Stop-loss', 'num'], ['Buy-back', 'num'], ['P(net gain)'], ['Expected', 'num']],
+  table($('next'), [['Share'], ['Buy', 'num'], ['Take-profit', 'num'], ['Stop-loss', 'num'], ['P(net gain)'], ['Expected', 'num']],
     (nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)],
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'auction'}`, 'num'], [o.takeRel == null ? 'none' : pct(o.takeRel, 1), 'num pos'],
-      [o.stopRel == null ? 'none' : pct(o.stopRel, 1), 'num neg'], [o.rebuyRel == null ? 'none' : pct(o.rebuyRel, 1), 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
+      [o.stopRel == null ? 'none' : pct(o.stopRel, 1), 'num neg'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     nx ? 'No trade for the next session: none expected to gain after its costs.' : 'Loading…');
-}
-
-// ---- shadow mode (GET /shadow): every 5 minutes of the session, each of the day's orders in its state and what the learnt
-// intraday policy would do there. Recorded only: no order is changed.
-const ACTIONS = { hold: 'hold', keep: 'keep the order', sell: 'sell now', even: 'stop to the buy price', trail0_5: 'trail the stop ½ σ', trail1_0: 'trail the stop 1 σ', notake: 'drop the take-profit', cancel: 'cancel the order', buy: 'buy now' };
-const actionName = (a) => ACTIONS[String(a || '').replace('.', '_')] || a || '–';
-function renderShadow() {
-  const m = state.market, sh = state.shadow[m];
-  if (!sh) { $('shadow-note').textContent = token() ? 'Reading…' : 'Set your GitHub token to see the checks.'; table($('shadow'), [['Share']], [], ''); return; }
-  if (sh.error) { $('shadow-note').textContent = `Not read: ${sh.error}`; table($('shadow'), [['Share']], [], ''); return; }
-  const rows = sh.rows || [], last = new Map(), acted = new Map();
-  for (const r of rows) {
-    last.set(r.ticker, r);
-    if (r.action && !['hold', 'keep'].includes(r.action)) acted.set(r.ticker, [...(acted.get(r.ticker) || []), `${r.time} ${actionName(r.action)}`]);
-  }
-  $('shadow-note').textContent = `${sh.hasPolicy ? 'What the learnt policy would do (recorded only, nothing changed)' : `No policy for ${m} yet: the states are recorded for learning`}. ${sh.note || ''}`.trim();
-  const sig = (x) => (x == null ? '–' : `${x >= 0 ? '+' : ''}${(+x).toFixed(2)} σ`);
-  table($('shadow'), [['Share'], ['At', 'num'], ['State'], ['Move', 'num'], ['Now'], ['Earlier today']],
-    [...last.values()].map((r) => [[r.ticker], [r.time || '', 'num'], [r.status || ''], [sig(r.moveSigma ?? r.gapSigma), 'num'],
-      [actionName(r.action), ['hold', 'keep', undefined].includes(r.action) ? '' : 'neg'], [(acted.get(r.ticker) || []).slice(-3).join(' · ') || '–']]),
-    `No check today yet (every 5 minutes of the ${m} session).`);
-}
-async function refreshShadow(m) {
-  if (!token()) return;
-  try {
-    const rows = await eodLines(`shadow-checks/${m}/${marketDay(m)}.jsonl`);
-    state.shadow[m] = { rows, hasPolicy: rows.some((r) => String(r.policy || '').startsWith('learnt')), note: rows.length ? `Last check ${rows[rows.length - 1].time || ''}.` : '' };
-  } catch (e) { state.shadow[m] = { error: e.message }; }
-  if (m === state.market) renderShadow();
 }
 
 // ---- the chart: IBKR's daily bars from svr-net/eod (ibkr/MARKET/daily/yyyy-mm.csv), the order's levels on it
@@ -253,7 +223,6 @@ function drawChart() {
     if (o.limit != null) levels.push(['buy', last * (1 + o.limit), col('--accent', '#1f5f8b')]);
     if (o.takeRel != null) levels.push(['take-profit', last * (1 + o.takeRel), col('--good', '#1d7a4f')]);
     if (o.stopRel != null) levels.push(['stop-loss', last * (1 + o.stopRel), col('--bad', '#b3362f')]);
-    if (o.rebuyRel != null) levels.push(['buy-back', last * (1 + o.rebuyRel), col('--hedged', '#8a5a00')]);
   }
   let lo = Math.min(...bars.map((b) => b.l), ...levels.map((x) => x[1])), hi = Math.max(...bars.map((b) => b.h), ...levels.map((x) => x[1]));
   const pad = (hi - lo) * 0.06 || 1; lo -= pad; hi += pad;
@@ -435,7 +404,6 @@ async function refreshNext() {
 function refreshAll() {
   refreshRuns(); refreshAccount(); refreshNext();
   for (const m of MARKETS) refreshTrades(m);
-  refreshShadow(state.market);
 }
 
 renderMarkets(); renderMarket(); renderAccount(); renderPositions();
@@ -445,5 +413,4 @@ refreshAll();
 setInterval(() => { if (!document.hidden) renderMarkets(); }, 15000);
 setInterval(() => { if (!document.hidden) { refreshRuns(); refreshAccount(); } }, 60000);
 setInterval(() => { if (!document.hidden) for (const m of MARKETS) refreshTrades(m); }, 60000);
-setInterval(() => { if (!document.hidden) refreshShadow(state.market); }, 60000);
 setInterval(() => { if (!document.hidden) refreshNext(); }, 10 * 60000);
