@@ -190,6 +190,46 @@ public final class HoldsCheck {
         return placed;
     }
 
+    /** The 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser sold, nothing without a rule. */
+    static String bracketIntraday() throws Exception {
+        StringBuilder out = new StringBuilder();
+        Map<String, Object> rule = new LinkedHashMap<>(Map.of("cut", 2.0, "takeCap", 3.0, "be", 1.0, "trailAt", 1.5, "trail", 1.0));
+        for (String kase : List.of("trail", "cut", "fixed")) {
+            at("America/New_York", 9, 20);
+            FakeBroker b = new FakeBroker();
+            Path st = dir.resolve("holds-US-intraday-" + kase + ".json");
+            Map<String, Object> o = order("BRK.B", 480, 484, null, 1, 10000, 20000);
+            o.put("bracketTake", 489.6);
+            o.put("bracketStop", 460.8);
+            o.put("sigma", 0.01);
+            Map<String, Object> bk = book("uk", 1, 5, List.of(o));
+            if (!kase.equals("fixed")) bk.put("intraday", rule);
+            run(b, "US", "place", st, bk);
+            FakeBroker.T buy = b.find("BRK B", "BUY");
+            b.fill(buy, buy.order.qty(), 482);
+            List<FakeBroker.T> sells = b.where(t -> t.share.symbol().equals("BRK B") && t.order.action().equals("SELL"));
+            FakeBroker.T take = sells.get(0), stop = sells.get(1);
+            double close = kase.equals("cut") ? 482 * (1 - 0.021) : 482 * 1.016;  // -2.1 sigma, or +1.6 sigma
+            b.bars5.put("BRK B", List.of(new double[] {482, 483, 481, 482.5}, new double[] {482.5, close + 0.5, Math.min(close, 482) - 0.5, close}));
+            at("America/New_York", 10, 40);
+            String prot = run(b, "US", "protect", st, null);
+            if (kase.equals("trail")) {
+                check(stop.order.aux() > 484 && stop.order.aux() <= close * 0.99 + 1e-9 && b.modified.size() == 1 && prot.contains("stop raised"), "the stop trailed in place: " + prot);
+                check(take.order.limit() >= 489.6 && !"Cancelled".equals(stop.status), "the take-profit not raised, the bracket kept: " + prot);
+                String again = run(b, "US", "protect", st, null);
+                check(b.modified.size() == 1, "not changed again at the same level: " + again);
+            } else if (kase.equals("cut")) {
+                List<FakeBroker.T> sold = b.where(t -> t.order.ref().startsWith("ofm-USSX-"));
+                check("Cancelled".equals(take.status) && "Cancelled".equals(stop.status) && sold.size() == 1 && sold.get(0).order.type().equals("MKT")
+                        && sold.get(0).order.qty() == buy.order.qty() && prot.contains("sold"), "a loser 2 sigma down sold: " + prot);
+            } else {
+                check(b.modified.isEmpty() && b.where(t -> t.order.ref().startsWith("ofm-USSX-")).isEmpty(), "no rule: the fixed bracket: " + prot);
+            }
+            out.append(prot).append('\n');
+        }
+        return out.toString();
+    }
+
     static String bracketRebuy() throws Exception {
         at("America/New_York", 9, 20);
         FakeBroker b = new FakeBroker();
@@ -558,6 +598,8 @@ public final class HoldsCheck {
         System.out.println("Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
         System.out.print(bracketBook());
         System.out.println("intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");
+        System.out.print(bracketIntraday());
+        System.out.println("5-minute checks: the learnt rule kept at the placing; the stop trailed in place (the bracket kept), a loser sold with its bracket cancelled, nothing under the fixed bracket; OK");
         System.out.print(bracketRebuy());
         System.out.println("intraday buy-back: once the bracket stop sold, a buy-stop at or over its level (a limit under it) with the take-profit as its child, placed once, cancelled at the close when not triggered; OK");
         System.out.print(liquidateBook());

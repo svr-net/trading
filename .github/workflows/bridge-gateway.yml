@@ -86,6 +86,12 @@ jobs:
               m=$(echo "$MARKETS" | cut -d, -f1)
               echo "$m test order: $(post /test-order "{\"market\": \"$m\"}" | jq -r '.log // .error' | sed -E 's/[0-9]+\.[0-9]+/#/g')"
             fi
+            # The 5-minute backfill (config/intraday-backfill.json): each market's shares, into svr-net/eod in the background;
+            # months the store already holds are skipped, so the day's sessions share the work within IBKR's pacing.
+            curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/intraday-backfill.json -o backfill.json 2>/dev/null &&
+              jq -c '.markets // {} | to_entries[] | {market: .key, days: .value.days, tickers: .value.tickers}' backfill.json | while read -r job; do
+                echo "5-minute backfill $(echo "$job" | jq -r '.market') ($(echo "$job" | jq '.tickers | length') shares, $(echo "$job" | jq '.days') days): $(curl -sk --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' https://127.0.0.1:8765/intraday -d "$job" | jq -r '.log // .error')"
+              done
             exit 0
           fi
           echo "IB Gateway did not log in (8 minutes); the container $(docker inspect -f '{{.State.Status}} (exit {{.State.ExitCode}})' ibkr). IBC's last words:"

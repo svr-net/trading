@@ -22,7 +22,7 @@ class FakeBroker implements Broker {
     /** An order at the stand-in: what was placed and where it stands. */
     static final class T {
         final Share share;
-        final NewOrder order;
+        NewOrder order;
         final int id;
         String status = "Submitted";
         double filled;
@@ -36,6 +36,10 @@ class FakeBroker implements Broker {
     }
 
     final List<T> trades = new ArrayList<>();
+    /** Today's finished 5-minute bars by symbol (open, high, low, close), as a test sets them. */
+    final Map<String, List<double[]>> bars5 = new java.util.HashMap<>();
+    /** Each order change in place: id, its new limit and stop prices. */
+    final List<double[]> modified = new ArrayList<>();
     final List<Fill> fills = new ArrayList<>();
     Set<String> noCloseOrders = Set.of();
     private int nextId = 100;
@@ -136,6 +140,24 @@ class FakeBroker implements Broker {
             t.log.add("10052: Invalid time in force: GTD is not allowed for this order");
         }
         return t.id;
+    }
+
+    @Override
+    public List<double[]> todayBars5(Share s) {
+        return bars5.getOrDefault(s.symbol(), List.of());
+    }
+
+    @Override
+    public boolean modify(Ord w, double limit, double aux) {
+        for (T t : trades)
+            if (t.id == w.orderId()) {
+                NewOrder o = t.order;
+                t.order = new NewOrder(o.action(), o.type(), o.qty(), limit != 0 ? limit : o.limit(), aux != 0 ? aux : o.aux(), o.ref(), o.tif(), o.goodTill(),
+                        o.parentId(), o.transmit(), o.trailPercent(), o.trailStop(), o.limitOffset());
+                modified.add(new double[] {t.id, limit, aux});
+                return true;
+            }
+        return false;
     }
 
     @Override

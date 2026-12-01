@@ -484,6 +484,73 @@ final class Holds {
             st.put("rebuyExecs", new ArrayList<>(all.subList(Math.max(0, all.size() - 500), all.size())));
             execs = (List<Object>) st.get("rebuyExecs");
         }
+        intraday();
+    }
+
+    /**
+     * The 5-minute checks (protect runs every 5 minutes through the session): each of today's bought positions under
+     * the rule the scan learnt (the orders file's "intraday", kept at the placing), on the share's last finished
+     * 5-minute bar, the same rule the backtest replays (include/scan/intraday.hpp): sold at once when `cut` sigma
+     * under the buy (its bracket cancelled first); the take-profit lowered to `takeCap` sigma over the buy; the stop
+     * raised to the buy from `be` sigma over it, or trailed `trail` sigma under the bar's close from `trailAt` sigma.
+     * The bracket's legs are changed in place (their ids kept: still one-cancels-other); a stop only rises, a
+     * take-profit only falls.
+     */
+    private void intraday() {
+        Map<String, Object> rule = asMap(st.get("intraday"));
+        if (!today.equals(rule.get("day"))) return;
+        double cut = num(rule.getOrDefault("cut", 0.0)), cap = num(rule.getOrDefault("takeCap", 0.0)), be = num(rule.getOrDefault("be", 0.0)),
+                trailAt = num(rule.getOrDefault("trailAt", 0.0)), trail = num(rule.getOrDefault("trail", 1.0));
+        if (cut <= 0 && cap <= 0 && be <= 0 && trailAt <= 0) return;
+        Map<String, double[]> got = new LinkedHashMap<>();  // symbol -> bought, cost, sold
+        Map<String, Broker.Share> shares = new LinkedHashMap<>();
+        for (Broker.Fill f : ib.fills()) {
+            if (f.ref() == null) continue;
+            String sym = f.share().symbol();
+            double[] v = got.computeIfAbsent(sym, k -> new double[3]);
+            if (f.ref().equals(ref) && f.side().equals("BOT")) {
+                v[0] += f.shares();
+                v[1] += f.shares() * f.price();
+                shares.put(sym, f.share());
+            } else if (f.ref().startsWith("ofm-" + market) && f.side().equals("SLD")) v[2] += f.shares();
+        }
+        for (Map.Entry<String, double[]> e : got.entrySet()) {
+            String sym = e.getKey();
+            double[] v = e.getValue();
+            double qty = v[0] - v[2];
+            Map<String, Object> plan = asMap(map("plans").get(sym));
+            double sigma = num(plan.getOrDefault("sigma", 0.0));
+            if (v[0] <= 0 || qty <= 1e-9 || !(sigma > 0)) continue;
+            double entry = v[1] / v[0];
+            List<double[]> bars = ib.todayBars5(shares.get(sym));
+            if (bars.isEmpty()) continue;
+            double c = bars.get(bars.size() - 1)[3], z = (c / entry - 1) / sigma;
+            Broker.Ord take = null, stop = null;
+            for (Broker.Ord o : stopsOf(sym)) {
+                if (!o.action().equals("SELL")) continue;
+                if (o.ref().equals(stopRef + "T-" + today)) take = o;
+                if (o.ref().equals(stopRef + "L-" + today)) stop = o;
+            }
+            Broker.Share cx = ib.exitShare(shares.get(sym));
+            Broker.Ticks tk = ib.ticks(cx != null ? cx : shares.get(sym));
+            if (cut > 0 && z <= -cut) {
+                cancelStops(sym);
+                ib.place(cx != null ? cx : shares.get(sym), Broker.NewOrder.of("SELL", "MKT", qty, 0, 0, stopRef + "X-" + today, "DAY"));
+                lines.add(sym + ": " + g(z) + " sigma under the buy at the 5-minute check: sold (" + (long) qty + ", its bracket cancelled)");
+                continue;
+            }
+            if (cap > 0 && take != null) {
+                double lv = roundTo(entry * (1 + cap * sigma), tk.at(entry * (1 + cap * sigma)), "up");
+                if (lv < take.limit() - 1e-9 && ib.modify(take, lv, 0)) lines.add(sym + ": take-profit lowered " + g(take.limit()) + " -> " + g(lv) + " (+" + g(cap) + " sigma)");
+            }
+            double want = 0;
+            if (trailAt > 0 && z >= trailAt) want = c * (1 - trail * sigma);
+            else if (be > 0 && z >= be) want = entry;
+            if (want > 0 && stop != null) {
+                double lv = roundTo(want, tk.at(want), "down");
+                if (lv > stop.aux() + 1e-9 && ib.modify(stop, 0, lv)) lines.add(sym + ": stop raised " + g(stop.aux()) + " -> " + g(lv) + " (" + g(z) + " sigma over the buy)");
+            }
+        }
     }
 
     /** Runs the step; returns submit.py's last line (the step's summary). */
@@ -517,6 +584,12 @@ final class Holds {
 
     @SuppressWarnings("unchecked")
     private void place(Map<String, Object> book) {
+        // the 5-minute rule the scan learnt for this book (ofm_scan, include/scan/intraday.hpp): protect applies it today
+        if (book.get("intraday") instanceof Map) {
+            Map<String, Object> rule = new LinkedHashMap<>(asMap(book.get("intraday")));
+            rule.put("day", today);
+            st.put("intraday", rule);
+        }
         protect();
         for (String sym : new ArrayList<>(map("stopped").keySet())) {
             if (held.containsKey(sym) && !map("positions").containsKey(sym)) {
@@ -738,6 +811,7 @@ final class Holds {
                 plan.put("rebuyStopRel", o.get("rebuyStopRel") == null ? null : num(o.get("rebuyStopRel")));
                 plan.put("rebuyTrail", Boolean.TRUE.equals(o.get("rebuyTrail")));
             }
+            if (has(o, "sigma") && num(o.get("sigma")) > 0) plan.put("sigma", num(o.get("sigma")));
             map("pending").put(sym, plan);
             Map<String, Object> kept = new LinkedHashMap<>(plan);
             kept.put("placed", today);

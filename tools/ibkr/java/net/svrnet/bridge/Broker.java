@@ -103,6 +103,16 @@ interface Broker {
 
     void cancel(int orderId);
 
+    /** The share's finished 5-minute bars of today (open, high, low, close), oldest first; none by default. */
+    default List<double[]> todayBars5(Share s) {
+        return List.of();
+    }
+
+    /** Changes a working order in place, its id kept (a bracket's legs stay one-cancels-other): its limit and stop prices. */
+    default boolean modify(Ord o, double limit, double aux) {
+        return false;
+    }
+
     /** Where the order stands after up to `seconds` (order_fate). */
     Fate fate(int orderId, int seconds);
 

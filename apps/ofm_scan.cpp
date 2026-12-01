@@ -32,6 +32,7 @@
 
 #include "eod/common.hpp"
 #include "eod/http.hpp"
+#include "scan/intraday.hpp"
 
 extern char** environ;
 
@@ -237,6 +238,74 @@ std::map<std::string, double> fxRates(const std::string& path) {  // each curren
   }
   if (last.count("FOREX:EURAUD") && last["FOREX:EURAUD"].second > 0) r["AUD"] = last["FOREX:EURAUD"].second;
   return r;
+}
+
+// The intraday rule (include/scan/intraday.hpp): the budget run's trades (X_TRADELOG) replayed on their day's 5-minute
+// bars from the store (OFM_INTRADAY, data/eoddata/intraday: <EXCHANGE>/<SYMBOL>/<yyyy-mm>.json), the rule learnt
+// walk-forward; its record out of sample beside the fixed bracket's. The bridge's 5-minute checks apply it.
+ojson intradayRule(const std::string& market, const std::string& tradeLog, const std::string& csvPath, std::vector<std::string>& lines) {
+  std::map<std::string, std::vector<std::string>> days;
+  std::map<std::pair<std::string, std::string>, double> closeOf;
+  {
+    std::ifstream in(csvPath);
+    std::string l;
+    std::getline(in, l);
+    while (std::getline(in, l)) {
+      const auto p = split(l, ',');
+      if (p.size() < 6) continue;
+      days[p[1]].push_back(p[0]);
+      closeOf[{p[1], p[0]}] = std::atof(p[5].c_str());
+    }
+  }
+  for (auto& [k, v] : days) std::sort(v.begin(), v.end());
+  const char* ir = std::getenv("OFM_INTRADAY");
+  const fs::path root = ir && *ir ? ir : "data/eoddata/intraday";
+  const std::vector<std::string> plain = market == "UK" ? std::vector<std::string>{"LSE"} : market == "US" ? std::vector<std::string>{"NYSE", "NASDAQ"} : std::vector<std::string>{};
+  const auto num = [](const std::string& x) { return x.empty() || x == "null" || x == "nan" ? 0.0 : std::atof(x.c_str()); };
+  std::vector<intraday::Trade> all;
+  std::ifstream in(tradeLog);
+  std::string l;
+  if (!std::getline(in, l)) return nullptr;
+  std::map<std::string, std::size_t> col;
+  {
+    const auto h = split(l, ',');
+    for (std::size_t i = 0; i < h.size(); ++i) col[h[i]] = i;
+  }
+  for (const char* k : {"date", "ticker", "filled", "entry", "limit", "take", "stop", "sigma", "cost", "dayentry"})
+    if (!col.count(k)) return nullptr;
+  while (std::getline(in, l)) {
+    const auto p = split(l, ',');
+    if (p.size() < col.size() || p[col["filled"]] != "1") continue;
+    intraday::Trade t;
+    t.date = p[col["date"]], t.ticker = p[col["ticker"]];
+    const auto& ds = days[t.ticker];
+    const auto it = std::lower_bound(ds.begin(), ds.end(), t.date);
+    if (it == ds.end() || *it != t.date || it + 1 == ds.end()) continue;
+    t.day = *(it + 1);
+    t.entry = num(p[col["entry"]]), t.limit = num(p[col["limit"]]), t.take = num(p[col["take"]]), t.stop = num(p[col["stop"]]);
+    t.sigma = num(p[col["sigma"]]), t.cost = num(p[col["cost"]]), t.dayEntry = p[col["dayentry"]] == "1", t.close = closeOf[{t.ticker, t.day}];
+    if (!(t.entry > 0 && t.sigma > 0 && t.close > 0)) continue;
+    const auto c = t.ticker.find(':');
+    const std::string sym = c == std::string::npos ? t.ticker : t.ticker.substr(c + 1);
+    const std::vector<std::string> exs = c == std::string::npos ? plain : std::vector<std::string>{t.ticker.substr(0, c)};
+    for (const auto& ex : exs)
+      if (!(t.bars = intraday::barsOf(root / ex / sym, t.day)).empty()) break;
+    if (!t.bars.empty()) all.push_back(std::move(t));
+  }
+  const auto L = intraday::learn(all, 0.1);
+  const auto f = intraday::scoreOf(L.fixed), c = intraday::scoreOf(L.chosen);
+  std::vector<double> d;
+  for (std::size_t k = 0; k < L.fixed.size(); ++k) d.push_back(L.chosen[k] - L.fixed[k]);
+  const auto ds = intraday::scoreOf(d);
+  const double t = ds.sd > 0 ? ds.mean / (ds.sd / std::sqrt(double(ds.n))) : 0.0;
+  char line[512];
+  std::snprintf(line, sizeof line, "intraday: %zu trades on %zu days with 5-minute bars; out of sample after costs: the fixed bracket %+.3f%% a trade, the rule learnt before each day %+.3f%% (t %+.2f); next session: %s",
+                L.trades, L.days, 100 * f.mean, 100 * c.mean, t, L.rule.name().c_str());
+  lines.push_back(line);
+  ojson out = L.rule.json();
+  out["name"] = L.rule.name(), out["trades"] = L.trades, out["days"] = L.days;
+  out["outOfSample"] = {{"fixed", f.mean}, {"rule", c.mean}, {"t", t}};
+  return out;
 }
 
 Record daysOf(const std::string& path) {  // a run's daily results (X_TRADELOG.days: date,ret)
@@ -826,6 +895,16 @@ int cmdRun(const std::vector<std::string>& args) {
     }
   if (total <= 0) book["orders"] = ojson::array();
   book["budget"] = {{"total", total}, {"trades", split}, {"amount", total / split}, {"share", share}};
+  {  // the 5-minute rule learnt on this book's trades (the bridge's 5-minute checks apply it)
+    std::vector<std::string> il;
+    const auto cv = std::find(model.begin(), model.end(), "--csv");
+    const ojson rule = cv != model.end() && cv + 1 != model.end() ? intradayRule(market, "data/budget/trades-" + K + ".csv", *(cv + 1), il) : ojson();
+    book["intraday"] = rule.is_null() ? ojson(intraday::Rule{}.json()) : rule;
+    if (il.empty()) il.push_back("intraday: no trade log for this book: the fixed bracket");
+    std::string t = readFile("report/ofm.txt");
+    for (const auto& x : il) t += x + "\n", std::cout << x << "\n";
+    writeFile("report/ofm.txt", t);
+  }
   writeFile("data/budget/orders-" + K + ".json", book.dump());
   if (publish) writeFile("data/eoddata/orders/" + market + ".json", book.dump());
   ojson rec = ojson::object();
@@ -1038,6 +1117,39 @@ int cmdTest() {
   check(shrunk({0.01, -0.01, 0.01, -0.01}) == 0.0, "a mean of no significance not shrunk to 0");
   std::cout << "allocate: the split maximises the risk-adjusted return, no money without an edge, capped, floored on paper; the outlook shifts it, the recent days count most, the last "
             << SPLIT_WINDOW << " sessions only; the walk-forward choice; OK\n";
+  // the intraday rule: the replay on known paths (buy 100, sigma 2%: 1 sigma = 2), then the walk-forward choice
+  {
+    using intraday::Bar, intraday::Rule, intraday::Trade;
+    const auto bar = [](double o, double h, double l, double cl) { return Bar{o, h, l, cl}; };
+    Trade t;
+    t.entry = 100, t.sigma = 0.02, t.take = 110, t.stop = 96, t.close = 95, t.day = "2026-01-02";
+    t.bars = {bar(100, 102.5, 100, 102.5), bar(102.5, 104.2, 102.4, 104), bar(104, 104, 95, 95)};  // up 2 sigma, then down through the stop
+    check(std::fabs(intraday::replay(t, Rule{}, 0) - -0.04) < 1e-9, "intraday: the fixed bracket's stop");
+    check(std::fabs(intraday::replay(t, Rule{0, 0, 0, 1.5, 1}, 0) - (104 * 0.98 / 100 - 1)) < 1e-9, "intraday: the stop trailed after +1.5 sigma");
+    check(std::fabs(intraday::replay(t, Rule{0, 0, 1, 0, 1}, 0) - 0.0) < 1e-9, "intraday: the stop to the buy after +1 sigma");
+    Trade dn = t;
+    dn.bars = {bar(100, 100.5, 97.9, 97.9), bar(97.9, 98, 95.5, 95.5)};  // down 1 sigma at the first close: cut there
+    check(std::fabs(intraday::replay(dn, Rule{1, 0, 0, 0, 1}, 0) - -0.021) < 1e-9, "intraday: a loser cut at the bar's close");
+    Trade b = t;
+    b.dayEntry = true, b.limit = 99, b.entry = 99, b.bars = {bar(100, 100, 98.5, 99.5), bar(99.5, 101, 99.4, 100.8)};  // bought at the limit in the first bar
+    check(std::fabs(intraday::replay(b, Rule{}, 0) - (95.0 / 99 - 1)) < 1e-9, "intraday: a limit buy from its bar on, sold at the day's close");
+    // many trades that fall 1.5 sigma and on to the stop, and some that dip 1 sigma and recover: a cut at 1.5 pays clearly
+    std::vector<Trade> many;
+    for (int k = 0; k < 120; ++k) {
+      Trade x = t;
+      char day[16];
+      std::snprintf(day, sizeof day, "2026-%02d-%02d", 1 + k / 28, 1 + k % 28);
+      x.day = day, x.close = 101;
+      x.bars = k % 3 ? std::vector<Bar>{bar(100, 100.2, 96.9, 96.9), bar(96.9, 97, 95.9, 96)} : std::vector<Bar>{bar(100, 100.2, 98, 98.2), bar(98.2, 101.2, 98.1, 101)};
+      many.push_back(x);
+    }
+    auto L = intraday::learn(many, 0);
+    check(L.rule.cut > 0 && L.rule.cut <= 1.5, "intraday: a cut that pays clearly is learnt");
+    for (auto& x : many) x.bars = {bar(100, 101, 99, 100.5), bar(100.5, 101.5, 100, 101)}, x.close = 101;
+    L = intraday::learn(many, 0);
+    check(L.rule.off(), "intraday: nothing to gain: the fixed bracket kept");
+    std::cout << "intraday: the replay on known paths (stops, trails, cuts, a limit buy, the close); a rule learnt only when it clearly pays; OK\n";
+  }
   return 0;
 }
 

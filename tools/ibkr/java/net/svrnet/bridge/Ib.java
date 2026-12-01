@@ -311,6 +311,39 @@ final class Ib extends DefaultEWrapper implements Broker, AutoCloseable {
         }
     }
 
+    /** Today's finished 5-minute bars: the latest session's bars, the last one (still forming) left out. */
+    @Override
+    public List<double[]> todayBars5(Share s) {
+        List<Bar> all = intradayBars(s, "", "1 D", 30);
+        List<double[]> out = new ArrayList<>();
+        if (all.isEmpty()) return out;
+        String day = all.get(all.size() - 1).time().trim().split("\\s+")[0];
+        for (int k = 0; k < all.size() - 1; k++) {
+            Bar b = all.get(k);
+            if (b.time().trim().startsWith(day)) out.add(new double[] {b.open(), b.high(), b.low(), b.close()});
+        }
+        return out;
+    }
+
+    /** The working order again under its own id with new prices: IBKR changes it in place (only the client that placed it may). */
+    @Override
+    public synchronized boolean modify(Ord w, double limit, double aux) {
+        Order o = new Order();
+        o.action(w.action());
+        o.orderType(w.type());
+        o.totalQuantity(Decimal.get(w.qty()));
+        if (limit != 0) o.lmtPrice(limit);
+        if (aux != 0) o.auxPrice(aux);
+        if (w.ref() != null) o.orderRef(w.ref());
+        if (w.tif() != null) o.tif(w.tif());
+        if (w.goodTill() != null && !w.goodTill().isEmpty()) o.goodTillDate(w.goodTill());
+        if (w.parentId() != 0) o.parentId(w.parentId());
+        o.transmit(true);
+        orders.putIfAbsent(w.orderId(), new Live());
+        client.placeOrder(w.orderId(), contract(w.share()), o);
+        return true;
+    }
+
     /** The share's 5-minute bars (TRADES, regular hours) over `duration` to `end` ("" now; "yyyyMMdd-HH:mm:ss" UTC). */
     List<Bar> intradayBars(Share s, String end, String duration, int seconds) {
         int id = reqIds.incrementAndGet();
