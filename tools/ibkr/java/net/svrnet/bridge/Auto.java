@@ -751,9 +751,17 @@ final class Auto {
     /** As above; `given` (when not empty): these shares, all of them, in place of the day's list. */
     @SuppressWarnings("unchecked")
     static Done fetchIntraday(String m, int days, List<String> given) {
-        synchronized (START_LOCK) {
-            if (!BARS_RUNNING.isEmpty()) return new Done(false, "waiting: " + String.join(", ", new TreeSet<>(BARS_RUNNING)) + " bars fetching");
-            BARS_RUNNING.add(m);
+        // a backfill (given shares) waits its turn behind another market's fetch (the workflow sends every market's
+        // list at once); the day's own fetch is tried again later by the scheduler instead
+        for (;;) {
+            synchronized (START_LOCK) {
+                if (BARS_RUNNING.isEmpty()) {
+                    BARS_RUNNING.add(m);
+                    break;
+                }
+                if (given.isEmpty()) return new Done(false, "waiting: " + String.join(", ", new TreeSet<>(BARS_RUNNING)) + " bars fetching");
+            }
+            Recordings.sleep(30);
         }
         try {
             Map<String, Object> book = orders(m);
