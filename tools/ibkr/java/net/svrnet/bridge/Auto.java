@@ -745,6 +745,12 @@ final class Auto {
      */
     @SuppressWarnings("unchecked")
     static Done fetchIntraday(String m, int days) {
+        return fetchIntraday(m, days, List.of());
+    }
+
+    /** As above; `given` (when not empty): these shares, all of them, in place of the day's list. */
+    @SuppressWarnings("unchecked")
+    static Done fetchIntraday(String m, int days, List<String> given) {
         synchronized (START_LOCK) {
             if (!BARS_RUNNING.isEmpty()) return new Done(false, "waiting: " + String.join(", ", new TreeSet<>(BARS_RUNNING)) + " bars fetching");
             BARS_RUNNING.add(m);
@@ -760,7 +766,7 @@ final class Auto {
                 for (String k : List.of("buy", "sell"))
                     if (screen.get(k) instanceof List) for (Object o : (List<Object>) screen.get(k)) if (o instanceof Map && ((Map<String, Object>) o).get("ticker") != null) tickers.add(String.valueOf(((Map<String, Object>) o).get("ticker")));
             }
-            List<String> list = new ArrayList<>(tickers).subList(0, Math.min(tickers.size(), INTRADAY_LINES));
+            List<String> list = !given.isEmpty() ? new ArrayList<>(given) : new ArrayList<>(tickers).subList(0, Math.min(tickers.size(), INTRADAY_LINES));
             PAUSE.clearIfFree();
             Steps.Result r = Recordings.intraday(m, list, days, PAUSE, Auto::err);
             return new Done(r.code() == 0, r.last());

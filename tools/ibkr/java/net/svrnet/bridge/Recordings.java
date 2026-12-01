@@ -216,9 +216,16 @@ final class Recordings {
                     }
                     return;
                 }
+                String ex = t.contains(":") ? t.substring(0, t.indexOf(':')) : market.equals("UK") ? "LSE" : (q.primaryExchange() == null || q.primaryExchange().isEmpty() ? q.exchange() : q.primaryExchange());
+                String sym = (t.contains(":") ? t.substring(t.indexOf(':') + 1) : t).replace(' ', '.');
                 Map<String, List<Object>> byDay = new java.util.TreeMap<>();
+                String thisMonth = ZonedDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("yyyy-MM"));
                 for (int c = 0; c * 20 < days; c++) {
-                    String end = c == 0 ? "" : ZonedDateTime.now(ZoneOffset.UTC).minusDays(28L * c).format(DateTimeFormatter.ofPattern("yyyyMMdd-HH:mm:ss"));
+                    ZonedDateTime endAt = ZonedDateTime.now(ZoneOffset.UTC).minusDays(28L * c);
+                    String end = c == 0 ? "" : endAt.format(DateTimeFormatter.ofPattern("yyyyMMdd-HH:mm:ss"));
+                    // a backfill run again (or over several sessions) skips a chunk whose months the store already holds
+                    // (an earlier month with 15 sessions or more): IBKR's pacing allows 60 requests in 10 minutes
+                    if (c > 0 && haveMonth("intraday/" + ex + "/" + sym + "/", endAt, thisMonth) && haveMonth("intraday/" + ex + "/" + sym + "/", endAt.minusDays(28), thisMonth)) continue;
                     int span = Math.min(20, days - c * 20);
                     List<Bar> bars = pacedBars(() -> ib.intradayBars(q, end, span + " D", 90), ib);
                     String err = ib.barsErr.get();
@@ -239,8 +246,6 @@ final class Recordings {
                     return;
                 }
                 int got = gotA.incrementAndGet();
-                String ex = t.contains(":") ? t.substring(0, t.indexOf(':')) : market.equals("UK") ? "LSE" : (q.primaryExchange() == null || q.primaryExchange().isEmpty() ? q.exchange() : q.primaryExchange());
-                String sym = (t.contains(":") ? t.substring(t.indexOf(':') + 1) : t).replace(' ', '.');
                 Map<String, Map<String, List<Object>>> byMonth = new java.util.TreeMap<>();
                 for (Map.Entry<String, List<Object>> e : byDay.entrySet()) byMonth.computeIfAbsent(e.getKey().substring(0, 7), kk -> new java.util.TreeMap<>()).put(e.getKey(), e.getValue());
                 for (Map.Entry<String, Map<String, List<Object>>> e : byMonth.entrySet()) {
@@ -271,6 +276,21 @@ final class Recordings {
         int got = gotA.get(), none = noneA.get(), files = filesA.get();
         String summary = market + " 5-minute bars: " + got + " of " + tickers.size() + " shares (" + days + " sessions), " + files + " month files kept" + (none > 0 ? "; none for " + none + (why.isEmpty() ? "" : " " + why) : "");
         return new Steps.Result(got > 0 || tickers.isEmpty() ? 0 : 1, List.of(), summary);
+    }
+
+    /** Whether the store holds the month of `at` (before this month) with 15 sessions or more under `dir`. */
+    @SuppressWarnings("unchecked")
+    static boolean haveMonth(String dir, ZonedDateTime at, String thisMonth) {
+        String month = at.format(DateTimeFormatter.ofPattern("yyyy-MM"));
+        if (month.compareTo(thisMonth) >= 0) return false;
+        try {
+            byte[] b = Store.get(dir + month + ".json");
+            if (b == null || b.length == 0) return false;
+            Object d = JsonParse.object(new String(b, StandardCharsets.UTF_8)).get("days");
+            return d instanceof Map && ((Map<String, Object>) d).size() >= 15;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        }
     }
 
     /** A number as Python's csv module writes a float ('' for none). */
