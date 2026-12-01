@@ -22,7 +22,7 @@
           "stopslip": 0.1,
           "mcreuse": 0.1,
           "staleopen": 1,
-          "rebuyday": 1,
+          "rebuyday": 0,
           "tradebracket": 1
         }
       },
@@ -51,7 +51,7 @@
         "params": {
           "intraday": 1,
           "stopslip": 0.1,
-          "rebuyday": 1,
+          "rebuyday": 0,
           "tradebracket": 1,
           "staleopen": 1,
           "compsel": 0
@@ -87,7 +87,7 @@
           "mcselect": 1,
           "mcreuse": 0.1,
           "staleopen": 1,
-          "rebuyday": 1,
+          "rebuyday": 0,
           "stopslip": 0.1,
           "tradebracket": 1
         }
@@ -120,7 +120,7 @@
           "mcselect": 1,
           "mcreuse": 0.1,
           "staleopen": 1,
-          "rebuyday": 1,
+          "rebuyday": 0,
           "stopslip": 0.1,
           "tradebracket": 1
         }
@@ -155,7 +155,7 @@
           "mcselect": 1,
           "mcreuse": 0.1,
           "staleopen": 1,
-          "rebuyday": 1,
+          "rebuyday": 0,
           "stopslip": 0.1,
           "tradebracket": 1
         }
