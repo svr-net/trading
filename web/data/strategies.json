@@ -29,7 +29,7 @@
      "stopslip": 0.1,
      "mcreuse": 0.1,
      "staleopen": 1,
-     "rebuyday": 1,
+     "rebuyday": 0,
      "tradebracket": 1
     }
    }
