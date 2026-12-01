@@ -41,8 +41,9 @@ using ojson = nlohmann::ordered_json;
 namespace {
 
 const double MIN_ORDER = 500.0;  // the strategy engine's smallest order, in the market's currency
-const std::size_t SPLIT_WINDOW = 20;  // the split's memory: four 5-day holds
-const double HALF_LIFE = 10;          // a day this many sessions old counts half as much as the last
+const std::size_t SPLIT_WINDOW = 250;  // the split's memory: a year of after-cost daily results (20 sessions until 1 Dec 2026:
+                                       // a Sharpe from 20 days is noise, and a weak month shut out the one market with an edge)
+const double HALF_LIFE = 60;           // a day this many sessions old counts half as much as the last
 const std::map<std::string, std::string> CURRENCY{{"UK", "GBP"}, {"EU", "EUR"}, {"US", "USD"}, {"APAC", "AUD"}, {"INDEX", "EUR"}, {"FOREX", "USD"}};
 
 [[noreturn]] void die(const std::string& why, int code = 1) {
@@ -730,7 +731,7 @@ int cmdRun(const std::vector<std::string>& args) {
     std::stable_sort(sorted.begin(), sorted.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
     std::string split_;
     for (std::size_t i = 0; i < sorted.size(); ++i) split_ += (i ? ", " : "") + sorted[i].first + " " + f("%.0f", 100 * sorted[i].second) + "%";
-    lines.push_back("budget:   the split that maximises the account's risk-adjusted return (half the records before costs, half the outlook, over the last " + std::to_string(SPLIT_WINDOW) +
+    lines.push_back("budget:   the split that maximises the account's risk-adjusted return (half the records after costs, half the outlook, over the last " + std::to_string(SPLIT_WINDOW) +
                     " sessions, the most recent counting most (half-life " + g(HALF_LIFE) + "); the markets' covariance; at most " + f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" +
                     (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") + "): " + split_);
   }
@@ -1028,7 +1029,7 @@ int cmdTest() {
     fade[days[k]] = (k < 250 - SPLIT_WINDOW ? 0.003 : -0.002) + 0.001 * z(rng);
   }
   auto ws = allocate({{"UK", turn}, {"EU", fade}}, 1.0);
-  check(SPLIT_WINDOW == 20 && ws["UK"] > ws["EU"], "the split's window");
+  check(SPLIT_WINDOW == 250 && ws["UK"] > ws["EU"], "the split's window");
   // the walk-forward choice and the shrunk mean
   std::map<int, Record> series{{2, {}}, {5, {}}};
   for (std::size_t k = 0; k < days.size(); ++k) series[2][days[k]] = -0.001 + 0.001 * z(rng), series[5][days[k]] = 0.002 + 0.001 * z(rng);
