@@ -1,13 +1,13 @@
 {
  "market": "EU",
  "date": "2026-11-30",
- "score": 0.0,
+ "score": -0.0,
  "share": 0.0,
  "allocation": {
   "APAC": 0.0,
   "EU": 0.0,
   "INDEX": 0.0,
-  "UK": 0.0,
+  "UK": 0.5,
   "US": 0.0
  },
  "record": {
