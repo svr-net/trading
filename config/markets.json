@@ -28,6 +28,7 @@
       },
       "shadows": [],
       "budget": {
+        "fit_costs": false,
         "total": 10000,
         "slots": [
           5,
@@ -58,6 +59,7 @@
       },
       "shadows": [],
       "budget": {
+        "fit_costs": false,
         "total": 10000,
         "slots": [
           5,
@@ -92,6 +94,7 @@
       },
       "shadows": [],
       "budget": {
+        "fit_costs": false,
         "total": 10000,
         "slots": [
           5,
@@ -124,6 +127,7 @@
       },
       "shadows": [],
       "budget": {
+        "fit_costs": false,
         "total": 10000,
         "slots": [
           5,
@@ -158,6 +162,7 @@
       },
       "shadows": [],
       "budget": {
+        "fit_costs": false,
         "total": 10000,
         "slots": [
           3,

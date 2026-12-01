@@ -59,8 +59,10 @@ inline Response get(const std::string& url, long timeout = 120) {
 }
 
 // EODData's API: route plus parameters and the key (from EODDATA_API_KEY only; the URL holds it: never printed).
-// Retries 429 and 5xx answers with a growing wait. Throws with the route and the status only.
-inline json api(const std::string& route, const std::map<std::string, std::string>& params = {}, int tries = 5, int waitMs = 2000) {
+// Retries 429 and 5xx answers with a growing wait (about 4 minutes in all: EODData's limits outlast a few seconds),
+// and a 401 twice (EODData answered one for a valid key on 30 Nov, failing the UK and EU scans). Throws with the
+// route and the status only.
+inline json api(const std::string& route, const std::map<std::string, std::string>& params = {}, int tries = 8, int waitMs = 2000) {
   const char* key = std::getenv("EODDATA_API_KEY");
   const char* base = std::getenv("EODDATA_BASE");
   std::string url = std::string(base ? base : "https://api.eoddata.com") + route + "?";
@@ -69,7 +71,7 @@ inline json api(const std::string& route, const std::map<std::string, std::strin
   for (int attempt = 0;; ++attempt) {
     const Response r = get(url);
     if (r.status >= 200 && r.status < 300) return json::parse(r.body.empty() ? "[]" : r.body);
-    if ((r.status == 429 || r.status >= 500 || r.status == 0) && attempt + 1 < tries) {
+    if ((r.status == 429 || r.status >= 500 || r.status == 0 || (r.status == 401 && attempt < 2)) && attempt + 1 < tries) {
       std::this_thread::sleep_for(std::chrono::milliseconds(waitMs << attempt));
       continue;
     }
