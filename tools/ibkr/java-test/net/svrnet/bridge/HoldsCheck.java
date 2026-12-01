@@ -598,6 +598,18 @@ public final class HoldsCheck {
         System.out.println("Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
         System.out.print(bracketBook());
         System.out.println("intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");
+        {  // the named positions sold at the next price, their orders cancelled first; an unknown share reported
+            FakeBroker fb = new FakeBroker();
+            FakeBroker.T held = new FakeBroker.T(fb.qualify(new Broker.Share(0, "BHP", "ASX", "", "AUD")), Broker.NewOrder.of("BUY", "MKT", 40, 0, 0, "old", "DAY"), 1);
+            fb.trades.add(held);
+            fb.fill(held, 40, 45);
+            int stopId = fb.place(fb.qualify(new Broker.Share(0, "BHP", "ASX", "", "AUD")), Broker.NewOrder.of("SELL", "STP", 40, 0, 40, "ofm-APACS-x", "DAY"));
+            List<String> fl = Holds.flatten(fb, List.of("BHP", "ZZZ"), "2026-12-01");
+            List<FakeBroker.T> sold = fb.where(t -> "ofm-FLAT-2026-12-01".equals(t.order.ref()));
+            check(sold.size() == 1 && sold.get(0).order.type().equals("MKT") && sold.get(0).order.qty() == 40 && sold.get(0).order.action().equals("SELL"), fl);
+            check(fb.where(t -> t.id == stopId && "Cancelled".equals(t.status)).size() == 1 && fl.get(1).contains("not held"), fl);
+            System.out.println("flatten: the named positions sold at the next price, their working orders cancelled first; OK");
+        }
         {  // only the last session's orders buy (1 Dec: Friday's bought on Tuesday, Monday's scans having failed)
             java.time.LocalDate tue = java.time.LocalDate.of(2026, 12, 1), mon = java.time.LocalDate.of(2026, 11, 30);
             check(Auto.stale(Map.of("asOf", "2026-11-30"), tue).isEmpty(), "Monday's orders on Tuesday");

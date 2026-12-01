@@ -28,6 +28,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -275,6 +277,22 @@ public final class Bridge {
             String note = Mirror.reset();
             Auto.log("-", "reset", true, note);
             reply(x, 200, Json.obj("ok", true, "log", note));
+            return;
+        }
+        if (path.equals("/flatten")) {  // the named shares' whole positions sold at the next price, any market (their orders cancelled first)
+            List<String> syms = new ArrayList<>();
+            if (body.get("symbols") instanceof List<?> l) for (Object o : l) { if (o != null && !String.valueOf(o).isBlank()) syms.add(String.valueOf(o).trim()); }
+            if (syms.isEmpty()) {
+                reply(x, 400, Json.obj("error", "send {\"symbols\": [...]}: the shares to sell"));
+                return;
+            }
+            try (Ib ib = Ib.connect(Bridge.env("IB_HOST", "127.0.0.1"), Integer.parseInt(Bridge.env("IB_PORT", "4002")), 95, 2)) {
+                List<String> lines = Holds.flatten(ib, syms, LocalDate.now(ZoneOffset.UTC).toString());
+                Auto.log("-", "flatten", true, String.join("; ", lines));
+                reply(x, 200, Json.obj("ok", true, "log", String.join("; ", lines)));
+            } catch (RuntimeException e) {
+                reply(x, 500, Json.obj("ok", false, "log", "flatten: " + e.getMessage()));
+            }
             return;
         }
         if (path.equals("/restart")) {  // IB Gateway restarted on demand

@@ -141,6 +141,31 @@ final class Holds {
         return new String[] {"true", c.symbol() + ": sell " + kind + " did not survive" + s1 + "; limit at the 20-day low instead: " + f2.fate() + s2};
     }
 
+    /**
+     * The named shares' whole positions sold at the next price, in any market: each share's working orders cancelled,
+     * then a day market sell on its primary exchange (an exchange that is shut holds it for its next open). For
+     * positions no book manages (1 Dec: APAC and US shares from before the same-day books, held with borrowed AUD and
+     * SGD; their sale brings the currency back).
+     */
+    static List<String> flatten(Broker ib, List<String> symbols, String today) {
+        List<String> out = new ArrayList<>();
+        Map<String, Broker.Position> held = new LinkedHashMap<>();
+        for (Broker.Position p : ib.positions()) if (p.qty() > 0) held.put(p.share().symbol(), p);
+        for (String sym : symbols) {
+            Broker.Position p = held.get(sym);
+            if (p == null) {
+                out.add(sym + ": not held");
+                continue;
+            }
+            for (Broker.Ord o : ib.openOrders()) if (o.share().symbol().equals(sym) && !o.dead()) ib.cancel(o.orderId());
+            Broker.Share c = ib.exitShare(p.share());
+            int id = ib.place(c != null ? c : p.share(), Broker.NewOrder.of("SELL", "MKT", p.qty(), 0, 0, "ofm-FLAT-" + today, "DAY"));
+            Broker.Fate f = ib.fate(id, 15);
+            out.add(sym + ": sell " + g(p.qty()) + " at the next price: " + f.fate() + said(f.messages()));
+        }
+        return out;
+    }
+
     // --- the book -------------------------------------------------------------------------------------------------
     private final Broker ib;
     private final String market;
