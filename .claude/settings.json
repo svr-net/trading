@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(gh api -X POST repos/svr-net/trading/actions/runs/*/cancel)",
+      "Bash(gh api -X POST repos/svr-net/trading/actions/workflows/*/dispatches *)",
+      "Bash(git push origin HEAD:main)"
+    ]
+  }
+}
