@@ -51,37 +51,9 @@ jobs:
       # The image is made only when every strategy's checks pass (no look-ahead, every back end the same, the final
       # orders by expected return with their costs) and the scan's own; nothing is published otherwise.
       - uses: ./.github/actions/ofm-tools
-      # The EODData store: every symbol's daily bars and 5-minute months, kept in the private repository
-      # svr-net/eod (never published: EODData's licence), at data/eoddata, read and written through libgit2
-      # (ofm_eod sync and push). A run adds only what is missing and pushes it back (the push step), so each
-      # bar is downloaded once, for every run. EOD_TOKEN: a token with read and write access to svr-net/eod.
-      # The store itself is cached on the runner (GitHub's cache), encrypted with EOD_TOKEN: the repository
-      # is public and a pull request from a fork may restore the main branch's caches, but gets no secrets,
-      # so EODData's prices stay unreadable to it. A run restores the last one and fetches only main's
-      # newest commit; a fresh clone when there is none (or it cannot be read). The token is never stored
-      # in the clone (libgit2 asks for it at each fetch and push).
-      # One copy a day for every market (the whole store either way): six markets saving their own after every run
-      # (1-2.7 GB each) overflowed the repository's 10 GB of cache, and runs found none (16 Nov).
-      - name: The day (the cache's key)
-        id: day
-        run: echo "d=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
-      - name: The EOD store from the runner's cache (encrypted)
-        id: store
-        uses: actions/cache/restore@v4
-        with:
-          path: data/eodstore.enc
-          key: eodstore-${{ steps.day.outputs.d }}
-          restore-keys: |
-            eodstore-
-      - name: The cached store opened
-        if: steps.store.outputs.cache-matched-key != ''
-        continue-on-error: true
-        env:
-          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
-        run: |
-          set -o pipefail
-          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:EOD_TOKEN -in data/eodstore.enc | zstd -dcq | tar -x -C data || rm -rf data/eoddata
-          rm -f data/eodstore.enc
+      # The store: everything the scans read and keep (IBKR's daily and 5-minute bars, the series, the learn cache),
+      # in the private repository svr-net/eod, at data/eoddata, read and written through libgit2 (ofm_eod sync and
+      # push). Nothing is cached anywhere else. EOD_TOKEN: a token with read and write access to svr-net/eod.
       - name: Bring the store up to date (svr-net/eod, libgit2)
         env:
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
@@ -127,22 +99,15 @@ jobs:
       # config/markets.json) on the fused kernels of the chosen back end; learnt and backtested after the broker's costs (netrec),
       # the broker's costs applied to the final order list only (by expected return; an order negative after
       # costs dropped). The scan (apps/ofm_scan) runs it for the budget and splits the account's money. Results only.
-      # The learn cache (OFM_LEARN_CACHE): each trade's learnt buy and bracket from the evenings before, under the
-      # fingerprint of all it is learnt from, so a scan learns only its new day (the same results: anything changed is
-      # learnt again). Kept in the runner's cache, one per market; the configurations no run used any more pruned.
-      - name: The learn cache from the evenings before
-        uses: actions/cache/restore@v4
-        with:
-          path: data/learn-cache
-          key: learn-${{ matrix.market }}-${{ github.run_id }}
-          restore-keys: learn-${{ matrix.market }}-
       - name: The model and the daily trades (results only)
         env:
-          OFM_LEARN_CACHE: data/learn-cache
+          # The learn cache: each trade's learnt buy and bracket from the evenings before, under the fingerprint of all it
+          # is learnt from, so a scan learns only its new day; kept in the store (learn-cache/<MARKET>, pushed below).
+          OFM_LEARN_CACHE: data/eoddata/learn-cache/${{ matrix.market }}
         run: |
           set -o pipefail
-          mkdir -p report data/learn-cache
-          touch data/learn-cache/.run-start
+          mkdir -p report "$OFM_LEARN_CACHE"
+          touch "$OFM_LEARN_CACHE/.run-start"
           PUBLISH=(); if [ "${{ github.ref }}" = "refs/heads/main" ]; then PUBLISH=(--publish-orders); fi
           # UK: AIM shares pay no stamp duty (the list refreshed from a public listing of the AIM market; the committed one if that fails).
           STAMP=(); if [ "$MARKET" = UK ]; then ofm ofm_eod aim tools/eoddata/aim.txt --cache data/eoddata/lists/aim.txt || true; STAMP=(--stamp-free tools/eoddata/aim.txt); fi
@@ -155,15 +120,9 @@ jobs:
           # The market's strategy (config/markets.json), run by the strategy engine: its orders are the ones the bridge places.
           ofm ofm_scan run --market "$MARKET" "${PUBLISH[@]}" -- --csv data/stocks.csv --costs "$MARKET" --pricing fixed --capital "$CAPITAL" "${STAMP[@]}" > report/strategies.log || { cat report/strategies.log; exit 1; }
           grep -E "^strategies|^budget|^strategy:" report/strategies.log || true  # the strategy's headline in the log
-          find data/learn-cache -name '*.bin' ! -newer data/learn-cache/.run-start -delete  # configurations no longer run
-          echo "learn cache: $(ls data/learn-cache | grep -c '\.bin$') files, $(du -sh data/learn-cache | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
+          find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; rm -f "$OFM_LEARN_CACHE/.run-start"  # configurations no longer run
+          echo "learn cache: $(ls "$OFM_LEARN_CACHE" | grep -c '\.bin$') files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
           { echo '```'; cat report/ofm.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Keep the learn cache for the next evening
-        if: ${{ always() && hashFiles('data/learn-cache/*.bin') != '' }}
-        uses: actions/cache/save@v4
-        with:
-          path: data/learn-cache
-          key: learn-${{ matrix.market }}-${{ github.run_id }}
       # What this run downloaded goes back to svr-net/eod (libgit2: one commit, never forced). Another market's
       # job may push first: this run's changes are made again on top of its commit (a file both updated, the
       # shared series, keeps this run's version, which holds the same days or more).
@@ -174,25 +133,6 @@ jobs:
         env:
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
         run: ofm ofm_eod push --dir data/eoddata --message "$MARKET data $(date -u +%Y-%m-%d)" | tee -a "$GITHUB_STEP_SUMMARY"
-      # The store for the next run's cache, encrypted (the clone holds no credentials).
-      - name: Encrypt the EOD store for the runner's cache
-        id: sealed
-        if: ${{ always() && steps.store.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        env:
-          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
-        run: |
-          set -o pipefail
-          test -d data/eoddata/.git
-          tar -C data -cf - eoddata | zstd -T0 -3 -q | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:EOD_TOKEN -out data/eodstore.enc
-          echo "EOD store: $(du -h data/eodstore.enc | cut -f1) encrypted for the cache"
-      - name: Cache the EOD store for the next run
-        if: ${{ always() && steps.sealed.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: data/eodstore.enc
-          key: eodstore-${{ steps.day.outputs.d }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.market }}-report
