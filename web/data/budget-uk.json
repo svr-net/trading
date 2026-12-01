@@ -1,13 +1,13 @@
 {
  "market": "UK",
  "date": "2026-11-30",
- "score": -0.0,
- "share": 0.0,
+ "score": 0.00025775045970671026,
+ "share": 0.5,
  "allocation": {
   "APAC": 0.0,
   "EU": 0.0,
   "INDEX": 0.0,
-  "UK": 0.0,
+  "UK": 0.5,
   "US": 0.0
  },
  "record": {
@@ -265,16 +265,16 @@
  "forward": {
   "outlook": 0.0,
   "expectedDaily": 0.0,
-  "delivered": 0.0
+  "delivered": 1.0
  },
- "total": 0.0,
+ "total": 15853.6,
  "currency": "GBP",
  "slots": [
   5,
   10
  ],
  "next": 5,
- "amount": 0.0,
+ "amount": 3170.7200000000003,
  "chosen": {
   "5": 139,
   "10": 122
