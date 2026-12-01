@@ -1,8 +1,6 @@
-# Keeps EODData's daily and 5-minute bars (key in the EODDATA_API_KEY secret) in the private
-# repository svr-net/eod, adding only what is missing (see the store steps), reports what it holds
-# (dates, symbols, rows) and backtests the model on it; 'refresh' downloads every history again
-# (results only). EODData's licence does not allow redistributing the raw data, so the prices
-# stay in that private repository and are never published.
+# Each market's daily scan on IBKR's own daily bars, kept in the private repository svr-net/eod (the bridge fetches
+# them after each day's report: ibkr/<MARKET>/daily), backtested after the broker's costs; publishes the orders the
+# bridge places and the page's results (results only: the prices stay in the private repository).
 name: Daily trades (UK, EU, US and APAC)
 
 on:
@@ -25,10 +23,7 @@ on:
       market: { description: 'Market', type: choice, options: [all, UK, EU, US, APAC, INDEX, FOREX], default: all }
       years: { description: 'Years of history (the plan serves about 9)', default: '9' }
       series: { description: 'Futures, index and currency series (EXCHANGE:CODE, comma separated)', default: 'EUREX:FY.C,EUREX:FX.C,EUREX:DY.C,EUREX:JD.C,LIFFE:L7.C,LIFFE:IB.C,LIFFE:XZ26,INDEX:SG2C,INDEX:XDB,FOREX:GBPUSD,FOREX:EURGBP,FOREX:EURAUD' }
-      refresh: { description: 'Download every history again (normally only the missing days are fetched)', type: boolean, default: false }
       email: { description: 'Email the daily report (needs the SMTP secrets)', type: boolean, default: false }
-      pool: { description: 'At most this many shares per exchange (default: every share the store keeps)', default: '' }
-      us_exchanges: { description: 'US exchanges (comma separated)', default: 'NYSE,NASDAQ' }
 
 permissions:
   contents: write   # commit the scan (results only) to main
@@ -49,7 +44,7 @@ jobs:
       # round trip 0.12% against 0.86%). EU without Oslo (no trading permission at IBKR). Amsterdam back (5 Nov, the live setting with IBKR's
       # fills and costs, 8-year walk-forward): 8.4% a year, Sharpe 1.38 -> 18.2%, Sharpe 1.71.
       # INDEX: UCITS index ETFs on Xetra (tools/eoddata/index.txt; with Europe's scans); FOREX: currency pairs (forex.txt; research only).
-      EXCHANGES: ${{ matrix.market == 'US' && (inputs.us_exchanges || 'NYSE,NASDAQ') || matrix.market == 'APAC' && 'ASX,SGX' || matrix.market == 'EU' && 'AMS,FRA' || matrix.market == 'INDEX' && 'FRA' || matrix.market == 'FOREX' && 'FOREX' || 'LSE' }}
+      EXCHANGES: ${{ matrix.market == 'US' && 'NYSE,NASDAQ' || matrix.market == 'APAC' && 'ASX,SGX' || matrix.market == 'EU' && 'AMS,FRA' || matrix.market == 'INDEX' && 'FRA' || matrix.market == 'FOREX' && 'FOREX' || 'LSE' }}
     steps:
       - uses: actions/checkout@v4
       # The native tools (docker/native/Dockerfile, Alpine): the strategy engine, the loaders and the scan, in C++.
@@ -94,90 +89,30 @@ jobs:
           set -o pipefail
           mkdir -p data
           ofm ofm_eod sync --dir data/eoddata | tee -a "$GITHUB_STEP_SUMMARY" || { rm -rf data/eoddata; ofm ofm_eod sync --dir data/eoddata | tee -a "$GITHUB_STEP_SUMMARY"; }
-      # The scan-ready bars, cached in the store (markets/<MARKET>/, by month, with meta.json: the exchanges, years and
-      # pool they were made with, and their last day): reused as they are when EODData has no newer day for the market's
-      # exchanges (ofm_eod latest) and they were made the same way; otherwise rebuilt below and cached again. Not for
-      # INDEX or FOREX (named series), nor a refresh.
-      - name: The scan-ready bars from the store (when EODData has no newer day)
-        id: cached
-        env:
-          EODDATA_API_KEY: ${{ secrets.EODDATA_API_KEY }}
+      # The share bars: IBKR's own daily bars (the bridge fetches them into the store after each day's report:
+      # ibkr/<MARKET>/daily/yyyy-mm.csv, two years, the open the opening auction's price), put together for the scan,
+      # only the market's exchanges (EXCHANGES). EODData is no longer read for the shares (1 Dec 2026: its key was
+      # refused with 401 and the UK, EU and APAC scans failed). INDEX and FOREX: their named series from the store as
+      # they are (--cached: no download).
+      - name: The share bars from IBKR (svr-net/eod, ibkr/<MARKET>/daily)
         run: |
           set -o pipefail
-          case "$MARKET" in INDEX|FOREX) exit 0;; esac
-          [ "${{ inputs.refresh }}" = "true" ] && exit 0
-          D="data/eoddata/markets/$MARKET"; M="$D/meta.json"
-          [ -f "$M" ] || { echo "scan cache: none yet for $MARKET"; exit 0; }
-          WANT="$EXCHANGES|${{ inputs.years || '9' }}|${{ inputs.pool || '100000' }}"
-          HAVE="$(jq -r '"\(.exchanges)|\(.years)|\(.pool)"' "$M")"
-          [ "$HAVE" = "$WANT" ] || { echo "scan cache: made for $HAVE, not $WANT: rebuilt"; exit 0; }
-          NEWEST="$(ofm ofm_eod latest --exchanges "$EXCHANGES" || true)"
-          LAST="$(jq -r .last "$M")"
-          if [ -n "$NEWEST" ] && ! [ "$NEWEST" \> "$LAST" ]; then
-            echo 'date,ticker,open,high,low,close,volume' > data/stocks.csv
-            for f in "$D"/????-??.csv; do tail -n +2 "$f"; done >> data/stocks.csv
-            echo "scan cache: reused markets/$MARKET to $LAST (EODData's newest day: $NEWEST), $(($(wc -l < data/stocks.csv) - 1)) rows" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "hit=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "scan cache: to $LAST, EODData has ${NEWEST:-?}: rebuilt" | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Update the share bars (only the days missing from the store)
-        if: steps.cached.outputs.hit != 'true'
-        env:
-          EODDATA_API_KEY: ${{ secrets.EODDATA_API_KEY }}
-        run: |
-          set -o pipefail
-          REFRESH=(); if [ "${{ inputs.refresh }}" = "true" ]; then REFRESH=(--refresh); fi
           echo 'date,ticker,open,high,low,close,volume' > data/stocks.csv
-          # INDEX and FOREX: named series (each from the first of its EODData exchanges with bars; FOREX's
-          # pairs each with its inverse, so the model can take either side), not an exchange's shares.
           case "$MARKET" in
-            INDEX) ofm ofm_eod market --list tools/eoddata/index.txt --out data/stocks.csv --years "${{ inputs.years || '9' }}" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
-            FOREX) ofm ofm_eod market --list tools/eoddata/forex.txt --out data/stocks.csv --years "${{ inputs.years || '9' }}" --inverse | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
+            INDEX) ofm ofm_eod market --cached --list tools/eoddata/index.txt --out data/stocks.csv --years "${{ inputs.years || '9' }}" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
+            FOREX) ofm ofm_eod market --cached --list tools/eoddata/forex.txt --out data/stocks.csv --years "${{ inputs.years || '9' }}" --inverse | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
           esac
-          for EX in $(echo "$EXCHANGES" | tr ',' ' '); do
-            case "$EX" in LSE) CUR=GBP;; ASX) CUR=AUD;; SGX) CUR=SGD;; OSL) CUR=NOK;; PAR|AMS|BRU|LIS|MSE|FRA) CUR=EUR;; *) CUR="";; esac
-            # Every share the store keeps (--pool store), not only today's most traded: the strategy engine picks each
-            # day's most traded as of that day, so the share lists are not chosen with hindsight (16 Nov).
-            ofm ofm_eod shares --exchange "$EX" --pool store --universe "${{ inputs.pool || '100000' }}" --years "${{ inputs.years || '9' }}" --currency "$CUR" --out "data/$EX.csv" "${REFRESH[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
-            # Markets of several exchanges: tickers as EXCHANGE:CODE (each exchange's costs, IBKR's venue).
-            case "$MARKET" in EU|APAC) tail -n +2 "data/$EX.csv" | awk -F, -v OFS=, -v ex="$EX" '{$2=ex":"$2; print}' >> data/stocks.csv;; *) tail -n +2 "data/$EX.csv" >> data/stocks.csv;; esac
-          done
-      # The market's share bars as the strategies read them, kept in the store (svr-net/eod, never published) by
-      # month: markets/<MARKET>/<yyyy-mm>.csv, so that a backtest elsewhere reads them as they are instead of building
-      # them again. Only the months that changed are pushed (the current one; all after a split read from the prices).
-      - name: Keep the market's share bars in the store (markets/<MARKET>/, by month)
-        if: steps.cached.outputs.hit != 'true'
-        continue-on-error: true
+          D="data/eoddata/ibkr/$MARKET/daily"
+          ls "$D"/????-??.csv > /dev/null 2>&1 || { echo "no IBKR bars for $MARKET in the store ($D)"; exit 1; }
+          # EU and APAC tickers are EXCHANGE:CODE: only the market's exchanges
+          case "$MARKET" in EU|APAC) KEEP="^[^,]*,($(echo "$EXCHANGES" | tr ',' '|')):";; *) KEEP='';; esac
+          for f in "$D"/????-??.csv; do tail -n +2 "$f"; done | { if [ -n "$KEEP" ]; then grep -E "$KEEP"; else cat; fi; } | sort -t, -k1,1 -k2,2 -u >> data/stocks.csv
+          echo "IBKR bars: $(($(wc -l < data/stocks.csv) - 1)) rows, $(tail -n +2 data/stocks.csv | cut -d, -f2 | sort -u | wc -l) shares, $(tail -n +2 data/stocks.csv | cut -d, -f1 | sort | sed -n '1p;$p' | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
+      # The exchange rates for the budget's currencies (FOREX:EURGBP, GBPUSD, EURAUD), from the store as they are.
+      - name: The exchange rates (from the store)
         run: |
           set -o pipefail
-          case "$MARKET" in INDEX|FOREX) exit 0;; esac
-          D="data/eoddata/markets/$MARKET"
-          rm -rf "$D" && mkdir -p "$D"
-          tail -n +2 data/stocks.csv | sort -t, -k1,1 -s | awk -F, -v d="$D" '
-            { m = substr($1, 1, 7); if (m != cur) { if (f) close(f); cur = m; f = d "/" m ".csv"; print "date,ticker,open,high,low,close,volume" > f } print > f }'
-          # the cache's key: how they were made and their last day (the scan-ready bars step reuses them on it)
-          jq -n --arg ex "$EXCHANGES" --arg y "${{ inputs.years || '9' }}" --arg p "${{ inputs.pool || '100000' }}" \
-            --arg last "$(tail -n +2 data/stocks.csv | cut -d, -f1 | sort | tail -1)" '{exchanges: $ex, years: $y, pool: $p, last: $last}' > "$D/meta.json"
-          echo "share bars kept in the store: $(ls "$D" | wc -l) months in markets/$MARKET ($(du -sh "$D" | cut -f1)), to $(jq -r .last "$D/meta.json")" | tee -a "$GITHUB_STEP_SUMMARY"
-      # EODData serves only today's fundamentals: each day's, for the model's shares, are kept in the
-      # store (fundamentals/<EXCHANGE>/<date>.csv.gz) so that a history builds up; with the latest
-      # profiles (sectors, industries). A failure here does not stop the scan.
-      - name: Keep the day's fundamentals and the profiles (svr-net/eod; in the background)
-        continue-on-error: true
-        env:
-          EODDATA_API_KEY: ${{ secrets.EODDATA_API_KEY }}
-        # In the background (the model does not read them): the push step waits for it.
-        # Not for INDEX or FOREX (ETFs and currency pairs: no company fundamentals).
-        run: case "$MARKET" in INDEX|FOREX) exit 0;; esac; nohup sh -c 'ofm ofm_eod profiles --exchanges "$EXCHANGES" --universe data/stocks.csv --out data/eoddata/profiles --fundamentals data/eoddata/fundamentals; echo $? > profiles.rc' > profiles.log 2>&1 &
-      - name: Update futures, index and currency series (only the days missing)
-        env:
-          EODDATA_API_KEY: ${{ secrets.EODDATA_API_KEY }}
-        run: |
-          set -o pipefail
-          SYMBOLS="${{ inputs.series || 'EUREX:FY.C,EUREX:FX.C,EUREX:DY.C,EUREX:JD.C,LIFFE:L7.C,LIFFE:IB.C,LIFFE:XZ26,INDEX:SG2C,INDEX:XDB,FOREX:GBPUSD,FOREX:EURGBP,FOREX:EURAUD' }}"
-          MODE=(); if [ "${{ inputs.refresh }}" = "true" ]; then MODE=(--refresh); fi
-          ofm ofm_eod series "${MODE[@]}" --years 20 --out data/futures.csv --symbols "$SYMBOLS" | tee -a "$GITHUB_STEP_SUMMARY"
+          ofm ofm_eod series --cached --years 1 --out data/futures.csv --symbols "${{ inputs.series || 'FOREX:GBPUSD,FOREX:EURGBP,FOREX:EURAUD' }}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Summary (no prices)
         run: |
           {
@@ -189,7 +124,7 @@ jobs:
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
       # The strategy engine (apps/ofm_strategy): each market's injectable strategy (strategies/*.cpp, chosen in
-      # config/markets.json) on the fused kernels of the chosen back end; learnt and backtested before any cost,
+      # config/markets.json) on the fused kernels of the chosen back end; learnt and backtested after the broker's costs (netrec),
       # the broker's costs applied to the final order list only (by expected return; an order negative after
       # costs dropped). The scan (apps/ofm_scan) runs it for the budget and splits the account's money. Results only.
       # The learn cache (OFM_LEARN_CACHE): each trade's learnt buy and bracket from the evenings before, under the
@@ -213,18 +148,6 @@ jobs:
           STAMP=(); if [ "$MARKET" = UK ]; then ofm ofm_eod aim tools/eoddata/aim.txt --cache data/eoddata/lists/aim.txt || true; STAMP=(--stamp-free tools/eoddata/aim.txt); fi
           # EU, APAC and INDEX (Xetra): each exchange's costs, taxes and amount a trade (tools/venues.txt: EUR 5,000 in Europe, AUD/SGD 5,000 in Asia-Pacific).
           case "$MARKET" in EU|APAC|INDEX) STAMP=(--venues tools/venues.txt);; esac
-          # IBKR's own daily bars (the bridge fetches them into the store on Saturdays: two years, their open
-          # the opening auction's price) in place of the store's where it has them: EODData's open for a thin
-          # share is not the auction's (4 Nov HCM: the store's open 2.4% under the limit, IBKR filled at the
-          # limit), so the model learns and backtests on prices that traded.
-          # Kept by month since 28 Nov (ibkr/MARKET/daily/yyyy-mm.csv: the whole file's uploads were refused with 401),
-          # put back together here; the older single file while the months are not there yet.
-          IB="data/eoddata/ibkr/$MARKET/daily.csv"
-          if ls data/eoddata/ibkr/"$MARKET"/daily/*.csv >/dev/null 2>&1; then
-            IB="data/ibkr-$MARKET.csv"; first=1
-            for f in data/eoddata/ibkr/"$MARKET"/daily/*.csv; do if [ $first = 1 ]; then cat "$f"; first=0; else tail -n +2 "$f"; fi; done > "$IB"
-          fi
-          if [ -s "$IB" ] && [ "$(wc -l < "$IB")" -gt 1 ]; then STAMP+=(--override "$IB"); echo "IBKR bars: $(($(wc -l < "$IB") - 1)) rows in place of the store's"; else echo "IBKR bars: none for $MARKET in the store; the store's bars are used"; fi
           # The amount a trade (IBKR's fixed pricing, the account's): GBP 5,000 in the UK (GBP 3 an order up
           # to GBP 6,000), USD 5,000 in the US, EUR 5,000 in Europe, 5,000 in Asia-Pacific (AUD, SGD; the
           # exchanges' amounts are in tools/venues.txt).
@@ -241,14 +164,6 @@ jobs:
         with:
           path: data/learn-cache
           key: learn-${{ matrix.market }}-${{ github.run_id }}
-      - name: The day's fundamentals (started above)
-        if: ${{ always() }}
-        continue-on-error: true
-        run: |
-          if [ ! -f profiles.log ]; then exit 0; fi
-          for i in $(seq 1 900); do if [ -f profiles.rc ]; then break; fi; sleep 1; done
-          tee -a "$GITHUB_STEP_SUMMARY" < profiles.log
-          exit "$(cat profiles.rc 2>/dev/null || echo 1)"
       # What this run downloaded goes back to svr-net/eod (libgit2: one commit, never forced). Another market's
       # job may push first: this run's changes are made again on top of its commit (a file both updated, the
       # shared series, keeps this run's version, which holds the same days or more).
