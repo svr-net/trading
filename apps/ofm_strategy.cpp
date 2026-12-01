@@ -948,6 +948,12 @@ int main(int argc, char** argv) {
   // limit once the day's low reaches it, in the backtest, the nested Monte Carlo and the orders' chance to fill
   // alike. 0: the opening auction only (an order the open does not fill is gone: its trade is lost).
   P.emplace("entryday", 0.0);
+  // limitsd: k > 0 buys on a limit order k daily volatilities UNDER the decision's close instead of at the open: a day
+  // order (entryday on) that the open fills when it is already lower, else the day's low once it trades through the
+  // limit; never above the close. It takes the place of capsd and of a learnt bracket's entry (tradebracket), in the
+  // backtest, the Monte Carlo, the orders' chance to fill and the orders alike. limitthrough: the low must go this many
+  // daily volatilities under the limit for a fill (a touch is not a fill: the queue ahead of the order). 0: the open.
+  P.emplace("limitsd", 0.0), P.emplace("limitthrough", 0.1);
   // invert: 1 holds the opposite picks (the lowest scores): the same list, the same book, the strategy's choice
   // reversed. The scan runs it beside the live one: the gap between the two is the strategy's own edge; what the
   // opposite picks also make is the share list's (shares that survived to today, chosen with hindsight).
@@ -1048,6 +1054,7 @@ int main(int argc, char** argv) {
   // ------------------------------------------------------------------ the walk-forward backtest, before costs
   const std::size_t start = warm;
   const double capSd = P["capsd"], capMax = P["capmax"], stopLoss = P["stop"], rebuy = P["rebuy"];
+  const double limitSd = std::max(0.0, P["limitsd"]), limitThrough = limitSd > 0 ? std::max(0.0, P["limitthrough"]) : 0.0;
   const bool psar = P["psar"] > 0, vstop = !psar && P["vstop"] > 0, stops = psar || stopLoss > 0 || vstop;
   const bool psarVol = psar && P["psarvol"] > 0;
   const bool refill = stops && P["refill"] > 0;
@@ -1198,6 +1205,7 @@ int main(int argc, char** argv) {
   };
   const auto capOf = [&](std::size_t t, std::size_t i) {
     const double s = d.sigma[t * N + i];
+    if (limitSd > 0) return -limitSd * (std::isfinite(s) ? s : 0.02);  // limitsd: under the close
     return std::min(capMax, capSd * (std::isfinite(s) ? s : 0.02));
   };
   // The intraday bracket's levels for a buy decided at t's close (0: none): the take-profit takesd daily volatilities
@@ -1715,8 +1723,8 @@ int main(int argc, char** argv) {
     out[1] = tB[b] > 0 && tB[b] * s0 < 1 ? c0 * (1 - tB[b] * s0) : 0.0;
     out[2] = rebuyDay ? tR[r] : kNoRb;
     out[3] = std::expm1(sm[bk] / n);
-    out[4] = c0 * (1 + tE[e] * s0);
-    out[5] = md == 1 ? 1.0 : 0.0;
+    out[4] = limitSd > 0 ? c0 * (1 + capOf(t, i)) : c0 * (1 + tE[e] * s0);
+    out[5] = md == 1 || limitSd > 0 ? 1.0 : 0.0;
     out[6] = double(md), out[7] = double(e), out[8] = double(kx);
     return done(out);
   };
@@ -1877,7 +1885,7 @@ int main(int argc, char** argv) {
   const bool mcOn = P["mc"] > 0 || P["mcselect"] > 0, mcSelect = P["mcselect"] > 0;
   strat::McSpec mc;
   mc.bandMin = stopMin, mc.bandMax = stopMax, mc.slip = stopSlip;
-  const bool entryDay = P["entryday"] > 0;
+  const bool entryDay = P["entryday"] > 0 || limitSd > 0;
   mc.entryDay = entryDay;
   mc.paths = std::max<std::size_t>(20, std::size_t(P["mcpaths"])), mc.horizon = P["mchorizon"] > 0 ? std::size_t(P["mchorizon"]) : reb;
   mc.block = std::max<std::size_t>(1, std::size_t(P["mcblock"])), mc.window = std::max<std::size_t>(60, std::size_t(P["mcwindow"]));
@@ -2907,7 +2915,7 @@ int main(int argc, char** argv) {
       const bool again = stoppedAt.count(i) > 0;
       Row r;
       r.t = t, r.i = i, r.rank = rank, r.expected = learnt.expected(rank);
-      r.limit = tradeBr ? tradeLv(t, i)[4] : d.Cf[t * N + i] * (1 + capOf(t, i));
+      r.limit = tradeBr ? tradeLv(t, i)[4] : d.Cf[t * N + i] * (1 + capOf(t, i));  // limitsd: tradeLv gives the same
       const bool dayEntry = tradeBr ? tradeLv(t, i)[5] > 0 : entryDay;
       if (flatDaily) r.take = takeOf(t, i), r.stop = stopOf(t, i), r.rebuyM = mOf(t, i), r.close = d.Cf[t * N + i], r.sigma = d.sigma[t * N + i], r.dayEntry = dayEntry;
       if (tradeBr) {  // the order's chances as known on the day (the costs only here)
@@ -2929,7 +2937,8 @@ int main(int argc, char** argv) {
       // known opening price: not bought (nor learnt from)
       const bool noOpen = staleOpen && flatDaily && O > 0 && O == d.C[t * N + i];
       if (noOpen) ++nStale;
-      const double E = noOpen ? 0.0 : O > 0 && O <= r.limit ? O : dayEntry && O > 0 && Lo > 0 && Lo <= r.limit ? r.limit : 0.0;
+      const double through = r.limit * limitThrough * (std::isfinite(d.sigma[t * N + i]) ? d.sigma[t * N + i] : 0.0);  // limitsd: through, not a touch
+      const double E = noOpen ? 0.0 : O > 0 && O <= r.limit ? O : dayEntry && O > 0 && Lo > 0 && Lo <= r.limit - through ? r.limit : 0.0;
       if (tradeBr && E > 0 && E < O) ++tradeDayEntries;
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
@@ -3282,8 +3291,8 @@ int main(int argc, char** argv) {
     double n = 0, f = 0;
     for (std::size_t q = L > 251 ? L - 251 : 0; q < L; ++q) {
       const double c = d.Cf[q * N + i], O = d.O[(q + 1) * N + i];
-      const double lo = d.L[(q + 1) * N + i], lim = c * (1 + capOf(q, i));
-      if (c > 0 && O > 0) n += 1, f += O <= lim || (entryDay && lo > 0 && lo <= lim);
+      const double lo = d.L[(q + 1) * N + i], lim = c * (1 + capOf(q, i)), thr = lim * limitThrough * (std::isfinite(d.sigma[q * N + i]) ? d.sigma[q * N + i] : 0.0);
+      if (c > 0 && O > 0) n += 1, f += O <= lim || (entryDay && lo > 0 && lo <= lim - thr);
     }
     x.fill = n > 0 ? f / n : kNaN;
     orders.push_back(x);
