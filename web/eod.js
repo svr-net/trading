@@ -1,7 +1,6 @@
 // The private store svr-net/eod read from this browser with your GitHub token (kept in this browser only, never in the
 // page): the bridge's data (bridge/cloud/, shadow-checks/) and IBKR's daily bars (ibkr/MARKET/daily/yyyy-mm.csv).
-// Shared by the desk, the Lab and the research page. The bridge itself runs on GitHub Actions (Bridge (cloud),
-// svr-net/trading): dispatch() starts one of its steps.
+// Shared by the desk, the Lab and the research page.
 const GH = 'https://api.github.com/repos/';
 const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 export const token = () => stored('eodToken');
@@ -40,15 +39,6 @@ export async function dailyCsv(market, months = 0) {
     out += out === '' || nl < 0 ? t : t.slice(nl + 1);
   }
   return out || null;
-}
-
-// Starts a step of the bridge on GitHub Actions (svr-net/trading, Bridge (cloud)).
-export async function dispatch(step, market, tickers = '') {
-  const r = await fetch(`${GH}svr-net/trading/actions/workflows/bridge-cloud.yml/dispatches`, {
-    method: 'POST', headers: { ...headers(false), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ref: 'main', inputs: { step, market, tickers } }),
-  });
-  if (r.status !== 204) throw new Error(r.status === 403 || r.status === 404 ? 'the GitHub token may not start workflows in svr-net/trading (Actions: read and write)' : `GitHub answered ${r.status}`);
 }
 
 // The bridge's runs, newest first (bridge/cloud/runs.json); null when not read.

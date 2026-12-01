@@ -33,7 +33,7 @@ RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null \
 FROM build AS check
 COPY tools/check/strategy_check.sh tools/check/
 RUN sh tools/check/strategy_check.sh build/ofm_strategy && build/ofm_scan test \
- && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_shadow_check && build/bridge_store_check && build/bridge_mirror_check && build/bridge_oauth_check && build/bridge_webapi_check && touch /checked
+ && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_shadow_check && build/bridge_store_check && build/bridge_mirror_check && touch /checked
 
 FROM alpine:${ALPINE} AS tools
 RUN --mount=type=secret,id=ca,required=false \

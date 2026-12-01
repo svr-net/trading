@@ -36,7 +36,6 @@ const files = {
   'bridge/cloud/history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-27', market: 'UK', trades: [{ ticker: 'AAA', bought: 10, buy: 349.5, ret: -0.01, pnl: -35, currency: 'GBP', commission: 3 }] })}\n`,
   [`ibkr/UK/daily/${month}.csv`]: 'date,ticker,open,high,low,close,volume\r\n' + [1, 2, 3, 4, 5].map((d) => `${month}-0${d},AAA,${340 + d},${345 + d},${338 + d},${342 + d},1000`).join('\r\n') + '\r\n',
 };
-const dispatched = [];
 const outside = [];
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
@@ -49,10 +48,6 @@ await ctx.route('**/*', async (route) => {
   if (u.hostname !== 'api.github.com') { outside.push(u.href); return route.abort(); }
   const auth = route.request().headers().authorization;
   if (auth !== 'Bearer test-token' && auth !== 'Bearer github_pat_test0000') return route.fulfill({ status: 401, body: '{}' });
-  if (u.pathname === '/repos/svr-net/trading/actions/workflows/bridge-cloud.yml/dispatches') {
-    dispatched.push(JSON.parse(route.request().postData()));
-    return route.fulfill({ status: 204, body: '' });
-  }
   if (u.pathname === '/user') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ login: 'tester' }) });
   const p = u.pathname.replace('/repos/svr-net/eod/contents/', '');
   if (p === 'ibkr/UK/daily') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ name: `${month}.csv` }]) });
@@ -83,12 +78,6 @@ await step('the 5-minute checks from shadow-checks/', async () => {
 await step('a chart from the monthly bars', async () => {
   await page.click('#positions tbody td.link');
   await page.waitForFunction(() => /5 daily bars from IBKR/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
-});
-await step('a button starts the bridge\'s workflow', async () => {
-  await page.click('button[data-act="report"]');
-  await page.waitForFunction(() => /started on GitHub Actions/.test(document.getElementById('log').textContent), null, { timeout: 15000 });
-  const d = dispatched[0];
-  if (!d || d.ref !== 'main' || d.inputs.step !== 'report' || d.inputs.market !== 'UK') throw new Error(JSON.stringify(dispatched));
 });
 await step('the history: the NAS bridge\'s and the cloud bridge\'s days', async () => {
   await page.click('#menu-toggle');

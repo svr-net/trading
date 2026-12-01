@@ -1,8 +1,8 @@
-# One container for the NAS: IB Gateway logged in by IBC (the community image ghcr.io/gnzsnz/ib-gateway) and the
+# One container: IB Gateway logged in by IBC (the community image ghcr.io/gnzsnz/ib-gateway) and the
 # broker bridge beside it, in Java (tools/ibkr/java: IBKR's official Java API, IBC's command server, HTTPS, the
 # automatic day). No Python. It replaced the four containers the setup had before (ib-gateway, bridge, restarter, caddy).
-# Built by GitHub (bridge-image.yml), never on the NAS; started by docker/ibkr/ibkr-nas.sh. No keys or
-# settings in the image: they come from the NAS's .env at run time.
+# Built by GitHub (bridge-image.yml); run by the IBKR gateway workflow (bridge-gateway.yml). No keys or
+# settings in the image: the workflow passes them at run time.
 
 # --- IBKR's Java API (GPL-3, from IBKR's own installer) and the Java bridge, built on the build machine --------
 FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk AS java
@@ -40,10 +40,6 @@ RUN set -e; mkdir -p /build/check; \
     java -cp /build/classes:/build/check net.svrnet.bridge.ParallelCheck; \
     java -cp /build/classes:/build/check net.svrnet.bridge.StoreCheck
 
-# IBKR's Java client sources alone (GPL-3), exported by bridge-image.yml for developing the bridge against them.
-FROM scratch AS javaclient-src
-COPY --from=java /opt/twsapi/source/javaclient /javaclient
-
 # IBKR's C++ client sources (with the Intel decimal library it builds with), exported by bridge-image.yml into the
 # private store (vendor/twsapi-cpp) for the C++ bridge.
 FROM scratch AS cppclient-src
@@ -75,11 +71,10 @@ COPY CMakeLists.txt ./
 COPY include/ include/
 COPY src/ src/
 COPY tests/bridge/ tests/bridge/
-COPY apps/ofm_bridge.cpp apps/
 RUN mkdir -p apps strategies backends && touch apps/ofm_strategy.cpp apps/ofm_anmc.cpp \
  && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTWSAPI_DIR=/opt/twsapi-client -DPROTOBUF_DIR=/opt/pb -DBID_LIB=/opt/bid/libbid.a > /dev/null \
- && cmake --build build --target bridge_ib_check bridge_holds_check bridge_steps_check bridge_schedule_check bridge_shadow_check bridge_store_check bridge_mirror_check bridge_oauth_check bridge_webapi_check ofm_bridge \
- && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_shadow_check && build/bridge_store_check && build/bridge_mirror_check && build/bridge_oauth_check && build/bridge_webapi_check
+ && cmake --build build --target bridge_ib_check bridge_holds_check bridge_steps_check bridge_schedule_check bridge_shadow_check bridge_store_check bridge_mirror_check \
+ && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_shadow_check && build/bridge_store_check && build/bridge_mirror_check
 
 # --- The container --------------------------------------------------------------------------------------------
 # IB Gateway and IBC come from this image; only what the container runs is kept (slim-rootfs.sh): the image is the

@@ -1,9 +1,9 @@
 // The trading desk: the IBKR account, each market's session and day, and the next session's trades. All data is in the
 // private store svr-net/eod, written by the bridge on GitHub Actions (bridge/cloud/: the account, each market's day,
 // the runs and the history; shadow-checks/; ibkr/ daily bars), read here with your GitHub token (kept in this browser
-// only, never in the page). The buttons start the bridge's workflow (Bridge (cloud), svr-net/trading). The next
+// only, never in the page). The next
 // session's trades and their chances come from the page's published results (data/<market>.json, no prices).
-import { token, setToken, eod, eodJson, eodLines, eodList, dispatch, runs, ago, pill, testToken } from './eod.js?v=3';
+import { token, setToken, eod, eodJson, eodLines, eodList, runs, ago, pill, testToken } from './eod.js?v=3';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 // Each market's regular session in its own time zone (the bridge trades the opening and the closing auction).
@@ -285,24 +285,6 @@ function drawChart() {
 }
 $('chart-close').addEventListener('click', () => { $('chart-card').hidden = true; });
 window.addEventListener('resize', drawChart);
-
-// ---- actions on the selected market
-for (const b of document.querySelectorAll('[data-act]')) {
-  b.addEventListener('click', async () => {
-    const m = state.market, step = b.dataset.act;
-    const ask = { 'hold-place': `Place the ${m} orders with Interactive Brokers now?`, close: `Cancel today's unfilled ${m} orders and sell what is left at the close?`,
-      'hold-liquidate': `Sell now every ${m} position the bridge holds from an earlier day (its stops cancelled first)? Today's trades are left alone.` }[step];
-    if (ask && !window.confirm(ask)) return;
-    if (!token()) { log('Set your GitHub token first.', false); return; }
-    b.disabled = true;
-    try {
-      await dispatch(step, m);
-      log(`${m} ${b.textContent}: started on GitHub Actions; its outcome appears here and in Today in a few minutes.`, true);
-      setTimeout(() => { refreshRuns(); refreshTrades(m); refreshAccount(); }, 150000);
-    } catch (e) { log(`${m} ${b.textContent} failed: ${e.message}`, false); }
-    b.disabled = false;
-  });
-}
 
 // ---- the sections: Today and History (the menu, as on the research page)
 function menuOpen(on) { $('menu-list').hidden = !on; $('menu-toggle').setAttribute('aria-expanded', on ? 'true' : 'false'); }

@@ -58,7 +58,7 @@ final class Auto {
     static final int IB_PORT = Integer.parseInt(Bridge.env("IB_PORT", "4002"));
     static final String BUYS_URL = Bridge.env("BUYS_URL", "https://raw.githubusercontent.com/svr-net/trading/main/config/nas-buys.json");
     static final ZonedDateTime STARTED = ZonedDateTime.now();
-    static final String UPDATE_NOTE = "one container: update it with docker/ibkr/ibkr-nas.sh";
+    static final String UPDATE_NOTE = "one container: the IBKR gateway workflow runs the latest image";
 
     static {
         for (String m : Bridge.env("AUTO_MARKETS", "").split(",")) {

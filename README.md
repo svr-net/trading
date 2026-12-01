@@ -2,8 +2,8 @@
 
 Research-backed trading strategies for the UK, Europe, the US, Asia-Pacific, Xetra index ETFs (INDEX) and
 currencies (FOREX, research only), run every evening by a C++ strategy engine. The strategies and the compute
-back ends are injectable. A page shows the next session's orders and each strategy's backtest, and a bridge on
-the NAS places the orders at Interactive Brokers.
+back ends are injectable. A page shows the next session's orders and each strategy's backtest, and a bridge beside IB Gateway on
+GitHub Actions places the orders at Interactive Brokers.
 
 ## The strategy engine (`apps/ofm_strategy`)
 
@@ -83,15 +83,16 @@ Every market's book is chosen by the nested Monte Carlo (`include/strategy/monte
 - **The choice:** each strategy proposes its best 2 a slot, and the simulation keeps the k with the highest expected
   return. The same futures give each order's expected return, its 5-95% band and its chance of a loss. The real
   future after every reset is checked against the simulated ones (the calibration).
-- **Costs:** none while modelling. The broker's costs come off the final order list only.
+- **Costs:** every trade pays its round trip at IBKR in the backtest (tiered commission both ways, scaled to the
+  order with its minimum; taxes and fees), so the record, the number of trades and the split of the money are after
+  costs; each final order also carries its own costs.
 
 ## Data
 
-EODData's daily bars (key in the `EODDATA_API_KEY` secret) are kept in the private repository `svr-net/eod`
-(`EOD_TOKEN`). Every run brings its clone up to date and downloads only what is missing, and pushes what it added,
-through libgit2 and libcurl (`apps/ofm_eod`: `sync`, `shares`, `series`, `market`, `profiles`, `aim`, `symbols`,
-`snapshot`, `push`). IBKR's own daily bars replace the store's where it has them. EODData's licence does not allow redistributing prices, so only
-results are published.
+Everything is stored and cached in the private repository `svr-net/eod` (`EOD_TOKEN`): IBKR's daily and 5-minute
+bars (fetched by the bridge), the series, the orders, the bridge's state and the scans' learn cache. Each run brings its
+clone up to date and pushes what it added through libgit2 (`apps/ofm_eod`: `sync`, `series`, `market`, `aim`, `push`).
+Prices are never published, only results.
 
 ## Schedule
 
@@ -112,7 +113,8 @@ Locally: `docker buildx build -f docker/native/Dockerfile --target tools -t ofm-
 
 ## The bridge (`tools/ibkr`)
 
-The bridge runs on the NAS. It places each market's book at IBKR: buys in the opening auction, and each
+The bridge runs with IB Gateway in one container on GitHub Actions (`.github/workflows/bridge-gateway.yml`, the image
+from `bridge-image.yml`). It places each market's book at IBKR: buys in the opening auction, and each
 morning sells at the open what the strategy dropped (the orders file's `updates`). A position with no exit
 level (`exitAbove: null`) is held until the strategy drops it. See [docs/ibkr.md](docs/ibkr.md).
 

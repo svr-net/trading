@@ -55,36 +55,6 @@ let live = new Set(['UK', 'EU']);
 try { const v = JSON.parse(localStorage.getItem(LIVE_KEY)); if (Array.isArray(v) && v.length) live = new Set(v); } catch { /* none kept */ }
 const SIZE = (c) => (c ? `${{ UK: '£', US: '$', EU: '€', INDEX: '€', FOREX: '$' }[c.market] || ''}${c.capital.toLocaleString('en-GB')}${c.venues ? ' (each exchange\'s currency)' : ''}` : '');
 
-// The broker's state (data/broker.json, from the bridge monitor on GitHub; results only): a warning above the
-// plan when IBKR refuses the bridge's orders, or when the account does not hold what the model's book holds.
-let brokerState = null;
-const brokerLoad = () => (brokerState ||= fetch('data/broker.json', { cache: 'no-cache' }).then((x) => (x.ok ? x.json() : null)).catch(() => null));
-const when = (t) => {
-  const d = new Date(/^\d{4}-\d\d-\d\d$/.test(t) ? `${t}T12:00:00Z` : t);
-  if (Number.isNaN(+d)) return t;
-  const day = d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
-  return /^\d{4}-\d\d-\d\d$/.test(t) ? day : `${day} ${d.toISOString().slice(11, 16)} UTC`;
-};
-function brokerNote(r, source, isLive) {
-  const el = $('broker-note');
-  el.hidden = true, el.innerHTML = '';
-  if (!isLive || source === 'FOREX') return;
-  brokerLoad().then((b) => {
-    if (!b || shown !== r) return;
-    const m = b.markets?.[source] || {};
-    const held = m.held, model = r.model === 'strategy' ? (r.modelHeld ?? r.held) : null;  // the model's own book (held: what the account is taken to hold)
-    const reset = r.modelHeld != null && r.held != null && r.held < r.modelHeld;  // the orders already treat the missing ones as new buys (config/account.json)
-    const holds = held != null && model != null ? ` The account holds ${held} of the model's ${model} position${model === 1 ? '' : 's'}${held < model ? (reset ? ': the orders treat the others as not held, each bought once it beats its costs' : ': the book shown below is the model\'s, not what is held') : ''}.` : '';
-    if (b.accepts === false) {
-      const f = b.refusal || {};
-      el.innerHTML = `<strong>IBKR is refusing the bridge's orders</strong> (error ${f.code || 2139}: ${f.reason || 'paper trading not acknowledged'})`
-        + `${f.since ? ` since ${when(f.since)}` : ''}: nothing here is being placed.${holds} To fix it: ${f.fix || 'log in to the paper account and accept the paper-trading notice, then restart IB Gateway'}.`
-        + ` <span class="muted">Checked ${when(b.checked)}${f.last ? `; last refused: ${f.last}` : ''}.</span>`;
-      el.hidden = false;
-    }
-  });
-}
-
 // The plan in plain words, the orders, and the backtest (folded away).
 // The technical screen (apps/ofm_strategy, backtest.technical): every share's classic buy and sell signals at the last
 // close, before any filter, each signal's record since (walk-forward, the next session's open to close) and the shares
@@ -122,7 +92,6 @@ function render(r, source) {
   // The book the orders build on (apps/ofm_strategy "held": the model's positions the account holds, all of them
   // without --account; "modelHeld": the model's own), of "slots".
   const full = r.model === 'strategy' && r.held != null && r.slots > 0 && r.held >= r.slots;
-  brokerNote(r, source, isLive);
   $('summary').className = `summary ${isLive && !unfunded ? 'live' : 'research'}`;
   if (source === 'FOREX') {  // research only: modelled, never traded
     $('summary').className = 'summary research';
@@ -601,7 +570,6 @@ function showMarket(m) {
   const name = MARKETS[m];
   $('asof').textContent = `Loading the latest ${name} scan…`;
   $('plan').innerHTML = '', $('verdict').innerHTML = '', $('recent').innerHTML = '', $('legend').innerHTML = '';
-  $('broker-note').hidden = true;
   fetch(`data/${m}.json`, { cache: 'no-cache' })
     .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
     .then((r) => { if (market === m) render(r, name); })

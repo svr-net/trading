@@ -1,5 +1,5 @@
 // The broker bridge in Java, beside IB Gateway in one container (docker/ibkr/Dockerfile.ibkr). It serves the
-// page and the Bridge monitor over HTTPS (the JDK's own server; the certificate reloaded when renewed), talks to
+// page over HTTPS (the JDK's own server; the certificate reloaded when renewed), talks to
 // IB Gateway through IBKR's official Java API (com.ib.client, GPL-3) and to IBC through IBC's command server, and
 // runs each automatic market's day (Auto: the multi-day book, the close, the report, the recordings, the watchdog).
 //
@@ -286,7 +286,7 @@ public final class Bridge {
             reply(x, 200, Json.obj("ok", true, "log", note));
             return;
         }
-        if (path.equals("/restart")) {  // IB Gateway restarted on demand (the Bridge monitor's button)
+        if (path.equals("/restart")) {  // IB Gateway restarted on demand
             String note = Auto.restartGateway();
             boolean ok = !note.startsWith("no IB Gateway");
             Auto.log("-", "gateway restart", ok, note);

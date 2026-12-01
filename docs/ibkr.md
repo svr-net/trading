@@ -24,52 +24,19 @@ which the UK backtest depends on).
 7. **Costs to expect** (the backtest assumes none): IBKR's commission on each order, and UK
    stamp duty of 0.5% on buying UK shares (not on AIM shares).
 
-## 2. The bridge: one container on a NAS
+## 2. The bridge: IB Gateway on GitHub Actions
 
-The orders are placed through **IB Gateway**, which stays logged in (IBKR requires an interactive
-login, so it runs on your own NAS or Linux box, not on GitHub). One container holds it all
-(`ghcr.io/svr-net/trading-ibkr`, `docker/ibkr/Dockerfile.ibkr`): IB Gateway logged in by IBC (the
-community image `ghcr.io/gnzsnz/ib-gateway`) and the broker bridge beside it, in Java
-(`tools/ibkr/java`): IBKR's official Java API, IBC's command server, HTTPS for the page, and the
-automatic day. There is no Python in it.
-
-On a NAS with Docker (Synology Container Manager, QNAP Container Station, Unraid, TrueNAS, or any
-Linux with Docker; x86-64 or 64-bit ARM), over SSH:
-
-```
-curl -fsSL https://raw.githubusercontent.com/svr-net/trading/main/docker/ibkr/deploy-nas.sh -o deploy-nas.sh
-sudo sh deploy-nas.sh
-```
-
-It clones the repository (default `/volume1/DEV/trading`), asks for the paper login, the GitHub token
-`EOD_TOKEN` (the daily job's: repository svr-net/eod, Contents read and write), the amount a trade,
-the automatic markets and how to reach the bridge over HTTPS, makes a key, keeps the answers in
-`docker/ibkr/nas/.env` (readable only by you; delete it to answer again) and starts the container
-(`docker/ibkr/ibkr-nas.sh`). The page cannot call a plain http address on your network, so the
-bridge always answers HTTPS:
-
-- **lan** (default): private to your network, with a certificate made for the NAS's address
-  (`docker/ibkr/nas/tls/cert.pem`); trust it once on each device you open the page on.
-- **synology**: the certificate DSM already holds for your name (e.g. `name.synology.me`, Control
-  Panel, Security, Certificate); the router forwards one port (default 8765) to the NAS. Works from
-  anywhere with no certificate to install, if the home connection takes incoming connections (not
-  behind the provider's CGNAT). DSM renews it in place; the bridge loads the renewed one by itself.
-
-It ends with the page's address for your bridge (`https://svr-net.github.io/trading/?bridge=...`) and
-the key to enter in *Your broker*. The bridge answers only the page's address and only with the key (a
-wrong key costs a second, so a long random key cannot be guessed). A paper account normally logs in
-without two-factor approval; a live account needs the approval on your phone at each login.
-
-Nothing is ever built on the NAS. GitHub builds the image on every change (stamped with its commit,
-made only when the bridge's checks on a stand-in IBKR pass) and publishes it in its registry and as
-one file per processor in the repository's `nas-images` release. The NAS takes the registry's (at most
-3 minutes), else downloads the file over IPv4 and loads it. Updating the NAS is one command:
-`sudo sh /volume1/DEV/trading/docker/ibkr/ibkr-nas.sh`. The monitor shows the version the NAS runs and
-fails when it is not the latest.
+The orders are placed through **IB Gateway**, logged in by IBC, with the broker bridge beside it in one container
+(`ghcr.io/svr-net/trading-ibkr`, `docker/ibkr/Dockerfile.ibkr`; the bridge in Java, `tools/ibkr/java`: IBKR's
+official Java API, IBC's command server and the automatic day). GitHub builds the image on every change to the
+bridge, only when its checks on a stand-in IBKR pass (`bridge-image.yml`). The IBKR gateway workflow
+(`bridge-gateway.yml`) runs it on weekdays through the trading window (London 06:45 to 19:30) with the paper login
+(secrets `TWS_USERID`, `TWS_PASSWORD`) and `EOD_TOKEN`; the bridge's state and the desk's files go to svr-net/eod.
+A paper account logs in without two-factor approval.
 
 ## 2e. Automatic trading
 
-The bridge trades by itself on weekdays (`AUTO_MARKETS` in `.env`: `UK`, `EU`, `US`, `APAC`, `INDEX`,
+The bridge trades by itself on weekdays (`AUTO_MARKETS`, the repository variable: `UK`, `EU`, `US`, `APAC`, `INDEX`,
 comma separated, or none). Every market's orders are a **multi-day book** (`"book": "hold"`, the
 strategy engine `apps/ofm_strategy`): positions held over the days with a stop at IBKR. Every 30
 seconds the bridge does whichever of the day's steps is due and not yet done:
@@ -87,7 +54,7 @@ seconds the bridge does whichever of the day's steps is due and not yet done:
   closed, and the book's positions offered in the closing auction (sold at any price on their last
   day; where the exchange takes no LOC or MOC, a day limit instead);
 - **flat** (30 minutes after the close): none of the model's shares held outside the book, or the
-  step fails (the monitor turns red);
+  step fails;
 - **report** (UK 16:45, `AUTO_<MARKET>_REPORT`): the day's fills into the history.
 
 Done steps are marked in `history/state`, so a restart or an update in the middle of the day catches
@@ -99,7 +66,7 @@ today's steps, the watchdog and the last actions; `docker logs trading-ibkr` sho
 
 ## 2e2. State and data in the private store
 
-The NAS folder is disposable. The bridge keeps its state in svr-net/eod too (`bridge/state.json`): the order history,
+The container is disposable. The bridge keeps its state in svr-net/eod (`bridge/state.json`): the order history,
 each multi-day book's positions and stops (`holds-<MARKET>.json`), the buying switch's last value, the recorded model
 checks and the step marks of the last 7 days. It is uploaded within a minute of any change (and when the container
 stops); a container started on an empty history folder restores it from there. `POST /reset {"confirm": "reset"}`
@@ -110,7 +77,7 @@ is a 304, and when GitHub does not answer the last good copy is used (diagnostic
 
 ## 2f. History of orders and fills
 
-The bridge keeps a history on the NAS (`docker/ibkr/nas/history/history.jsonl`, kept across updates):
+The bridge keeps a history (`history/history.jsonl`, mirrored in svr-net/eod):
 the orders each time they are placed, and after each close (automatically at 16:45 London for the
 UK, 16:10 New York for the US, or with *Record results*) the day's fills from IBKR: what was bought
 and sold, at what prices, the return, IBKR's realised profit and loss after its commissions, and the
@@ -125,7 +92,7 @@ The bridge also collects data for improving the model; it places nothing.
 - **Opening auctions**: each weekday (UK 07:52 London, US 09:24 New York) it records the opening
   auction of the day's 60 highest ranked candidates: the indicative price, volume and imbalance every
   15 seconds until the open, then the open. Kept in `history/auction` and in the private store as
-  `auction/<MARKET>/<date>.json`. `AUCTION=0` in `.env` turns it off.
+  `auction/<MARKET>/<date>.json`. `AUCTION=0` turns it off.
 - **Daily bars**: on Saturdays (06:00) it fetches IBKR's own daily bars for the model's pool (two
   years; IBKR allows 60 requests in 10 minutes, so about 75 minutes for the UK) into
   `ibkr/<MARKET>/daily.csv` in the private store, to check the opens the model learns from. Start it

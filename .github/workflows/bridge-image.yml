@@ -1,9 +1,6 @@
-# The NAS's image, built here and never on the NAS: one container with IB Gateway, IBC and the Java bridge
-# (docker/ibkr/Dockerfile.ibkr, stamped with its commit; made only when the bridge's checks pass). Published
-# twice: in GitHub's registry (ghcr.io/svr-net/trading-ibkr, latest and the commit), and as one file per
-# processor in the repository's "nas-images" release (trading-ibkr-amd64.tar.gz, -arm64), which a NAS whose
-# Docker cannot reach the registry downloads over IPv4 and loads (docker/ibkr/ibkr-nas.sh). No keys or
-# settings in the image (they stay in the NAS's .env).
+# The IBKR gateway's image, built here: one container with IB Gateway, IBC and the bridge (docker/ibkr/Dockerfile.ibkr,
+# stamped with its commit; made only when the bridge's checks pass), in GitHub's registry (ghcr.io/svr-net/trading-ibkr,
+# latest and the commit), which the IBKR gateway workflow runs. No keys or settings in the image.
 name: Bridge image
 on:
   workflow_dispatch:
@@ -18,10 +15,10 @@ on:
       - 'docker/ibkr/slim-rootfs.sh'
       - '.github/workflows/bridge-image.yml'
 permissions:
-  contents: write   # the nas-images release
+  contents: read
   packages: write
 concurrency:
-  group: nas-images
+  group: bridge-image
   cancel-in-progress: false
 jobs:
   image:
@@ -40,18 +37,17 @@ jobs:
         id: v
         run: |
           echo "sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
-          # Only main's images are "latest" (the NAS takes latest): a branch's build is tagged with its commit only.
+          # Only main's images are "latest" (the gateway runs latest): a branch's build is tagged with its commit only.
           [ "$GITHUB_REF" = refs/heads/main ] && echo "main=1" >> "$GITHUB_OUTPUT" || echo "main=" >> "$GITHUB_OUTPUT"
-      # One container for the NAS (docker/ibkr/ibkr-nas.sh): IB Gateway, IBC and the bridge together.
+      # One container: IB Gateway, IBC and the bridge together.
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/ibkr/Dockerfile.ibkr
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           build-args: VERSION=${{ steps.v.outputs.sha }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          # The build cache keeps the system and IB Gateway layers byte for byte while the base image is the same, so
-          # the NAS downloads only the bridge's small layers on an update (docker pull fetches the layers it lacks).
+          # The build cache keeps the system and IB Gateway layers byte for byte while the base image is the same.
           cache-from: type=gha,scope=trading-ibkr
           cache-to: type=gha,mode=max,scope=trading-ibkr
           push: true
@@ -82,10 +78,6 @@ jobs:
           [ "$(docker exec ibkr-test sh -c 'ps -o user= -p $(pgrep -f bridge.jar | head -1)')" != root ] || { echo "the bridge runs as root"; exit 1; }
           ! docker exec ibkr-test sh -c 'test -e /opt/bridge || test -e /app/tools' || { echo "the Python bridge is still in the image"; exit 1; }
           docker rm -f ibkr-test >/dev/null
-      - name: IBKR's Java client sources (GPL-3), for developing the bridge against them
-        run: |
-          docker buildx build --platform linux/amd64 --target javaclient-src --output type=local,dest=javaclient-src -f docker/ibkr/Dockerfile.ibkr .
-          tar czf twsapi-javaclient.tgz -C javaclient-src javaclient && ls -l twsapi-javaclient.tgz
       # IBKR's C++ client sources into the private store (svr-net/eod vendor/twsapi-cpp), for the C++ bridge: written only
       # when they changed (a new TWS API version).
       - name: IBKR's C++ client sources into the private store
@@ -102,37 +94,3 @@ jobs:
           if git diff --cached --quiet; then echo "the C++ client sources unchanged"; exit 0; fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "IBKR's C++ client sources (TWS API, from the bridge image's installer)"
           for k in 1 2 3; do git push -q origin HEAD:main && break; git pull -q --rebase origin main; done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: twsapi-javaclient
-          path: twsapi-javaclient.tgz
-          retention-days: 30
-      - name: One file per image and processor
-        if: steps.v.outputs.main
-        run: |
-          set -euo pipefail
-          mkdir -p out
-          for name in trading-ibkr; do
-            # Each processor's image by its own digest (pulling the tag a second time for another platform fails on
-            # the newer runners: "unable to create manifests file: content digest not found", 17 Nov).
-            ref="ghcr.io/svr-net/$name:${{ steps.v.outputs.sha }}"
-            for arch in amd64 arm64; do
-              digest=$(docker buildx imagetools inspect --raw "$ref" | jq -r --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' | head -1)
-              [ -n "$digest" ] || { echo "no $arch image for $ref"; exit 1; }
-              docker pull -q "ghcr.io/svr-net/$name@$digest"
-              docker tag "ghcr.io/svr-net/$name@$digest" "ghcr.io/svr-net/$name:latest"
-              docker save "ghcr.io/svr-net/$name:latest" | gzip -6 > "out/$name-$arch.tar.gz"
-              docker image rm -f "ghcr.io/svr-net/$name@$digest" "ghcr.io/svr-net/$name:latest" >/dev/null
-            done
-          done
-          ls -l out
-      - name: The nas-images release
-        if: steps.v.outputs.main
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          note="The NAS's images, built from ${{ steps.v.outputs.sha }} (docker/ibkr/ibkr-nas.sh downloads them when the registry does not answer)."
-          gh release view nas-images >/dev/null 2>&1 || gh release create nas-images --title "NAS images" --notes "$note" --latest=false
-          gh release edit nas-images --notes "$note"
-          gh release upload nas-images out/*.tar.gz --clobber

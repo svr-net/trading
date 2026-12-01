@@ -21,7 +21,6 @@ on:
   workflow_dispatch:
     inputs:
       market: { description: 'Market', type: choice, options: [all, UK, EU, US, APAC, INDEX, FOREX], default: all }
-      years: { description: 'Years of history (the plan serves about 9)', default: '9' }
       series: { description: 'Futures, index and currency series (EXCHANGE:CODE, comma separated)', default: 'EUREX:FY.C,EUREX:FX.C,EUREX:DY.C,EUREX:JD.C,LIFFE:L7.C,LIFFE:IB.C,LIFFE:XZ26,INDEX:SG2C,INDEX:XDB,FOREX:GBPUSD,FOREX:EURGBP,FOREX:EURAUD' }
       email: { description: 'Email the daily report (needs the SMTP secrets)', type: boolean, default: false }
 
@@ -71,8 +70,8 @@ jobs:
           set -o pipefail
           echo 'date,ticker,open,high,low,close,volume' > data/stocks.csv
           case "$MARKET" in
-            INDEX) ofm ofm_eod market --cached --list tools/eoddata/index.txt --out data/stocks.csv --years "${{ inputs.years || '9' }}" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
-            FOREX) ofm ofm_eod market --cached --list tools/eoddata/forex.txt --out data/stocks.csv --years "${{ inputs.years || '9' }}" --inverse | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
+            INDEX) ofm ofm_eod market --list tools/eoddata/index.txt --out data/stocks.csv | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
+            FOREX) ofm ofm_eod market --list tools/eoddata/forex.txt --out data/stocks.csv --inverse | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
           esac
           D="data/eoddata/ibkr/$MARKET/daily"
           ls "$D"/????-??.csv > /dev/null 2>&1 || { echo "no IBKR bars for $MARKET in the store ($D)"; exit 1; }
@@ -84,7 +83,7 @@ jobs:
       - name: The exchange rates (from the store)
         run: |
           set -o pipefail
-          ofm ofm_eod series --cached --years 1 --out data/futures.csv --symbols "${{ inputs.series || 'FOREX:GBPUSD,FOREX:EURGBP,FOREX:EURAUD' }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          ofm ofm_eod series --out data/futures.csv --symbols "${{ inputs.series || 'FOREX:GBPUSD,FOREX:EURGBP,FOREX:EURAUD' }}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Summary (no prices)
         run: |
           {
