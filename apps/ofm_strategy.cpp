@@ -16,8 +16,11 @@
 //             longer in the target is sold in the next opening auction; a target share not held is bought in
 //             the next opening auction, at most `capsd` daily volatilities (at most `capmax`) over the close,
 //             else tried again the next day. A position is held at most `maxdays` sessions.
-//   backtest  walk-forward, day by day, on the days known then only, and BEFORE ANY COST (no commission, no tax,
-//             no spread): the strategy is learnt and judged on what the market did, not on the broker.
+//   backtest  walk-forward, day by day, on the days known then only, AFTER THE BROKER'S COSTS (netrec, default on):
+//             each filled trade pays its round trip (IBKR's tiered commission both ways, scaled to the order with its
+//             minimum, the US sale fees, stamp duty or the exchange's tax), so the record, the scan's choice of the
+//             number of trades and its split of the money are after costs; mccost (default on) learns the stops
+//             and buy-backs net of them. netrec=0: the record before costs.
 //   expected  each order's expected return before costs: the mean result of the strategy's own past trades
 //             at the same place on the list (shrunk to the mean of all of them, as if 50 such trades had made it, and that to 0).
 //   orders    the next session's: the target in order of expected return, highest first. Then, at the very end,
@@ -456,6 +459,7 @@ struct Row {  // an order of the backtest
   double cost = 0, pfB = kNaN, pgB = kNaN, sigPct = kNaN, sigZ = kNaN, sigRun = kNaN, sigDist = kNaN, pTech = kNaN, pFill = kNaN, pGain = kNaN, pSig = kNaN;
   bool filled = false, closed = false, stopped = false;
   std::size_t since = 0, days = 0;
+  double trip = 0;  // netrec: its round trip at the broker, charged in the record
 };
 
 // A position: its row, the price it is marked at, and its stop: a fixed level, or the Parabolic SAR (Wilder 1978)
@@ -901,7 +905,10 @@ int main(int argc, char** argv) {
   // mccost: 1 charges every buy-back after a stop its round trip at the broker (the share's own costs at the reset:
   // commissions, taxes, fees for the order's amount) in the nested Monte Carlo, so the stop's band and the buy-back's
   // distance are learnt net of the whipsaws they cause. 0: the futures without costs.
-  P.emplace("mccost", 0.0), P.emplace("adaptfine", 0.0);
+  // netrec: 1 charges every filled trade its round trip at the broker (tiered commissions, scaled to the order, with
+  // their minimums; taxes and fees) in the backtest's record, so the record, the scan's choice of trades and its split
+  // of the money are all after costs. 0: the record before costs (as before 1 Dec 2026).
+  P.emplace("mccost", 1.0), P.emplace("adaptfine", 0.0), P.emplace("netrec", 1.0);
   // mcrace: z > 0 learns each share's stop and buy-back adaptively (the adaptive nested Monte Carlo's rule, include/
   // strategy/adaptive_nested.hpp, applied to the choice of a setting): after the first `paths` futures, a setting is
   // dropped once the leader beats it by more than z standard errors of their paired difference (the same futures for
@@ -1464,6 +1471,7 @@ int main(int argc, char** argv) {
   // whose replayed days have the best mean log return less its standard error are the trade's (re-learnt at every
   // decision, for every trade). Costs play no part (they come off the orders at the end).
   const bool tradeBr = flatDaily && P["tradebracket"] > 0;
+  const bool netRec = P["netrec"] > 0;
   std::function<std::array<double, 9>(std::size_t, std::size_t)> tradeLv;  // take, stop, buy-back multiple, expected, buy limit, works all day
   const auto takeOf = [&](std::size_t t, std::size_t i) {
     if (tradeBr) return tradeLv(t, i)[0];
@@ -2799,7 +2807,7 @@ int main(int argc, char** argv) {
           if (rk <= volGrid[g] || volSeen.empty()) volRec[g].n += 1, volRec[g].s += y, volRec[g].s2 += y * y;
         volSeen.insert(std::upper_bound(volSeen.begin(), volSeen.end(), sg), sg);
       }
-    double day = 0, dayCost = 0;  // dayCost: the day's buy-backs' round trips (the record after them)
+    double day = 0, dayCost = 0;  // dayCost: the day's round trips (netrec: every trade's; else the buy-backs' only)
     std::vector<std::size_t> done, sameDayBack;
     // rebuystop: share i bought back at px on day u by its buy-back order, its stop placed at once. sameDay: the stop's own
     // day (its close over the level): no second stop that day; intraday: bought at the level during the day (a stop
@@ -2925,13 +2933,14 @@ int main(int argc, char** argv) {
       if (tradeBr && E > 0 && E < O) ++tradeDayEntries;
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
-        if (again) stoppedAt.erase(i), ++nRebuys, dayCost += tripOf(t, i);
+        if (netRec) r.trip = tripOf(t, i);
+        if (again) stoppedAt.erase(i), ++nRebuys, dayCost += netRec ? 0.0 : tripOf(t, i);
         --free;
         double px = 0;
         Pos p{rows.size(), C > 0 ? C : E};
         openStop(p, u, i, E);
         if (stopDay(p, u, i, px, E < O)) {  // stopped the day it was bought
-          day += px / E - 1;
+          day += px / E - 1, dayCost += r.trip;
           r.exit = px, r.ret = px / E - 1, r.closed = true, r.stopped = true, r.days = 0;
           stoppedAt[i] = stoppedFrom(p, px, i, u), ++nStops;
           done.push_back(rows.size());
@@ -3050,11 +3059,11 @@ int main(int argc, char** argv) {
             }
             ++sizeN;
           }
-          day += wT * ret;
+          day += wT * ret, dayCost += wT * r.trip;
           r.exit = E * (1 + ret), r.ret = ret, r.closed = true, r.days = 0;
           done.push_back(rows.size());
         } else {
-          day += p.mark / E - 1;
+          day += p.mark / E - 1, dayCost += r.trip;
           book[i] = p;
           lastHeld[i] = u;
         }
@@ -3064,7 +3073,7 @@ int main(int argc, char** argv) {
     for (std::size_t i : sameDayBack)
       if (stoppedAt.count(i) && !book.count(i)) buyBack(i, stoppedAt[i].trigger, true);
     for (auto& [i, x] : stoppedAt) stoppedDay(x, u, i);  // the stopped shares through day u's close
-    daily.push_back(day / double(k));
+    daily.push_back((netRec ? day - dayCost : day) / double(k));
     dailyNet.push_back((day - dayCost) / double(k));
     dailyDays.push_back(d.days[u]);
     for (std::size_t x : done) learnt.add(rows[x]);
@@ -3421,8 +3430,9 @@ int main(int argc, char** argv) {
   if (units) std::printf("strategy: %zu bars put in their share's latest price unit (pence and pounds)\n", units);
   if (outliers) std::printf("strategy: %zu bad bars dropped (an impossible low or high for the day), the last real close rolled over them\n", outliers);
   if (top) std::printf("strategy: each day the %zu most traded shares as of that day (of %zu in the data), not today's list applied backwards\n", top, N);
-  std::printf("strategy: the account (%s .. %s, %zu slots of %s %.0f, rebalanced every %zu sessions): %+.1f%% a year, Sharpe %.2f, max drawdown %.1f%%, before costs\n",
-              dailyDays.empty() ? "-" : dailyDays.front().c_str(), dailyDays.empty() ? "-" : dailyDays.back().c_str(), k, cur.c_str(), o.capital, reb, 100 * annual, sharpe, 100 * dd);
+  std::printf("strategy: the account (%s .. %s, %zu slots of %s %.0f, rebalanced every %zu sessions): %+.1f%% a year, Sharpe %.2f, max drawdown %.1f%%, %s\n",
+              dailyDays.empty() ? "-" : dailyDays.front().c_str(), dailyDays.empty() ? "-" : dailyDays.back().c_str(), k, cur.c_str(), o.capital, reb, 100 * annual, sharpe, 100 * dd,
+              netRec ? "after costs" : "before costs");
   if (o.resample > 0)
     std::printf("strategy: on a synthetic market (seed %u) drawn from the real one: blocks of %zu real days in the market's %zu states, each share on its real calendar and volume\n",
                 o.resample, rsInfo.block, rsInfo.states);
@@ -3692,7 +3702,7 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < N; ++i) stocks += in[L * N + i] != 0;
     f << "{\"model\":\"strategy\",\"strategy\":" << jstr(o.strategy) << ",\"about\":" << jstr(strategy->about()) << ",\"backend\":" << jstr(backendName)
       << ",\"asOf\":" << jstr(d.days[L]) << ",\"decided\":" << jstr(d.days[decided]) << ",\"stocks\":" << stocks << ",\"book\":\"hold\",\"slots\":" << k << ",\"held\":" << std::count_if(book.begin(), book.end(), [&](const auto& b) { return inAccount(b.first); }) << ",\"modelHeld\":" << book.size() << ",\"rebalance\":" << reb << ",\"days\":" << maxDays
-      << ",\"costs\":{\"broker\":\"IBKR\",\"market\":" << jstr(M) << ",\"net\":false,\"atEnd\":true,\"capital\":" << jnum(o.capital) << ",\"stamp\":" << (uk ? "0.005" : "0")
+      << ",\"costs\":{\"broker\":\"IBKR\",\"market\":" << jstr(M) << ",\"net\":" << (netRec ? "true" : "false") << ",\"atEnd\":true,\"capital\":" << jnum(o.capital) << ",\"stamp\":" << (uk ? "0.005" : "0")
       << ",\"stampFree\":" << costs.stampFree.size() << ",\"venues\":" << (costs.venue.empty() ? "false" : "true") << "}";
     f << ",\"backtest\":{\"from\":" << jstr(dailyDays.empty() ? "" : dailyDays.front()) << ",\"to\":" << jstr(dailyDays.empty() ? "" : dailyDays.back())
       << ",\"annualReturn\":" << jnum(annual) << ",\"sharpe\":" << jnum(sharpe) << ",\"maxDrawdown\":" << jnum(dd) << ",\"orders\":" << rows.size()
