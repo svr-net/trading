@@ -813,14 +813,18 @@ int cmdRun(const std::vector<std::string>& args) {
     for (const auto& l : lines) t += l + "\n";
     writeFile("report/ofm.txt", t + readFile("data/budget/report-" + K + ".txt"));
   }
-  ojson book = readOJson("data/budget/orders-" + K + ".json");  // each order's amount: the market's share over the trades
+  // Each order's amount: the market's share over the orders actually made (at most the book's trades), so a day with
+  // fewer signals than trades does not leave the rest of the share in cash.
+  ojson book = readOJson("data/budget/orders-" + K + ".json");
+  const int made = book.contains("orders") ? int(book["orders"].size()) : 0;
+  const int split = std::max(1, std::min(nxt, made));
   if (book.contains("orders"))
     for (auto& o : book["orders"]) {
       const double cap = o.contains("maxCapital") && o["maxCapital"].is_number() && o["maxCapital"].get<double>() > 0 ? o["maxCapital"].get<double>() : 1e300;
-      o["capital"] = std::min(total / nxt, cap);
+      o["capital"] = std::min(total / split, cap);
     }
   if (total <= 0) book["orders"] = ojson::array();
-  book["budget"] = {{"total", total}, {"trades", nxt}, {"amount", total / nxt}, {"share", share}};
+  book["budget"] = {{"total", total}, {"trades", split}, {"amount", total / split}, {"share", share}};
   writeFile("data/budget/orders-" + K + ".json", book.dump());
   if (publish) writeFile("data/eoddata/orders/" + market + ".json", book.dump());
   ojson rec = ojson::object();
