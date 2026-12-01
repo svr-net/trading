@@ -105,9 +105,17 @@ jobs:
             new=$(jq -cS 'if type == "object" then del(.at, .age) else . end' "$2" 2>/dev/null) || return 0
             [ -f "$2.last" ] && [ "$new" = "$(cat "$2.last")" ] && return 0
             api=https://api.github.com/repos/svr-net/eod/contents/$1
-            sha=$(curl -s -H "Authorization: Bearer $EOD_TOKEN" "$api" | jq -r '.sha // empty')
-            jq -n --arg m "bridge $1" --arg c "$(base64 -w0 "$2")" --arg s "$sha" '{message: $m, content: $c} + (if $s == "" then {} else {sha: $s} end)' |
-              curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $EOD_TOKEN" "$api" -d @- | grep -q '^20' && echo "$new" > "$2.last"
+            # tried 3 times with the newest sha (the bridge's backfill commits to the store at the same time: a 409);
+            # a failed upload never ends the day: the next round, 10 minutes on, writes it again
+            for k in 1 2 3; do
+              sha=$(curl -s -H "Authorization: Bearer $EOD_TOKEN" "$api" | jq -r '.sha // empty')
+              code=$(jq -n --arg m "bridge $1" --arg c "$(base64 -w0 "$2")" --arg s "$sha" '{message: $m, content: $c} + (if $s == "" then {} else {sha: $s} end)' |
+                curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $EOD_TOKEN" "$api" -d @-)
+              case "$code" in 20*) echo "$new" > "$2.last"; return 0;; esac
+              sleep $((k * 3))
+            done
+            echo "$1: not written (HTTP $code); again in the next round"
+            return 0
           }
           now() { date -u +%FT%TZ; }
           k=0
