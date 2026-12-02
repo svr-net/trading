@@ -71,14 +71,18 @@
   ],
   "forex": [
    {
-    "name": "rsi2",
+    "name": "model",
     "role": "live",
-    "strategy": "rsi2",
+    "strategy": "model",
     "params": {
      "intraday": 1,
-     "takesd": 1.5,
-     "stopsd": 4,
-     "stopslip": 0.1
+     "tradebracket": 1,
+     "stopslip": 0.1,
+     "staleopen": 1,
+     "rebuyday": 0,
+     "mcnnstep": 5,
+     "mcreuse": 0.1,
+     "mcesl": 0.5
     }
    }
   ],
