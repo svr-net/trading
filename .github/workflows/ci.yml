@@ -28,6 +28,7 @@ jobs:
         run: |
           ofm ofm_scan test
           ofm ofm_strategy --list
+          ofm ofm_intraday --check
 
   # The C++ bridge (src/bridge, include/bridge) on IBKR's C++ client from IBKR's installer, with protobuf 3.12 and Intel's
   # decimal library (docker/ibkr/Dockerfile.ibkr, the cppbridge stage; cached layers): built and its checks run.
