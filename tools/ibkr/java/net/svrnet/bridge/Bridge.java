@@ -354,9 +354,9 @@ public final class Bridge {
                 Auto.inBackground(m, "paths", Auto::recordPaths);
                 reply(x, 202, Json.obj("ok", true, "log", m + ": recording the candidates' prices until 20 minutes after the close"));
             }
-            case "/intraday" -> {  // a backfill of the market's 5-minute bars from IBKR, in the background (days: 1 to 365;
+            case "/intraday" -> {  // a backfill of the market's 5-minute bars from IBKR, in the background (days: 1 to 800;
                 // tickers: the shares, a list or comma separated, in place of the day's orders and candidates)
-                int days = body.get("days") instanceof Number ? Math.max(1, Math.min(365, ((Number) body.get("days")).intValue())) : 60;
+                int days = body.get("days") instanceof Number ? Math.max(1, Math.min(800, ((Number) body.get("days")).intValue())) : 60;
                 List<String> given = new ArrayList<>();
                 if (body.get("tickers") instanceof List<?> l) for (Object o : l) { if (o != null && !String.valueOf(o).isBlank()) given.add(String.valueOf(o).trim()); }
                 else if (body.get("tickers") instanceof String s0) for (String t : s0.split(",")) if (!t.isBlank()) given.add(t.trim());
