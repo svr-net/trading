@@ -18,7 +18,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'labgpu-'));
 execFileSync(path.resolve(native), ['--synthetic', 'syn.csv'], { cwd: dir, stdio: 'ignore' });
 const live = JSON.parse(fs.readFileSync(path.join(web, 'data', 'strategies.json'))).markets.uk.find((s) => s.role === 'live');
 const params = Object.entries(live.params).flatMap(([k, v]) => ['--param', `${k}=${v}`]);
-const args = ['--csv', '/bars.csv', '--costs', 'US', '--strategy', live.strategy, '--min-value', '0', ...params];
+const args = ['--csv', '/bars.csv', '--costs', 'US', ...params];
 const nativeRun = (env, tag) => {
   const t0 = Date.now();
   execFileSync(path.resolve(native), [...args.map((a) => (a === '/bars.csv' ? 'syn.csv' : a)), '--backend', 'serial', '--json', `${tag}.json`, '--orders', `${tag}-o.json`],

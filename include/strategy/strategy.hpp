@@ -1,16 +1,6 @@
-// Injectable strategies for the daily scan (apps/ofm_strategy).
-//
-// A strategy is one source file in strategies/ that defines a class derived from strat::Strategy and
-// registers it with REGISTER_STRATEGY. The build compiles every file there into apps/ofm_strategy (CMake
-// globs the folder), and config/markets.json chooses a market's strategy by name (--strategy NAME), with
-// its parameters overridable (--param name=value). Nothing else changes to add one.
-//
-// A strategy only scores the day's shares. It sees the market through a View, which ends at the day's close:
-// a read of any later day throws, so no strategy can look ahead. The engine does the rest, the same for
-// every strategy: the tradable shares, the book of `slots` positions rebalanced every `rebalance` sessions
-// (the highest scores held), the buys in the opening auction under a price cap, the walk-forward backtest
-// (before any cost), each order's expected return from the strategy's own past trades, and, at the very end,
-// the broker's costs applied to the finished order list.
+// The engine's model interface (apps/ofm_strategy): the day's market as a View that ends at the day's close (a read
+// of any later day throws, so nothing can look ahead), and the model that lists the day's candidates for the neural
+// nested Monte Carlo. There are no injectable strategies: the engine has one model.
 #pragma once
 
 #include <cmath>
@@ -98,18 +88,4 @@ class Strategy {
   virtual std::string reason(const View& v, const Params& p, std::size_t i) const = 0;
 };
 
-using Factory = std::function<std::unique_ptr<Strategy>()>;
-
-inline std::map<std::string, Factory>& registry() {
-  static std::map<std::string, Factory> r;
-  return r;
-}
-
-struct Register {
-  Register(const char* name, Factory f) { registry()[name] = std::move(f); }
-};
-
 }  // namespace strat
-
-#define REGISTER_STRATEGY(NAME, CLASS) \
-  static const strat::Register strat_register_##CLASS(NAME, [] { return std::unique_ptr<strat::Strategy>(new CLASS()); })

@@ -1,8 +1,8 @@
-# The strategy engine (apps/ofm_strategy, with every strategy in strategies/ and the serial back end) as WebAssembly
+# The strategy engine (apps/ofm_strategy, its one model and the serial back end) as WebAssembly
 # for the page's Lab: it runs in the browser, on the phone, on the bars the bridge serves. Built in layers so that a change to the model rebuilds only the last one:
 #   toolchain  the pinned Emscripten, and its system libraries (libc++, libc, with SIMD and LTO) built once by
 #              a warm-up compile with the same flags: cached, never rebuilt unless the flags or version change
-#   build      the engine's sources only (apps/ofm_strategy.cpp, include/strategy, strategies/, backends/serial.cpp):
+#   build      the engine's sources only (apps/ofm_strategy.cpp, include/strategy, backends/serial.cpp):
 #              the only layer a strategy change rebuilds
 #   gpu        the same engine with the webgpu back end (backends/webgpu.cpp, WebGPU's C API): the nested Monte Carlo's
 #              trade kernel (include/strategy/mc_wgsl.hpp) on the browser's GPU; Asyncify lets the engine wait for the
@@ -34,15 +34,14 @@ RUN printf '%s\n' '#include <algorithm>' '#include <array>' '#include <atomic>' 
 FROM toolchain AS build
 WORKDIR /src
 COPY include/ include/
-COPY strategies/ strategies/
 COPY backends/serial.cpp backends/
 COPY apps/ofm_strategy.cpp apps/
-RUN mkdir -p /out && em++ $FLAGS -Iinclude apps/ofm_strategy.cpp strategies/*.cpp backends/serial.cpp -o /out/ofm_strategy.js $LINK \
+RUN mkdir -p /out && em++ $FLAGS -Iinclude apps/ofm_strategy.cpp backends/serial.cpp -o /out/ofm_strategy.js $LINK \
  && ls -l /out
 
 FROM build AS gpu
 COPY backends/webgpu.cpp backends/
-RUN em++ $FLAGS -DOFM_WEBGPU -Iinclude apps/ofm_strategy.cpp strategies/*.cpp backends/serial.cpp backends/webgpu.cpp -o /out/ofm_strategy_gpu.js $LINK \
+RUN em++ $FLAGS -DOFM_WEBGPU -Iinclude apps/ofm_strategy.cpp backends/serial.cpp backends/webgpu.cpp -o /out/ofm_strategy_gpu.js $LINK \
       -sUSE_WEBGPU=1 -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=1048576 -sEXPORT_NAME=createOfmStrategyGpu \
  && ls -l /out
 

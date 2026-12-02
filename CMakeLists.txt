@@ -7,12 +7,11 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# The daily scan's engine (apps/ofm_strategy.cpp) with every injectable strategy (strategies/*.cpp) and compute
+# The daily scan's engine (apps/ofm_strategy.cpp): one model, no strategy, on injectable compute
 # back end (backends/*.cpp): a new file in either folder is built in and chosen by name, nothing else changes.
-file(GLOB OFM_STRATEGIES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/strategies/*.cpp)
 file(GLOB OFM_BACKENDS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/backends/*.cpp)
 find_package(Threads REQUIRED)
-add_executable(ofm_strategy apps/ofm_strategy.cpp ${OFM_STRATEGIES} ${OFM_BACKENDS})
+add_executable(ofm_strategy apps/ofm_strategy.cpp ${OFM_BACKENDS})
 target_include_directories(ofm_strategy PRIVATE include)
 target_link_libraries(ofm_strategy PRIVATE Threads::Threads)
 if(NOT MSVC)

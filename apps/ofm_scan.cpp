@@ -2,11 +2,12 @@
 //
 //   ofm_scan run   --market UK [--config config/markets.json] [--publish-orders] [--fx data/futures.csv] [--engine ofm_strategy]
 //                  -- <the engine's arguments: --csv data/stocks.csv --costs UK ...>
-//       The market's live strategy (config/markets.json) on the strategy engine. With a budget: the strategy run once for
-//       each book size k (T/k each, in waves the memory holds), each day the k whose year before was best (walk-forward),
-//       the market's share of the account's limit (the split that maximises the account's risk-adjusted return over the
-//       markets' records before costs and their outlook), a book no larger than the money allows, the final orders run at
-//       the amount the bridge places (costs at the end), and the opposite picks (the strategy's own edge). Writes
+//       The market's model (config/markets.json's parameters) on the engine: no strategy, no filter. With a budget: the
+//       model run once for each book size k (T/k each, in waves the memory holds), each day the k whose year before was
+//       best (walk-forward), the market's share of the account's limit (the split that maximises the account's
+//       risk-adjusted return over the markets' records after costs and their outlook), a book no larger than the money
+//       allows, the final orders at the amount the bridge places, and the trades replayed on their real 5-minute bars
+//       (the intraday rule; a market whose trades lose there after costs places nothing). Writes
 //       report/ofm.json, report/ofm.txt, report/budget.json, report/strategies.json and, with --publish-orders, the
 //       bridge's orders to data/eoddata/orders/<MARKET>.json.
 //   ofm_scan track report/ofm.json web/data/track.json         the scan's last day added to the live record (once a date)
@@ -558,13 +559,11 @@ int cmdRun(const std::vector<std::string>& args) {
   ojson s = mk["live"];
   const std::regex NAME("^[a-z0-9][a-z0-9-]{0,40}$");
   if (!std::regex_match(s.value("name", std::string()), NAME)) die(market + ": a bad name");
-  if (!std::regex_match(s.value("strategy", std::string()), NAME)) die(market + " " + s.value("name", std::string()) + ": no strategy (one of ofm_strategy --list)");
-  if (s.contains("only") && s["only"] != "aim") die(market + ": an unknown share filter");
   for (const auto& x : s.value("args", ojson::array()))
     if (!x.is_string() || !std::regex_match(x.get<std::string>(), std::regex("^[A-Za-z0-9_.,:/=-]{1,64}$"))) die(market + ": bad args");
   if (mk.contains("shadows") && !mk["shadows"].empty()) std::cout << "strategies: " << market << ": shadows are not run (live only)\n";
-  // The engine's command for the strategy: its name, back end and parameters.
-  std::vector<std::string> engine{engineBin, "--strategy", s["strategy"].get<std::string>()};
+  // The engine's command: its one model (no strategy, no filter), back end and parameters.
+  std::vector<std::string> engine{engineBin};
   if (s.contains("backend")) engine.push_back("--backend"), engine.push_back(s["backend"].get<std::string>());
   std::string params;
   if (s.contains("params"))
@@ -573,7 +572,7 @@ int cmdRun(const std::vector<std::string>& args) {
       engine.push_back("--param"), engine.push_back(it.key() + "=" + g(it.value().get<double>()));
       params += (params.empty() ? "" : " ") + it.key() + "=" + g(it.value().get<double>());
     }
-  const std::string describe = s["strategy"].get<std::string>() + (params.empty() ? "" : " (" + params + ")") + (s.contains("backend") ? " on " + s["backend"].get<std::string>() : "");
+  const std::string describe = std::string("the model") + (params.empty() ? "" : " (" + params + ")") + (s.contains("backend") ? " on " + s["backend"].get<std::string>() : "");
   std::map<std::string, std::string> senv;
   if (s.contains("env"))
     for (auto it = s["env"].begin(); it != s["env"].end(); ++it) {
@@ -581,34 +580,12 @@ int cmdRun(const std::vector<std::string>& args) {
       senv[it.key()] = it.value().is_string() ? it.value().get<std::string>() : it.value().dump();
     }
   std::vector<std::string> argsM = model;
-  if (s.value("only", std::string()) == "aim") {  // the UK's AIM shares only (no stamp duty)
-    const auto c = std::find(argsM.begin(), argsM.end(), "--csv");
-    if (c != argsM.end() && c + 1 != argsM.end()) {
-      const std::string in = *(c + 1), out = in + ".aim.csv";
-      if (!fs::exists(out)) {
-        std::set<std::string> aim;
-        std::istringstream al(readFile("tools/eoddata/aim.txt"));
-        for (std::string l; std::getline(al, l);)
-          if (!l.empty()) aim.insert(split(l, ',')[0]);
-        std::istringstream csv(readFile(in));
-        std::string o, line;
-        std::getline(csv, line);
-        o += line + "\n";
-        while (std::getline(csv, line)) {
-          const auto p = split(line, ',');
-          if (p.size() > 1 && aim.count(p[1])) o += line + "\n";
-        }
-        writeFile(out, o);
-      }
-      *(c + 1) = out;
-    }
-  }
   for (const auto& x : s.value("args", ojson::array())) argsM.push_back(x.get<std::string>());
   fs::create_directories("report");
   ojson index{{"market", market}, {"strategies", ojson::array()}};
   const auto entry = [&](const ojson& extra) {
-    ojson e{{"name", s["name"]}, {"role", "live"}, {"env", s.value("env", ojson::object())}, {"strategy", s["strategy"]}, {"params", s.value("params", ojson::object())},
-            {"only", s.contains("only") ? s["only"] : ojson()}, {"report", "ofm.json"}};
+    ojson e{{"name", s["name"]}, {"role", "live"}, {"env", s.value("env", ojson::object())}, {"strategy", "model"}, {"params", s.value("params", ojson::object())},
+            {"report", "ofm.json"}};
     for (auto it = extra.begin(); it != extra.end(); ++it) e[it.key()] = it.value();
     return e;
   };
@@ -863,20 +840,6 @@ int cmdRun(const std::vector<std::string>& args) {
   }
   lines.push_back("budget:   next session: " + std::to_string(nxt) + " trades of " + thousands(total / nxt) + (total <= 0 ? " (no orders: no positive record)" : "") + (paper ? " (paper account)" : ""));
   const std::string K = std::to_string(nxt);
-  // The opposite picks on the same list and book (invert=1): the gap is the strategy's own edge.
-  ojson opposite;
-  {
-    auto env = senv;
-    env["X_NPICK"] = K;
-    std::vector<std::string> cmd = engine;
-    cmd.insert(cmd.end(), {"--param", "invert=1"});
-    const auto wa = withCapital(finalArgs, std::max(total, 1.0) / nxt, "opposite");
-    cmd.insert(cmd.end(), wa.begin(), wa.end());
-    cmd.insert(cmd.end(), {"--json", "data/budget/opposite.json"});
-    ojson ob;
-    if (waitFor(spawn(cmd, env, "data/budget/opposite.txt")) == 0 && tryOJson("data/budget/opposite.json", ob) && ob.contains("backtest"))
-      opposite = {{"annualReturn", ob["backtest"]["annualReturn"]}, {"sharpe", ob["backtest"]["sharpe"]}, {"maxDrawdown", ob["backtest"]["maxDrawdown"]}};
-  }
   fs::copy_file("data/budget/report-" + K + ".json", "report/ofm.json", fs::copy_options::overwrite_existing);
   {
     std::string t;
@@ -900,6 +863,12 @@ int cmdRun(const std::vector<std::string>& args) {
     const auto cv = std::find(model.begin(), model.end(), "--csv");
     const ojson rule = cv != model.end() && cv + 1 != model.end() ? intradayRule(market, "data/budget/trades-" + K + ".csv", *(cv + 1), il) : ojson();
     book["intraday"] = rule.is_null() ? ojson(intraday::Rule{}.json()) : rule;
+    // the daily bars' backtest assumes the day's path; the real 5-minute bars say what the trades made: a market whose
+    // trades lose there after costs (50 or more replayed) places nothing
+    if (!rule.is_null() && rule.value("trades", 0) >= 50 && rule.contains("outOfSample") && rule["outOfSample"].value("fixed", 0.0) <= 0 && book.contains("orders") && !book["orders"].empty()) {
+      book["orders"] = ojson::array();
+      il.push_back("intraday: the trades lose after costs on their real 5-minute bars: no orders");
+    }
     if (il.empty()) il.push_back("intraday: no trade log for this book: the fixed bracket");
     std::string t = readFile("report/ofm.txt");
     for (const auto& x : il) t += x + "\n", std::cout << x << "\n";
@@ -923,7 +892,6 @@ int cmdRun(const std::vector<std::string>& args) {
   if (tryOJson("report/ofm.json", rj)) {  // the page's report carries the expected return, the budget and the edge
     rj["expected"] = expectedJ;
     rj["budget"] = {{"total", total}, {"trades", nxt}, {"amount", total / nxt}, {"share", share}, {"currency", mcur}};
-    if (!opposite.is_null()) rj["backtest"]["opposite"] = opposite;
     writeFile("report/ofm.json", rj.dump());
   }
   std::cout << "strategies: " << market << " live " << s["name"].get<std::string>() << " (budget " << g(total) << ", " << nxt << " trades of " << g(total / nxt) << "): " << describe << "\n";

@@ -1,63 +1,40 @@
 # Daily Trades
 
-Research-backed trading strategies for the UK, Europe, the US, Asia-Pacific, Xetra index ETFs (INDEX) and
-currencies (FOREX, research only), run every evening by a C++ strategy engine. The strategies and the compute
-back ends are injectable. A page shows the next session's orders and each strategy's backtest, and a bridge beside IB Gateway on
-GitHub Actions places the orders at Interactive Brokers.
+One model, no strategy and no filter, for the UK, Europe, the US, Asia-Pacific, Xetra index ETFs (INDEX) and currencies
+(FOREX, research only), run every evening by a C++ engine. A page shows the next session's orders and the model's
+backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at Interactive Brokers.
 
-## The strategy engine (`apps/ofm_strategy`)
+## The engine (`apps/ofm_strategy`)
 
-- **Strategies (`strategies/*.cpp`):** each one is its own file. It defines a class derived from
-  `strat::Strategy` (`include/strategy/strategy.hpp`) and registers it with `REGISTER_STRATEGY("name", Class)`.
-  CMake builds every file in the folder into the engine, and `config/markets.json` chooses a market's strategy
-  by name, with optional parameter overrides. See [docs/strategies.md](docs/strategies.md).
-- **Back ends (`backends/*.cpp`):** they decide how the fused kernels and the strategies' per-share loops run.
-  `serial` uses one thread and is the WebAssembly build's back end; `threads` uses every CPU thread and is the
-  default. A new one registers with `REGISTER_BACKEND("name", Class)`. All back ends give identical results,
-  and the checks enforce that.
-- **Fused kernels (`include/strategy/kernels.hpp`):**
-  - one sweep per share computes the carried-forward close, the log return, the 60-session volatility, the
-    20-bar median traded value and the first bar;
-  - one pass per day computes the tradable shares and the market's return.
-- **No look-ahead by construction:** a strategy only sees the market through a `View` that ends at the close
-  it decides on. Reading a later day throws.
-
-The engine does the same for every strategy:
-
-1. **Universe:** a real bar, a minimum price and traded value, a year of history, and a volatility.
-2. **Book:** a few equal positions. Every rebalance it holds the strategy's highest scores.
-3. **Selling:** a share the strategy drops is sold at the next open.
-4. **Buying:** a target share is bought in the opening auction under a price cap, and tried again the next day
-   if it doesn't fill.
-5. **Backtest:** walk-forward and **before any cost**.
-6. **Expected return:** each order's comes from the strategy's own past trades at the same rank.
-7. **Costs at the end:** the broker's costs are applied only to the final order list, which is sorted by
-   expected return, highest first. An order its costs would make a loss is dropped.
-
-| Strategy | What it does (decided after every close, bought at the next open) | Evidence |
-|---|---|---|
-| `rsi2` | RSI(2) under 10 while over the 200-day average; held until a close over the 5-day average | Connors and Alvarez 2009 |
-| `ibs` | a close in the bottom 20% of the day's range; held a day | Pagonidis 2013; Pandey and Joshi 2023 |
-| `revday` | the day's largest falls against the market, in volatilities; held a day | Lehmann 1990; Lo and MacKinlay 1990; Nagel 2012 |
-| `volrev` | 3-day falls against the market on at least 1.5 times the usual volume; held days | Conrad, Hameed and Niden 1994; Avramov, Chordia and Goyal 2006 |
-| `hvp` | a day of at least 2.5 times the usual volume that did not close lower; held up to a week | Gervais, Kaniel and Mingelgrin 2001; Kaniel, Ozoguz and Starks 2012 |
-| `tom` | held from the month's last session to its third, the highest betas over their 200-day average | Lakonishok and Smidt 1988; McConnell and Xu 2008 |
-| `breakout` | a new 20-day closing high over the 200-day average; out under the 10-day low | Donchian; Faith 2007; George and Hwang 2004 |
-
-The monthly and weekly strategies (momentum, trend, low volatility, weekly reversal and the rest) were replaced by
-these daily ones on 26 Nov 2026 (docs/strategies.md).
+- **The model:** at every close, every share with a year of real bars is a candidate. The nested Monte Carlo
+  simulates each share's next session from blocks of real days, shaped by a differential neural network learnt
+  walk-forward (`include/strategy/montecarlo.hpp`, `neural.hpp`). The book is the shares with the most expected log
+  growth together on the same futures, less 0.5 times its expected shortfall (the tail priced). Each trade's buy and
+  bracket (take-profit and stop) are learnt on the same futures. Everything is after the broker's costs.
+- **Back ends (`backends/*.cpp`):** they decide how the fused kernels and the per-share loops run. `serial` uses one
+  thread and is the WebAssembly build's back end; `threads` uses every CPU thread and is the default. All back ends
+  give identical results, and the checks enforce that.
+- **Fused kernels (`include/strategy/kernels.hpp`):** one sweep per share computes the carried-forward close, the log
+  return, the 60-session volatility, the 20-bar median traded value and the first bar.
+- **No look-ahead by construction:** the model only sees the market through a `View` that ends at the close it decides
+  on. Reading a later day throws.
+- **Trading is intraday:** bought in the opening auction or at its limit during the day, sold the same day at the
+  take-profit, the stop or the closing auction.
+- **Backtest:** walk-forward and after the broker's costs (IBKR's tiered commission, taxes, fees). The scan also
+  replays every trade on its real 5-minute bars (`include/scan/intraday.hpp`); a market whose trades lose there places
+  nothing.
 
 The engine's command:
 
 ```
-ofm_strategy --csv stocks.csv --costs UK --strategy rsi2 [--param name=value] [--backend threads]
+ofm_strategy --csv stocks.csv --costs UK [--param name=value] [--backend threads]
              [--capital 5000] [--slots 5] [--stamp-free aim.txt] [--venues tools/venues.txt] [--override ibkr.csv]
              [--json page.json] [--orders orders.json] [--trace orders.trace]
 ofm_strategy --list
 ```
 
-Checks (CI, and every scan before it publishes): `tools/check/strategy_check.sh` runs every strategy on a
-generated market. It confirms that:
+Checks (CI, and every scan before it publishes): `tools/check/strategy_check.sh` runs the model on a generated market.
+It confirms that:
 - a run without the last 120 days makes the same orders on every day both runs have;
 - every back end gives the same results;
 - the final orders are sorted by expected return, with their costs.

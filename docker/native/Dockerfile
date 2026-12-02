@@ -3,7 +3,7 @@
 # layers so that a code change rebuilds only its own:
 #   toolchain  Alpine with the compiler and the libraries (libgit2, libcurl, nlohmann-json, zlib): cached, never
 #              rebuilt unless this list changes
-#   build      the sources only (CMakeLists.txt, apps, include, strategies, backends): the layer a change rebuilds
+#   build      the sources only (CMakeLists.txt, apps, include, backends): the layer a change rebuilds
 #   check      every strategy's checks on a generated market (tools/check/strategy_check.sh) and the scan's (ofm_scan test)
 #   tools      the runtime image the scan runs: the three programs and their runtime libraries. It does not wait for
 #              the checks (CI runs the check stage on every pull request; main only takes code that passed it), so the
@@ -22,7 +22,6 @@ FROM toolchain AS build
 WORKDIR /src
 COPY CMakeLists.txt ./
 COPY include/ include/
-COPY strategies/ strategies/
 COPY backends/ backends/
 COPY apps/ apps/
 COPY tests/ tests/

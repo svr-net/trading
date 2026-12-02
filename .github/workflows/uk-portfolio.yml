@@ -94,10 +94,9 @@ jobs:
             echo "last:    $(tail -n +2 data/stocks.csv | cut -d, -f1 | sort | tail -1)"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      # The strategy engine (apps/ofm_strategy): each market's injectable strategy (strategies/*.cpp, chosen in
-      # config/markets.json) on the fused kernels of the chosen back end; learnt and backtested after the broker's costs (netrec),
-      # the broker's costs applied to the final order list only (by expected return; an order negative after
-      # costs dropped). The scan (apps/ofm_scan) runs it for the budget and splits the account's money. Results only.
+      # The engine (apps/ofm_strategy): each market's model (no strategy, no filter; config/markets.json's parameters),
+      # backtested after the broker's costs; the scan (apps/ofm_scan) runs it for the budget, splits the account's money and
+      # replays the trades on their real 5-minute bars. Results only.
       - name: The model and the daily trades (results only)
         env:
           # The learn cache: each trade's learnt buy and bracket from the evenings before, under the fingerprint of all it

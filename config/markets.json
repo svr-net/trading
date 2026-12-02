@@ -1,5 +1,5 @@
 {
-  "about": "Each market's live strategy for the daily scan (apps/ofm_scan), run by the strategy engine apps/ofm_strategy; 'live' makes the orders the bridge places. Trading is intraday (26 Nov 2026): every share is bought in the opening auction and sold the same day, nothing held overnight (intraday: 1; the bridge: days 1, sold market-on-close at its first close). Each buy carries a bracket at IBKR, a take-profit limit and a stop-loss, one cancelling the other, both fixed from the decision's close when the order is made (the backtest uses the same prices; a day touching both counts the stop): in the UK each trade's two levels are learnt on its own simulated futures, any value (bracketadapt, with the nested Monte Carlo and its network: mc, mcnn; Sharpe 2.25 against 1.98 for the best fixed bracket, AIM, 5 positions, before costs); elsewhere a take-profit 1.5 daily volatilities over the close and a stop 4 under it (takesd, stopsd; adaptive there did worse: EU 1.12 against 1.26, US 0.24 against 0.26, APAC 0.76 against 0.76). stopslip: a stop sells a tenth of a daily volatility under its level. Strategies (strategies/*.cpp, daily signals; ofm_strategy --list): UK hvp (AIM only: no stamp duty), EU breakout, US tom, APAC rsi2, INDEX tom, FOREX rsi2 (research only), each the best open-to-close of the seven on the store's bars. The engine learns and backtests before any cost; the broker's costs come off the final order list only, and the scan sizes the final orders to their costs (budget.fit_costs). A market's budget ({\"total\": T, \"slots\": [k, ...]}) runs the live strategy once for each book of k positions and keeps the k whose year before was best. The account ({\"daily_max\": D, \"currency\": \"EUR\"}): at most D across the markets. \"paper_floor\" (on paper): the least share each market gets; 0 since 1 Dec 2026, so money goes only where the record shows an edge (US had 30% forced on it with none).",
+  "about": "Each market's model for the daily scan (apps/ofm_scan), run by the engine apps/ofm_strategy: no strategy and no filter. Every share with a year of real bars is a candidate; at each close the nested Monte Carlo simulates every share's next session from blocks of real days, shaped by the differential neural network learnt walk-forward, and chooses the book with the most expected log growth less 0.5 times its expected shortfall (mcesl), each trade's buy and bracket learnt on the same futures. Trading is intraday: bought in the opening auction or at its limit during the day, sold the same day (take-profit, stop or the closing auction). Everything is after the broker's costs (IBKR tiered pricing; UK stamp duty on non-AIM shares, none on AIM: tools/eoddata/aim.txt). The scan replays the trades on their real 5-minute bars (include/scan/intraday.hpp): the 5-minute rule and a market whose trades lose there places nothing. A market's budget ({\"total\": T, \"slots\": [k, ...]}) runs the model once for each book of k positions and keeps the k whose year before was best. The account ({\"daily_max\": D, \"currency\": \"EUR\"}): at most D across the markets. \"paper_floor\" (on paper): the least share each market gets; 0.",
   "markets": {
     "UK": {
       "live": {
@@ -11,19 +11,16 @@
           "--order-model",
           "tools/order-model.json"
         ],
-        "only": "aim",
-        "name": "hvp",
-        "strategy": "hvp",
+        "name": "model",
         "params": {
           "intraday": 1,
-          "mc": 1,
-          "mcnn": 1,
-          "mcnnstep": 5,
+          "tradebracket": 1,
           "stopslip": 0.1,
-          "mcreuse": 0.1,
           "staleopen": 1,
           "rebuyday": 0,
-          "tradebracket": 1
+          "mcnnstep": 5,
+          "mcreuse": 0.1,
+          "mcesl": 0.5
         }
       },
       "shadows": [],
@@ -46,15 +43,16 @@
           "--order-model",
           "tools/order-model.json"
         ],
-        "name": "composite",
-        "strategy": "composite",
+        "name": "model",
         "params": {
           "intraday": 1,
-          "stopslip": 0.1,
-          "rebuyday": 0,
           "tradebracket": 1,
+          "stopslip": 0.1,
           "staleopen": 1,
-          "compsel": 0
+          "rebuyday": 0,
+          "mcnnstep": 5,
+          "mcreuse": 0.1,
+          "mcesl": 0.5
         }
       },
       "shadows": [],
@@ -77,19 +75,16 @@
           "--order-model",
           "tools/order-model.json"
         ],
-        "name": "rsi2",
-        "strategy": "rsi2",
+        "name": "model",
         "params": {
           "intraday": 1,
-          "mc": 1,
-          "mcnn": 1,
-          "mcnnstep": 5,
-          "mcselect": 1,
-          "mcreuse": 0.1,
+          "tradebracket": 1,
+          "stopslip": 0.1,
           "staleopen": 1,
           "rebuyday": 0,
-          "stopslip": 0.1,
-          "tradebracket": 1
+          "mcnnstep": 5,
+          "mcreuse": 0.1,
+          "mcesl": 0.5
         }
       },
       "shadows": [],
@@ -110,19 +105,16 @@
           "--order-model",
           "tools/order-model.json"
         ],
-        "name": "rsi2",
-        "strategy": "rsi2",
+        "name": "model",
         "params": {
           "intraday": 1,
-          "mc": 1,
-          "mcnn": 1,
-          "mcnnstep": 5,
-          "mcselect": 1,
-          "mcreuse": 0.1,
+          "tradebracket": 1,
+          "stopslip": 0.1,
           "staleopen": 1,
           "rebuyday": 0,
-          "stopslip": 0.1,
-          "tradebracket": 1
+          "mcnnstep": 5,
+          "mcreuse": 0.1,
+          "mcesl": 0.5
         }
       },
       "shadows": [],
@@ -145,19 +137,16 @@
           "--order-model",
           "tools/order-model.json"
         ],
-        "name": "rsi2",
-        "strategy": "rsi2",
+        "name": "model",
         "params": {
           "intraday": 1,
-          "mc": 1,
-          "mcnn": 1,
-          "mcnnstep": 5,
-          "mcselect": 1,
-          "mcreuse": 0.1,
+          "tradebracket": 1,
+          "stopslip": 0.1,
           "staleopen": 1,
           "rebuyday": 0,
-          "stopslip": 0.1,
-          "tradebracket": 1
+          "mcnnstep": 5,
+          "mcreuse": 0.1,
+          "mcesl": 0.5
         }
       },
       "shadows": [],
@@ -172,8 +161,7 @@
     },
     "FOREX": {
       "live": {
-        "name": "rsi2",
-        "strategy": "rsi2",
+        "name": "model",
         "args": [
           "--capital",
           "25000",
@@ -184,9 +172,13 @@
         ],
         "params": {
           "intraday": 1,
-          "takesd": 1.5,
-          "stopsd": 4,
-          "stopslip": 0.1
+          "tradebracket": 1,
+          "stopslip": 0.1,
+          "staleopen": 1,
+          "rebuyday": 0,
+          "mcnnstep": 5,
+          "mcreuse": 0.1,
+          "mcesl": 0.5
         }
       },
       "shadows": []

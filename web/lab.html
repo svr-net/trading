@@ -28,21 +28,20 @@
     </div>
   </header>
 
-  <p class="muted small lab-intro">The same strategy engine as the evening scan, compiled to WebAssembly and run in this browser on the market's IBKR daily bars from the private store svr-net/eod (read with your GitHub token; the prices never leave this device). The backtest is before costs; the orders have their costs applied at the end. IBKR's bars go back about two years, so the backtest is shorter than the scan's.</p>
+  <p class="muted small lab-intro">The evening scan's model (no strategy, no filter: every share's next session simulated by the neural nested Monte Carlo), compiled to WebAssembly and run in this browser on the market's IBKR daily bars from the private store svr-net/eod (read with your GitHub token; the prices never leave this device). The backtest is after the broker's costs. IBKR's bars go back about two years, so the backtest is shorter than the scan's.</p>
 
   <section class="markets" id="markets" aria-label="Markets"></section>
 
   <main class="desk-grid">
     <section class="card" aria-labelledby="st-title">
-      <div class="card-head"><h2 id="st-title">Strategy</h2><span class="muted small" id="st-note"></span></div>
-      <div class="choices" id="strategies"></div>
+      <div class="card-head"><h2 id="st-title">Model</h2><span class="muted small" id="st-note"></span></div>
       <h3>Options</h3>
       <div class="choices" id="options"></div>
-      <div class="actions"><button type="button" id="run" class="primary">Run the strategy</button></div>
+      <div class="actions"><button type="button" id="run" class="primary">Run the model</button></div>
     </section>
 
     <section class="card" aria-labelledby="res-title">
-      <div class="card-head"><h2 id="res-title">Result</h2><span class="muted small" id="status">Choose a market and a strategy, then run it.</span></div>
+      <div class="card-head"><h2 id="res-title">Result</h2><span class="muted small" id="status">Choose a market, then run the model.</span></div>
       <div class="tiles desk-tiles" id="result"></div>
     </section>
 

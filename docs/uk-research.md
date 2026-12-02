@@ -1,5 +1,5 @@
 > **Superseded (15 Nov 2026).** The models below were deleted and replaced by the strategy engine and its
-> injectable strategies ([strategies.md](strategies.md)). Kept as the record of what was tried.
+> injectable strategies, since removed: the engine now has one model, no strategy. Kept as the record of what was tried.
 
 # Ideas from the algorithmic trading literature (for the UK model, `apps/ofm_uk`)
 

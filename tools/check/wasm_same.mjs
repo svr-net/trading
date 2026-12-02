@@ -1,5 +1,5 @@
 // The WebAssembly engine (web/lab/ofm_strategy.js, docker/wasm/Dockerfile) gives the native engine's results:
-// for every strategy built in, the same backtest and the same orders on a generated market (with Europe's costs).
+// its one model, the same backtest and the same orders on a generated market (with Europe's costs).
 //   node tools/check/wasm_same.mjs build/ofm_strategy web/lab/ofm_strategy.js
 import { execFileSync } from 'child_process';
 import fs from 'fs';
@@ -15,10 +15,9 @@ const csv = fs.readFileSync(path.join(dir, 'syn.csv'), 'utf8').split('\n')
   .map((l, k) => (k === 0 || !l ? l : l.replace(/,S(\d+),/, (_, n) => `,${+n % 2 ? 'PAR' : 'AMS'}:S${n},`))).join('\n');
 fs.writeFileSync(path.join(dir, 'p.csv'), csv);
 fs.writeFileSync(path.join(dir, 'v.txt'), 'PAR 5000 0.0005 3 0 0 0 0.004\nAMS 5000 0.0005 3 0 0 0\n');
-const names = execFileSync(path.resolve(native), ['--list'], { encoding: 'utf8' }).split('back ends:')[0].split('\n').slice(1).map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
 const create = (await import(pathToFileURL(path.resolve(wasmJs)).href)).default;
-for (const s of names) {
-  const args = ['--csv', 'p.csv', '--costs', 'EU', '--venues', 'v.txt', '--strategy', s, '--min-value', '0'];
+{
+  const s = 'model', args = ['--csv', 'p.csv', '--costs', 'EU', '--venues', 'v.txt'];
   execFileSync(path.resolve(native), [...args, '--json', 'n.json', '--orders', 'n-o.json'], { cwd: dir, stdio: 'ignore' });
   const m = await create({ print: () => {}, printErr: () => {} });
   m.FS.writeFile('/p.csv', fs.readFileSync(path.join(dir, 'p.csv')));
