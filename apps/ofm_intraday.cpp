@@ -4,14 +4,15 @@
 // or sell an open trade, or nothing. Walk-forward: a day's decisions use only the days before it.
 //
 //   ofm_intraday --market UK --daily stocks.csv --bars DIR[,DIR] [--slots 5] [--capital 6000] [--warmup 60]
-//                [--shrink 300] [--manage 0] [--slip 10] [--stamp-free aim.txt] [--json out.json] [--trades trades.csv]
+//                [--shrink 300] [--move 0.001] [--slip 10] [--stamp-free aim.txt] [--json out.json] [--trades trades.csv]
 //
-// The backtests (1 Dec 2026, after costs, no filter): UK +28.9% a year, Sharpe 1.69 (shrink 100 to 500: +29% to
-// +39%, both halves positive), each trade keeping its bracket (--manage 0: re-bracketing and early sales at every
-// check cost more in round trips than they saved); US -19%, EU about 0. A share is bought at most once a day, at the
-// first check where it is worth its round trip (the state's time of day is part of the cell, so when to buy is learnt
-// with the rest); tried and worse out of sample (2 Dec 2026): waiting when buying the same bracket 5 to 30 minutes
-// later had made more (UK +3% to +20%), and a buy needing its value over 1.5 or 2 round trips (UK -1% to +33%).
+// The backtests (2 Dec 2026, after costs, no filter), UK: +54.1% a year, Sharpe 2.89, max drawdown 8.8%; both halves
+// of the 295 days +53% and +56% (shrink 100 to 500: +28% to +54%); with each trade keeping its first bracket +28.9%,
+// Sharpe 1.69, max drawdown 11.0%. US -2%, EU about 0 (few trades). A share is bought at most once a day, at the first
+// check where it is worth its round trip (the time of day is part of the state, so when to buy is learnt with the
+// rest). Tried and worse out of sample: waiting when buying 5 to 30 minutes later had made more (UK +3% to +20%); a
+// buy needing 1.5 or 2 round trips (-1% to +33%); selling early at a check (round trips cost more than they saved);
+// the bracket moved at every check without the --move threshold (+19% to +32%); only the stop moved (+16% to +25%).
 //
 // State at a check (after a bar's close, acting at the next bar's open): the time of day (6 parts of the session),
 // the move since the day's open and over the last 30 minutes, both in the share's daily volatility (60 sessions of
@@ -24,9 +25,10 @@
 //
 // A bracket's value: its shrunk mean (as if --shrink more cases made 0) less the trade's round trip (IBKR's
 // commissions, taxes and fees at the order's amount, and the spread: slip basis points a side), for the part of the
-// slot the order fills (at most a fifth of the share's usual 5-minute traded value). Buy: the best positive value among the shares with a free slot, highest first; an
-// open trade: re-bracketed to the best bracket from its current price, or sold at the next bar's open when none is
-// worth holding (its value without the costs already paid below 0). Everything still held sells at the close.
+// slot the order fills (at most a fifth of the share's usual 5-minute traded value). Buy: the best positive value
+// among the shares with a free slot, highest first. Protection, at every check of an open trade: the best bracket from
+// its current price, taken when it is worth --move more than the trade's own bracket valued from there (its prices'
+// nearest levels); the take-profit set from it, the stop only ever raised. Everything still held sells at the close.
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -140,6 +142,7 @@ struct Pos {
   std::size_t share = 0;
   double entry = 0, frac = 1, cost = 0;
   std::size_t bracket = NB - 1;  // none, none
+  double take = 0, stop = 0;     // the bracket's prices (0: none), set at the fill and moved by the 5-minute protection
   std::string bought;
 };
 
@@ -148,8 +151,9 @@ struct Pos {
 int main(int argc, char** argv) {
   std::string market = "UK", dailyPath, barsDirs, stampPath, jsonOut, tradesOut;
   std::size_t slots = 5, warmup = 60;
-  double capital = 6000, slipBp = 10, slipStop = 0.1, cutAt = 0;
-  bool manage = false, brackets = true;
+  double capital = 6000, slipBp = 10, slipStop = 0.1;
+  bool brackets = true;
+  double moveBy = 0.001;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     const auto next = [&]() -> std::string { if (i + 1 >= argc) die("missing value for " + a); return argv[++i]; };
@@ -163,10 +167,9 @@ int main(int argc, char** argv) {
     else if (a == "--stamp-free") stampPath = next();
     else if (a == "--json") jsonOut = next();
     else if (a == "--trades") tradesOut = next();
-    else if (a == "--manage") manage = next() != "0";      // 0: an open trade keeps its bracket to the close
+    else if (a == "--move") moveBy = std::atof(next().c_str());  // a bracket moves when the new one is worth this much more (a return)
     else if (a == "--brackets") brackets = next() != "0";  // 0: no bracket, held to the close (or cut)
     else if (a == "--shrink") gShrink = std::atof(next().c_str());   // a cell's mean shrunk as if this many more cases made 0
-    else if (a == "--cut") cutAt = std::atof(next().c_str());  // sold early only when its value is under -cut (a share of the round trip)
     else die("unknown argument " + a);
   }
   if (dailyPath.empty() || barsDirs.empty()) die("usage: ofm_intraday --market UK --daily stocks.csv --bars DIR[,DIR] (see the source's head)");
@@ -266,7 +269,7 @@ int main(int argc, char** argv) {
   std::vector<std::string> dailyDays;
   std::ofstream tl;
   if (!tradesOut.empty()) tl.open(tradesOut), tl << "date,ticker,bought,sold,entry,exit,frac,ret,cost,bracket\n";
-  std::size_t nTrades = 0, nWin = 0, nRebr = 0, nCut = 0;
+  std::size_t nTrades = 0, nWin = 0, nRebr = 0;
   double sumRet = 0;
   for (std::size_t di = 0; di < days.size(); ++di) {
     const std::string& D = days[di];
@@ -321,9 +324,10 @@ int main(int argc, char** argv) {
             Pos& q = open[h->second];
             if (q.bought == "pending") {  // bought at this bar's open
               q.entry = bars[k].o, q.bought = std::to_string(bars[k].t / 60) + ":" + (bars[k].t % 60 < 10 ? "0" : "") + std::to_string(bars[k].t % 60);
+              const std::size_t a = q.bracket / NL, bb = q.bracket % NL;
+              q.take = LEVELS[a] > 0 ? q.entry * (1 + LEVELS[a] * lv[x].sigma) : 0, q.stop = LEVELS[bb] > 0 ? q.entry * (1 - LEVELS[bb] * lv[x].sigma) : 0;
             }
-            const std::size_t a = q.bracket / NL, bb = q.bracket % NL;
-            const double tk = LEVELS[a] > 0 ? q.entry * (1 + LEVELS[a] * lv[x].sigma) : 0, sl = LEVELS[bb] > 0 ? q.entry * (1 - LEVELS[bb] * lv[x].sigma) : 0;
+            const double tk = q.take, sl = q.stop;
             const Bar& br = bars[k];
             const double pts[4] = {br.o, br.c >= br.o ? br.l : br.h, br.c >= br.o ? br.h : br.l, br.c};
             for (int p = 1; p < 4; ++p) {
@@ -348,12 +352,22 @@ int main(int argc, char** argv) {
           const auto h = heldIx.find(x);
           if (h != heldIx.end() && open[h->second].share != SIZE_MAX && open[h->second].bought != "pending") {
             Pos& q = open[h->second];
-            if (best == -1e300 || !manage) continue;
-            if (best < -cutAt * q.cost) {  // not worth holding: sold at the next bar's open
-              if (k + 1 < bars.size()) sell(h->second, bars[k + 1].o * (1 - slipBp / 1e4), "cut"), ++nCut;
-            } else if (bestB != q.bracket) {  // re-bracketed from the current price: kept relative to the entry
-              q.bracket = bestB, ++nRebr;
-            }
+            if (best == -1e300) continue;
+            // protection: the best bracket from the current price; the stop only raised, the take-profit set from it
+            const std::size_t a = bestB / NL, bb = bestB % NL;
+            const double sig = lv[x].sigma;
+            // the current bracket's value from here: the grid's nearest levels to its prices (beyond the grid: none)
+            const auto nearest = [&](double lvl) {
+              std::size_t u = NL - 1;
+              double d = lvl > LEVELS[NL - 2] * 2 ? 0 : 1e300;
+              for (std::size_t g = 0; g + 1 < NL; ++g) if (std::fabs(LEVELS[g] - lvl) < d) d = std::fabs(LEVELS[g] - lvl), u = g;
+              return u;
+            };
+            const double lt = q.take > 0 ? (q.take / px - 1) / sig : 1e9, ls = q.stop > 0 ? (1 - q.stop / px) / sig : 1e9;
+            const double cur = lib.mean(std::size_t(cell), nearest(lt) * NL + nearest(ls));
+            if (std::isfinite(cur) && best < cur + moveBy) continue;  // not clearly better: kept
+            const double nt = LEVELS[a] > 0 ? px * (1 + LEVELS[a] * sig) : 0, ns = LEVELS[bb] > 0 ? std::max(q.stop, px * (1 - LEVELS[bb] * sig)) : q.stop;
+            if (nt != q.take || ns != q.stop) q.take = nt, q.stop = ns, q.bracket = bestB, ++nRebr;
           } else if (h == heldIx.end() && best - cost > 0 && k + 1 < bars.size()) {
             want.emplace_back(best - cost, x);
           }
@@ -408,8 +422,8 @@ int main(int argc, char** argv) {
   const double annual = n ? std::expm1(w * 252.0 / n) : 0, sharpe = sd > 0 ? mean / sd * std::sqrt(252.0) : 0;
   std::printf("intraday: %zu trading days after a %zu-day warm-up, %zu slots of %.0f: %+.1f%% a year, Sharpe %.2f, max drawdown %.1f%%, after costs\n", daily.size(), warmup,
               slots, capital, 100 * annual, sharpe, 100 * dd);
-  std::printf("intraday: %zu trades (%.1f a day), %.0f%% gained after costs, %+.3f%% a trade after costs; %zu re-brackets, %zu sold early\n", nTrades,
-              n ? double(nTrades) / n : 0.0, nTrades ? 100.0 * double(nWin) / double(nTrades) : 0.0, nTrades ? 100 * sumRet / double(nTrades) : 0.0, nRebr, nCut);
+  std::printf("intraday: %zu trades (%.1f a day), %.0f%% gained after costs, %+.3f%% a trade after costs; %zu bracket moves\n", nTrades,
+              n ? double(nTrades) / n : 0.0, nTrades ? 100.0 * double(nWin) / double(nTrades) : 0.0, nTrades ? 100 * sumRet / double(nTrades) : 0.0, nRebr);
   if (!jsonOut.empty()) {
     nlohmann::ordered_json j{{"market", market}, {"days", daily.size()}, {"annual", annual}, {"sharpe", sharpe}, {"maxDrawdown", dd}, {"trades", nTrades}};
     std::ofstream(jsonOut) << j.dump(1);
