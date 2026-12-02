@@ -88,20 +88,18 @@
   ],
   "index": [
    {
-    "name": "rsi2",
+    "name": "model",
     "role": "live",
-    "strategy": "rsi2",
+    "strategy": "model",
     "params": {
      "intraday": 1,
-     "mc": 1,
-     "mcnn": 1,
-     "mcnnstep": 5,
-     "mcselect": 1,
-     "mcreuse": 0.1,
+     "tradebracket": 1,
+     "stopslip": 0.1,
      "staleopen": 1,
      "rebuyday": 0,
-     "stopslip": 0.1,
-     "tradebracket": 1
+     "mcnnstep": 5,
+     "mcreuse": 0.1,
+     "mcesl": 0.5
     }
    }
   ]
