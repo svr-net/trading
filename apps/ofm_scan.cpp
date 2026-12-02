@@ -279,9 +279,9 @@ ojson intradayRule(const std::string& market, const std::string& tradeLog, const
     intraday::Trade t;
     t.date = p[col["date"]], t.ticker = p[col["ticker"]];
     const auto& ds = days[t.ticker];
-    const auto it = std::lower_bound(ds.begin(), ds.end(), t.date);
-    if (it == ds.end() || *it != t.date || it + 1 == ds.end()) continue;
-    t.day = *(it + 1);
+    // the log's date is the day the trade was made (the engine writes the session after its decision)
+    if (!std::binary_search(ds.begin(), ds.end(), t.date)) continue;
+    t.day = t.date;
     t.entry = num(p[col["entry"]]), t.limit = num(p[col["limit"]]), t.take = num(p[col["take"]]), t.stop = num(p[col["stop"]]);
     t.sigma = num(p[col["sigma"]]), t.cost = num(p[col["cost"]]), t.dayEntry = p[col["dayentry"]] == "1", t.close = closeOf[{t.ticker, t.day}];
     if (!(t.entry > 0 && t.sigma > 0 && t.close > 0)) continue;

@@ -61,7 +61,7 @@ inline std::vector<Rule> grid() {
 
 // A trade of the backtest, as its log (X_TRADELOG) has it, with its day's bars once found.
 struct Trade {
-  std::string date, day, ticker;  // decided after `date`'s close, traded on `day`
+  std::string date, day, ticker;  // traded on `day` (the trade log's date)
   double entry = 0, limit = 0, take = 0, stop = 0, sigma = 0, cost = 0, close = 0;
   bool dayEntry = false;
   std::vector<Bar> bars;
