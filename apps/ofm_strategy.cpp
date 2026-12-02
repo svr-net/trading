@@ -449,7 +449,8 @@ struct Row {  // an order of the backtest
   double cost = 0, pfB = kNaN, pgB = kNaN, sigPct = kNaN, sigZ = kNaN, sigRun = kNaN, sigDist = kNaN, pTech = kNaN, pFill = kNaN, pGain = kNaN, pSig = kNaN;
   bool filled = false, closed = false, stopped = false;
   std::size_t since = 0, days = 0;
-  double trip = 0;  // netrec: its round trip at the broker, charged in the record
+  double trip = 0;   // netrec: its round trip at the broker, charged in the record (as a part of the slot)
+  double frac = 1;   // netrec: the part of the slot its order fills (at most advShare of the share's traded value)
 };
 
 // A position: its row, the price it is marked at, and its stop: a fixed level, or the Parabolic SAR (Wilder 1978)
@@ -1702,6 +1703,12 @@ int main(int argc, char** argv) {
     const double amount = noVolume || !(std::isfinite(v) && v > 0) ? o.capital : std::min(o.capital, o.advShare * v);
     return c > 0 ? costs.roundTrip(amount, d.tickers[i], c / unit) : 0.0;
   };
+  // The part of a slot a trade really fills: its order is at most advShare of the share's traded value (a share that
+  // barely trades takes a small order), so its result and its costs count for that part of the slot only (netrec).
+  const auto fracOf = [&](std::size_t t, std::size_t i) {
+    const double v = d.value[t * N + i];
+    return noVolume || !(std::isfinite(v) && v > 0) || !(o.capital > 0) ? 1.0 : std::min(1.0, o.advShare * v / o.capital);
+  };
   std::vector<double> tripV;  // mccost: each share's round trip at the last reset (the Monte Carlo's)
   if (mcOn && P["mccost"] > 0) tripV.assign(N, 0.0), mc.trip = tripV.data();
   regK = !mcOn || P["mcregime"] == 0 ? 0 : P["mcregime"] < 0 ? SIZE_MAX : std::size_t(P["mcregime"]);
@@ -2690,14 +2697,14 @@ int main(int argc, char** argv) {
       if (tradeBr && E > 0 && E < O) ++tradeDayEntries;
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
-        if (netRec) r.trip = tripOf(t, i);
+        if (netRec) r.frac = fracOf(t, i), r.trip = tripOf(t, i) * r.frac;
         if (again) stoppedAt.erase(i), ++nRebuys, dayCost += netRec ? 0.0 : tripOf(t, i);
         --free;
         double px = 0;
         Pos p{rows.size(), C > 0 ? C : E};
         openStop(p, u, i, E);
         if (stopDay(p, u, i, px, E < O)) {  // stopped the day it was bought
-          day += px / E - 1, dayCost += r.trip;
+          day += (px / E - 1) * r.frac, dayCost += r.trip;
           r.exit = px, r.ret = px / E - 1, r.closed = true, r.stopped = true, r.days = 0;
           stoppedAt[i] = stoppedFrom(p, px, i, u), ++nStops;
           done.push_back(rows.size());
@@ -2816,11 +2823,11 @@ int main(int argc, char** argv) {
             }
             ++sizeN;
           }
-          day += wT * ret, dayCost += wT * r.trip;
+          day += wT * ret * r.frac, dayCost += wT * r.trip;
           r.exit = E * (1 + ret), r.ret = ret, r.closed = true, r.days = 0;
           done.push_back(rows.size());
         } else {
-          day += p.mark / E - 1, dayCost += r.trip;
+          day += (p.mark / E - 1) * r.frac, dayCost += r.trip;
           book[i] = p;
           lastHeld[i] = u;
         }
