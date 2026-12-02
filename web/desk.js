@@ -2,7 +2,8 @@
 // private store svr-net/eod, written by the bridge on GitHub Actions (bridge/cloud/: the account, each market's day,
 // the runs and the history; ibkr/ daily bars), read here with your GitHub token (kept in this browser
 // only, never in the page). The next
-// session's trades and their chances come from the page's published results (data/<market>.json, no prices).
+// session's trades and their chances come from the page's published results (data/<market>.json, no prices). The PSAR
+// book: its positions and stops (the bridge's state) and the night's plan (psar/<MARKET>.json).
 import { token, setToken, eod, eodJson, eodLines, eodList, runs, ago, pill, testToken } from './eod.js?v=3';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
@@ -18,7 +19,8 @@ const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } cat
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
 const marketDay = (m) => new Intl.DateTimeFormat('en-CA', { timeZone: SESSIONS[m][0] }).format(new Date());
 
-const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, chart: null };
+const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, chart: null, psar: {}, plans: {} };
+const PSAR = ['UK', 'US'];  // the markets the PSAR book trades (the bridge's PSAR setting)
 if (!MARKETS.includes(state.market)) state.market = 'UK';
 
 // ---- small helpers
@@ -77,7 +79,7 @@ function renderMarkets() {
       const b = el('button', null, 'mkt');
       b.type = 'button';
       b.dataset.m = m;
-      b.addEventListener('click', () => { state.market = m; store('deskMarket', m); renderMarkets(); renderMarket(); refreshTrades(m); });
+      b.addEventListener('click', () => { state.market = m; store('deskMarket', m); renderMarkets(); renderMarket(); renderPsar(); refreshTrades(m); });
       box.append(b);
     }
   }
@@ -165,6 +167,56 @@ function renderMarket() {
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'auction'}`, 'num'], [o.takeRel == null ? 'none' : pct(o.takeRel, 1), 'num pos'],
       [o.stopRel == null ? 'none' : pct(o.stopRel, 1), 'num neg'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     nx ? 'No trade for the next session: none expected to gain after its costs.' : 'Loading…');
+}
+
+// ---- the PSAR book of the selected market: its positions and buys (the bridge's state, holds-<M>P.json in
+// bridge/state.json), the day's checks (bridge/cloud/runs.json) and the night's plan (psar/<M>.json)
+function renderPsar() {
+  const m = state.market, b = state.psar[m], plan = state.plans[m];
+  const on = PSAR.includes(m);
+  const checks = (state.runs || []).filter((r) => r.market === m && r.step === 'psar');
+  $('psar-note').textContent = !on ? `not traded in ${m}` : checks.length ? `last check ${ago(checks[0].at)}${checks[0].ok ? '' : ' (failed)'}` : b ? 'checks every 5 minutes in the session' : '';
+  const held = Object.fromEntries((state.portfolio?.positions || []).map((p) => [p.symbol.replace(' ', '.'), p]));
+  const rows = [];
+  const row = (t, p, what) => {
+    const h = held[t];
+    const ret = h && h.avgCost ? h.price / h.avgCost - 1 : null;
+    rows.push([[t, '', () => openChart([m], t, null)], [what], [num(p.qty, 0), 'num'], [p.bought || '', ''], [h ? num(h.avgCost, 3) : '–', 'num'], [h ? num(h.price, 3) : '–', 'num'],
+      [p.stop == null ? '–' : num(p.stop, 3), 'num neg'], [h && p.stop ? pct(p.stop / h.price - 1, 2) : '–', 'num'], [p.step == null ? '–' : String(p.step), 'num'],
+      [p.off ? `${p.off > 0 ? '+' : ''}${p.off} σ` : 'SAR', 'num'], [h ? `${signed(h.unrealized)} (${pct(ret)})` : '–', `num ${h ? tone(h.unrealized) : ''}`]]);
+  };
+  for (const [t, p] of Object.entries(b?.positions || {})) row(t, p, 'held');
+  for (const [t, p] of Object.entries(b?.pending || {})) row(t, p, 'buying');
+  table($('psar'), [['Share'], ['State'], ['Shares', 'num'], ['Bought'], ['Paid', 'num'], ['Price', 'num'], ['Stop', 'num'], ['Stop vs price', 'num'], ['SAR step', 'num'], ['Offset', 'num'], ['Open P&L', 'num']],
+    rows, !on ? 'The PSAR book trades the UK and the US.' : b ? 'Nothing held: waiting for a SAR to turn up where the trade is worth its costs.' : token() ? 'No PSAR state yet: the bridge writes it at its first check.' : 'Set your GitHub token to see the PSAR book.');
+  const sold = Object.keys(b?.sold || {});
+  $('psar-sold').textContent = sold.length ? `Sold by their stops today (not bought again today): ${sold.join(', ')}` : '';
+  if (!on || !plan) {
+    $('psar-plan-note').textContent = !on ? '' : token() ? 'No plan yet: the evening scan writes it (psar/' + m + '.json).' : '';
+    table($('psar-plan'), [['']], [], '');
+    return;
+  }
+  const n = Object.keys(plan.shares || {}).length;
+  $('psar-plan-note').textContent = `Learnt walk-forward from the 5-minute bars to ${plan.day}; ${n} shares followed; ${plan.slots} slots of ${num(plan.capital, 0)}. A slower step gives a trade more room and time; each volatility state keeps its step until another is clearly better after costs.`;
+  const levels = ['under 0.1%', '0.1–0.2%', '0.2–0.4%', 'over 0.4%'], regimes = ['calmer than usual', 'usual', 'livelier than usual'];
+  table($('psar-plan'), [['5-minute volatility'], ...regimes.map((r) => [r, 'num'])],
+    levels.map((lv, i) => [[lv], ...regimes.map((_, j) => { const p = plan.periods?.[i * 3 + j]; return [p == null ? '–' : `${plan.steps?.[p] ?? p}${p === 0 ? ' (Wilder)' : ''}`, 'num']; })]), '');
+}
+async function refreshPsar() {
+  if (!token()) { renderPsar(); return; }
+  try {
+    const st = await eodJson('bridge/state.json');
+    for (const m of PSAR) {
+      const f = st?.files?.[`holds-${m}P.json`];
+      state.psar[m] = f ? JSON.parse(f) : null;
+    }
+  } catch { /* kept as it was */ }
+  renderPsar();
+}
+async function refreshPlans() {
+  if (!token()) return;
+  await Promise.all(PSAR.map(async (m) => { try { state.plans[m] = await eodJson(`psar/${m}.json`); } catch { state.plans[m] = null; } }));
+  renderPsar();
 }
 
 // ---- the chart: IBKR's daily bars from svr-net/eod (ibkr/MARKET/daily/yyyy-mm.csv), the order's levels on it
@@ -275,7 +327,7 @@ function renderHistoryMarkets() {
   const box = $('hist-markets');
   box.replaceChildren(...MARKETS.map((m) => {
     const b = el('button', m); b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', String(m === state.market));
-    b.addEventListener('click', () => { state.market = m; store('deskMarket', m); renderHistoryMarkets(); renderHistory(); renderMarkets(); renderMarket(); });
+    b.addEventListener('click', () => { state.market = m; store('deskMarket', m); renderHistoryMarkets(); renderHistory(); renderMarkets(); renderMarket(); renderPsar(); });
     return b;
   }));
 }
@@ -368,7 +420,7 @@ async function refreshRuns() {
   if (!token()) { state.runs = null; renderConn(); return; }
   try { state.usage = await eodJson('bridge/cloud/usage.json'); } catch { state.usage = null; }
   try { state.runs = await runs(); state.runsWhy = ''; } catch (e) { state.runs = null; state.runsWhy = /fetch|network/i.test(e.message) ? 'the browser could not reach GitHub' : e.message; log(`svr-net/eod not read: ${e.message}`, false); }
-  renderConn(); renderMarket();
+  renderConn(); renderMarket(); renderPsar();
   const newest = state.runs?.[0]?.at || '';
   if (newest && newest !== shownRuns) {
     for (const r of state.runs.slice(0, 15).reverse()) if (!shownRuns || r.at > shownRuns) log(`${new Date(r.at).toLocaleString('en-GB')} · ${r.step}${r.market ? ` ${r.market}` : ''}: ${r.summary}`, r.ok);
@@ -381,7 +433,7 @@ async function refreshAccount() {
     const a = await eodJson('bridge/cloud/account.json');
     state.portfolio = a ? { account: a.account || {}, positions: a.positions || [], age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { account: {}, positions: [] };
   } catch (e) { $('pos-note').textContent = `Account not read: ${e.message}`; }
-  renderAccount(); renderPositions(); renderAlerts();
+  renderAccount(); renderPositions(); renderAlerts(); renderPsar();
 }
 async function refreshTrades(m) {
   if (!token()) return;
@@ -398,15 +450,15 @@ async function refreshNext() {
   renderMarkets(); renderMarket();
 }
 function refreshAll() {
-  refreshRuns(); refreshAccount(); refreshNext();
+  refreshRuns(); refreshAccount(); refreshNext(); refreshPsar(); refreshPlans();
   for (const m of MARKETS) refreshTrades(m);
 }
 
-renderMarkets(); renderMarket(); renderAccount(); renderPositions();
+renderMarkets(); renderMarket(); renderAccount(); renderPositions(); renderPsar();
 showView(location.hash.slice(1) || stored('deskView', 'today'));
 if (!token()) { log('Set your GitHub token (menu: Data) to see the account and trade.'); $('settings-open').click(); }
 refreshAll();
 setInterval(() => { if (!document.hidden) renderMarkets(); }, 15000);
-setInterval(() => { if (!document.hidden) { refreshRuns(); refreshAccount(); } }, 60000);
+setInterval(() => { if (!document.hidden) { refreshRuns(); refreshAccount(); refreshPsar(); } }, 60000);
 setInterval(() => { if (!document.hidden) for (const m of MARKETS) refreshTrades(m); }, 60000);
-setInterval(() => { if (!document.hidden) refreshNext(); }, 10 * 60000);
+setInterval(() => { if (!document.hidden) { refreshNext(); refreshPlans(); } }, 10 * 60000);

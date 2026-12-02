@@ -1,6 +1,6 @@
 // Browser test of the trading desk (web/index.html) in headless Chromium against a scripted GitHub API: node web/tests/desk.mjs
 // The desk's data is in svr-net/eod, read with the token kept in the browser: the connection pill from the bridge's
-// runs, the account's tiles and positions, a market's Today, its 5-minute checks, the history (the NAS bridge's state
+// runs, the account's tiles and positions, a market's Today, its 5-minute checks, the PSAR book and its plan, the history (the NAS bridge's state
 // copy and the cloud bridge's records), a chart from the monthly bars, a button starting the bridge's workflow, and the
 // Lab's bars.
 // No page errors, and no request leaves for anywhere but this server and api.github.com (stubbed here).
@@ -31,7 +31,9 @@ const files = {
   'bridge/cloud/account.json': JSON.stringify({ at: now, account: { 'NetLiquidation:GBP': '10234.5', 'TotalCashValue:GBP': '6000', '$LEDGER-UnrealizedPnL:BASE': '15.25', '$LEDGER-UnrealizedPnL:EUR': '3' },
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }] }),
-  'bridge/state.json': JSON.stringify({ files: { 'history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-20', market: 'UK', trades: [{ ticker: 'BBB', bought: 5, buy: 120, ret: 0.02, pnl: 12, currency: 'GBP', commission: 3 }] })}\n` } }),
+  'bridge/state.json': JSON.stringify({ files: { 'history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-20', market: 'UK', trades: [{ ticker: 'BBB', bought: 5, buy: 120, ret: 0.02, pnl: 12, currency: 'GBP', commission: 3 }] })}\n`,
+    'holds-UKP.json': JSON.stringify({ day: today, positions: { AAA: { qty: 10, bought: today, stop: 344.5, step: 0.001, off: -0.5 } }, pending: { CCC: { qty: 40, bought: today, stop: 78, step: 0.002, off: 0 } }, sold: { DDD: today } }) } }),
+  'psar/UK.json': JSON.stringify({ market: 'UK', day: '2026-12-01', slots: 5, capital: 5000, steps: [0.02, 0.01, 0.005, 0.002, 0.001, 0.0005], periods: [4, 1, 0, 4, 5, 3, 3, 4, 5, 2, 3, 3], shares: { AAA: {}, CCC: {} } }),
   'bridge/cloud/history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-27', market: 'UK', trades: [{ ticker: 'AAA', bought: 10, buy: 349.5, ret: -0.01, pnl: -35, currency: 'GBP', commission: 3 }] })}\n`,
   [`ibkr/UK/daily/${month}.csv`]: 'date,ticker,open,high,low,close,volume\r\n' + [1, 2, 3, 4, 5].map((d) => `${month}-0${d},AAA,${340 + d},${345 + d},${338 + d},${342 + d},1000`).join('\r\n') + '\r\n',
 };
@@ -70,6 +72,10 @@ await step('the account and positions from bridge/cloud/account.json', async () 
 });
 await step('Today from bridge/cloud/UK/state.json', async () => {
   await page.waitForFunction(() => /bought, held/.test(document.getElementById('today').textContent), null, { timeout: 15000 });
+});
+await step('the PSAR book: its positions, stops and buys, the day\'s stop sales, the plan\'s periods', async () => {
+  await page.waitForFunction(() => { const t = document.getElementById('psar').textContent, p = document.getElementById('psar-plan').textContent;
+    return /AAA.*held.*344\.500.*-0\.5 σ/.test(t) && /CCC.*buying/.test(t) && /DDD/.test(document.getElementById('psar-sold').textContent) && /0\.02 \(Wilder\)/.test(p) && /2 shares followed/.test(document.getElementById('psar-plan-note').textContent); }, null, { timeout: 15000 });
 });
 await step('a chart from the monthly bars', async () => {
   await page.click('#positions tbody td.link');
