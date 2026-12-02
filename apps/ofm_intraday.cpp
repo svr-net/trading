@@ -6,13 +6,14 @@
 //   ofm_intraday --market UK --daily stocks.csv --bars DIR[,DIR] [--slots 5] [--capital 6000] [--warmup 60]
 //                [--shrink 300] [--move 0.001] [--slip 10] [--stamp-free aim.txt] [--json out.json] [--trades trades.csv]
 //
-// The backtests (2 Dec 2026, after costs, no filter), UK: +54.1% a year, Sharpe 2.89, max drawdown 8.8%; both halves
-// of the 295 days +53% and +56% (shrink 100 to 500: +28% to +54%); with each trade keeping its first bracket +28.9%,
-// Sharpe 1.69, max drawdown 11.0%. US -2%, EU about 0 (few trades). A share is bought at most once a day, at the first
-// check where it is worth its round trip (the time of day is part of the state, so when to buy is learnt with the
-// rest). Tried and worse out of sample: waiting when buying 5 to 30 minutes later had made more (UK +3% to +20%); a
-// buy needing 1.5 or 2 round trips (-1% to +33%); selling early at a check (round trips cost more than they saved);
-// the bracket moved at every check without the --move threshold (+19% to +32%); only the stop moved (+16% to +25%).
+// The backtests (2 Dec 2026, after costs, no filter), with each order no more than a fifth of the share's usual
+// 5-minute traded value: UK -3.2% a year (420 trades on 17 shares: +0.19% a trade before costs, 0.43% of round trip,
+// a fifth of a slot filled on average), US -1.8% (93 trades: +0.09% before costs, 0.22% round trip). Earlier figures
+// (+29% to +54% for UK) counted LSE traded values in pence as pounds: thin shares filled 100 times too large.
+// A share is bought at most once a day, at the first check where it is worth its round trip (the time of day is part
+// of the state, so when to buy is learnt with the rest). Tried and worse out of sample (with the pence error, so to be
+// tried again): waiting when buying 5 to 30 minutes later had made more; a buy needing 1.5 or 2 round trips; selling
+// early at a check; the bracket moved at every check without the --move threshold; only the stop moved.
 //
 // State at a check (after a bar's close, acting at the next bar's open): the time of day (6 parts of the session),
 // the move since the day's open and over the last 30 minutes, both in the share's daily volatility (60 sessions of
@@ -248,7 +249,9 @@ int main(int argc, char** argv) {
   const std::vector<std::string> days(allDays.begin(), allDays.end());
   std::fprintf(stdout, "intraday: %s, %zu shares with 5-minute bars, %zu days (%s .. %s)\n", market.c_str(), shares.size(), days.size(), days.front().c_str(), days.back().c_str());
 
-  // each share's usual 5-minute traded value: the median over its earlier days' bars (a running list, by day)
+  // each share's usual 5-minute traded value: the median over its earlier days' bars (a running list, by day), in the
+  // account's money (LSE prices are in pence)
+  const double money = market == "UK" ? 0.01 : 1.0;
   for (auto& s : shares) {
     std::vector<double> vals;
     for (auto& [d, day] : s.days) {
@@ -257,7 +260,7 @@ int main(int argc, char** argv) {
         std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
         s.usualValue[d] = v[v.size() / 2];
       }
-      for (const auto& b : day.bars) if (std::isfinite(b.v) && b.v > 0) vals.push_back(b.v * b.c);
+      for (const auto& b : day.bars) if (std::isfinite(b.v) && b.v > 0) vals.push_back(b.v * b.c * money);
       if (vals.size() > 4000) vals.erase(vals.begin(), vals.begin() + long(vals.size() - 4000));
     }
   }
@@ -293,7 +296,7 @@ int main(int argc, char** argv) {
       std::size_t j = k;
       while (j > 0 && day.bars[j].t > b.t - 30) --j;
       const double m = (b.c / day.bars[j].c - 1) / x.sigma;
-      const double vr = std::isfinite(b.v) && x.usual > 0 ? b.v * b.c / x.usual : 1.0;
+      const double vr = std::isfinite(b.v) && x.usual > 0 ? b.v * b.c * money / x.usual : 1.0;
       return long(((tb * NZ + bucket(z, zE)) * NM + bucket(m, mE)) * NV + bucket(vr, vE));
     };
     // the day's decisions (after the warm-up): every 5-minute mark of the session, the shares' last finished bar
