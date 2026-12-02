@@ -554,6 +554,92 @@ final class Auto {
         return done(r);
     }
 
+    // --- the live PSAR book (Psar): every 5 minutes through the session, the engine's kernels deciding -------------------
+    static final Set<String> PSAR = new LinkedHashSet<>(List.of(env("PSAR", "UK,US", true).split(",")));
+    static final Set<String> PSAR_RUNNING = ConcurrentHashMap.newKeySet();
+    static final Map<String, Long> PSAR_SLOT = new ConcurrentHashMap<>();
+    static final Map<String, String> PSAR_PLAN = new ConcurrentHashMap<>();
+
+    /** The night's plan (psar/<M>.json in the store, made by the evening's scan), read once a day into the cache. */
+    static Path psarPlan(String m) throws IOException {
+        Path f = Path.of(CACHE, "psar-" + m + ".json");
+        String day = today(m);
+        if (!day.equals(PSAR_PLAN.get(m)) || !Files.exists(f)) {
+            byte[] body = Store.get("psar/" + m + ".json");
+            if (body != null && body.length > 0) {
+                Files.createDirectories(f.getParent());
+                Files.write(f, body);
+                PSAR_PLAN.put(m, day);
+            }
+        }
+        return f;
+    }
+
+    /** The plan's shares (none without a plan). */
+    @SuppressWarnings("unchecked")
+    static List<String> psarShares(String m) {
+        try {
+            Path f = psarPlan(m);
+            if (!Files.exists(f)) return List.of();
+            Object sh = JsonParse.object(Files.readString(f, StandardCharsets.UTF_8)).get("shares");
+            return sh instanceof Map ? new ArrayList<>(((Map<String, Object>) sh).keySet()) : List.of();
+        } catch (IOException | RuntimeException e) {
+            err("psar plan " + m + ": " + e.getMessage());
+            return List.of();
+        }
+    }
+
+    static Done psar(String m) {
+        Steps.Result r = step(() -> {
+            try (Ib ib = Ib.connect(300 + Book.MARKETS.indexOf(m))) {  // its own client: only it may move its stops
+                Psar p = new Psar(ib, m, today(m), System.currentTimeMillis() / 1000, Path.of(HISTORY, "holds-" + m + "P.json"), psarPlan(m),
+                        Psar.program(Path.of(CACHE)));
+                String last;
+                try {
+                    last = p.run();
+                } finally {
+                    Mirror.changed();
+                }
+                return new Steps.Result(0, new ArrayList<>(p.lines()), last);
+            }
+        });
+        if (r.code() != 0 || !r.lines().isEmpty()) log(m, "psar", r.code() == 0, r.last());
+        return done(r);
+    }
+
+    /** The PSAR book's turn (every PSAR market, whether or not its daily book is automatic): once each 5-minute bar has
+     * finished (20 seconds after), on weekdays from the open to 10 minutes after the close. */
+    static void psarTick(String m) {
+        ZonedDateTime now = now(m);
+        String[] ses = Psar.SESSION.get(m);
+        long slot = now.toEpochSecond() / 300;
+        if (ses == null || now.getDayOfWeek().getValue() >= 6 || Boolean.FALSE.equals(GATEWAY.get("ok"))) return;
+        if (between(now, at(now, ses[0], 0), at(now, ses[1], 10)) && now.toEpochSecond() % 300 >= 20
+                && !Long.valueOf(slot).equals(PSAR_SLOT.get(m)) && !PSAR_RUNNING.contains(m)) {
+            PSAR_SLOT.put(m, slot);
+            psarSoon(m);
+        }
+        // a market whose daily book is not automatic: its 5-minute bars still fetched after the session, for the next plan
+        if (!AUTO.contains(m) && INTRADAY && between(now, at(now, ses[1], 40), at(now, ses[1], 360)) && !isDone(m, "intraday") && BARS_RUNNING.isEmpty()
+                && !stepsPending() && mayTry(m, "intraday", 30, 3))
+            job(m, "intraday", mk -> fetchIntraday(mk, 1), true);
+    }
+
+    static void psarSoon(String m) {
+        if (!PSAR_RUNNING.add(m)) return;
+        Thread t = new Thread(() -> {
+            try {
+                psar(m);
+            } catch (RuntimeException e) {
+                err("psar " + m + ": " + e.getMessage());
+            } finally {
+                PSAR_RUNNING.remove(m);
+            }
+        }, "psar-" + m);
+        t.setDaemon(true);
+        t.start();
+    }
+
     static void protectSoon(String m) {
         if (!PROTECT_RUNNING.add(m)) return;
         Thread t = new Thread(() -> {
@@ -798,7 +884,13 @@ final class Auto {
                 for (String k : List.of("buy", "sell"))
                     if (screen.get(k) instanceof List) for (Object o : (List<Object>) screen.get(k)) if (o instanceof Map && ((Map<String, Object>) o).get("ticker") != null) tickers.add(String.valueOf(((Map<String, Object>) o).get("ticker")));
             }
-            List<String> list = !given.isEmpty() ? new ArrayList<>(given) : new ArrayList<>(tickers).subList(0, Math.min(tickers.size(), INTRADAY_LINES));
+            List<String> list = !given.isEmpty() ? new ArrayList<>(given) : new ArrayList<>(new ArrayList<>(tickers).subList(0, Math.min(tickers.size(), INTRADAY_LINES)));
+            // the PSAR plan's shares, all of them: the next plan goes on from their day
+            if (given.isEmpty() && PSAR.contains(m)) {
+                Set<String> all = new LinkedHashSet<>(psarShares(m));
+                all.addAll(list);
+                list = new ArrayList<>(all);
+            }
             PAUSE.clearIfFree();
             Steps.Result r = Recordings.intraday(m, list, days, PAUSE, Auto::err);
             return new Done(r.code() == 0, r.last());
@@ -1176,6 +1268,13 @@ final class Auto {
                     tick(m);
                 } catch (RuntimeException e) {
                     err("scheduler " + m + ": " + e);
+                }
+            }
+            if (!AUTO.isEmpty()) for (String m : PSAR) {
+                try {
+                    psarTick(m.trim());
+                } catch (RuntimeException e) {
+                    err("psar " + m + ": " + e);
                 }
             }
             beat("scheduler");

@@ -325,6 +325,24 @@ final class Ib extends DefaultEWrapper implements Broker, AutoCloseable {
         return out;
     }
 
+    /** The day's 5-minute bars at the shared pacing (Recordings.pacedBars), each with its start. */
+    @Override
+    public List<double[]> dayBars5(Share s, String day, ZoneId zone) {
+        List<Bar> all = Recordings.pacedBars(() -> intradayBars(s, "", "1 D", 30), this);
+        List<double[]> out = new ArrayList<>();
+        String want = day.replace("-", "");
+        DateTimeFormatter f = DateTimeFormatter.ofPattern("yyyyMMdd HH:mm:ss");
+        for (Bar b : all) {
+            String[] p = b.time().trim().split("\\s+");
+            if (p.length < 2 || !p[0].equals(want)) continue;
+            ZoneId z = zone;
+            if (p.length >= 3) try { z = ZoneId.of(p[2]); } catch (RuntimeException e) { /* the market's zone */ }
+            long t = LocalDateTime.parse(p[0] + " " + p[1], f).atZone(z).toEpochSecond();
+            out.add(new double[] {b.open(), b.high(), b.low(), b.close(), b.volume() == null ? 0 : b.volume().value().doubleValue(), t});
+        }
+        return out;
+    }
+
     /** The working order again under its own id with new prices: IBKR changes it in place (only the client that placed it may). */
     @Override
     public synchronized boolean modify(Ord w, double limit, double aux) {

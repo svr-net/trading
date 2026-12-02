@@ -121,6 +121,19 @@ jobs:
           find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; rm -f "$OFM_LEARN_CACHE/.run-start"  # configurations no longer run
           echo "learn cache: $(ls "$OFM_LEARN_CACHE" | grep -c '\.bin$') files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
           { echo '```'; cat report/ofm.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # The live PSAR book's plan (apps/ofm_intraday --plan, its fused kernels): learnt walk-forward on the store's
+      # 5-minute bars (IBKR's, fetched by the bridge after each day's report), with each share's running state after
+      # its last bar; the bridge's 5-minute checks go on from it (ofm_intraday --live). In the store at psar/<MARKET>.json.
+      - name: The PSAR plan for the bridge's 5-minute book (UK, US)
+        if: ${{ matrix.market == 'UK' || matrix.market == 'US' }}
+        run: |
+          set -o pipefail
+          case "$MARKET" in
+            UK) BARS=data/eoddata/intraday/LSE; STAMP=(--stamp-free tools/eoddata/aim.txt);;
+            US) BARS=data/eoddata/intraday/NYSE,data/eoddata/intraday/NASDAQ; STAMP=();;
+          esac
+          mkdir -p data/eoddata/psar
+          { echo '```'; ofm ofm_intraday --market "$MARKET" --bars "$BARS" --capital 5000 --slots 5 "${STAMP[@]}" --plan "data/eoddata/psar/$MARKET.json"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
       # What this run downloaded goes back to svr-net/eod (libgit2: one commit, never forced). Another market's
       # job may push first: this run's changes are made again on top of its commit (a file both updated, the
       # shared series, keeps this run's version, which holds the same days or more).

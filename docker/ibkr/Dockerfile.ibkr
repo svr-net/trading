@@ -4,6 +4,17 @@
 # Built by GitHub (bridge-image.yml); run by the IBKR gateway workflow (bridge-gateway.yml). No keys or
 # settings in the image: the workflow passes them at run time.
 
+# --- The PSAR engine (apps/ofm_intraday: its fused kernels, include/intraday/psar.hpp), static: the bridge's live
+# 5-minute step runs it (ofm_intraday --live), the backtest's own arithmetic. Made only when its checks pass.
+FROM alpine:3.20 AS psar
+RUN apk add --no-cache g++ nlohmann-json
+WORKDIR /src
+COPY include/intraday/ include/intraday/
+COPY include/strategy/backend.hpp include/strategy/
+COPY backends/ backends/
+COPY apps/ofm_intraday.cpp apps/
+RUN g++ -O2 -std=c++17 -static -Iinclude apps/ofm_intraday.cpp backends/*.cpp -o /ofm_intraday -lpthread && /ofm_intraday --check
+
 # --- IBKR's Java API (GPL-3, from IBKR's own installer) and the Java bridge, built on the build machine --------
 FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk AS java
 # Compiled for Java 21: IBKR's current client needs it; IB Gateway's own Java (25 now) runs it.
@@ -14,6 +25,7 @@ RUN curl -fsSL -o /tmp/twsapi.sh "$TWSAPI_URL" \
  && rm /tmp/twsapi.sh
 COPY tools/ibkr/java /src/bridge
 COPY tools/ibkr/java-test /src/check
+COPY --from=psar /ofm_intraday /psar/ofm_intraday
 # IBKR's Java client: its sources (compiled here) or its jar, wherever the installer put them.
 RUN set -e; mkdir -p /build/classes; \
     d=$(find /opt/twsapi -type d -path '*/com/ib/client' 2>/dev/null | head -1); \
@@ -32,13 +44,15 @@ RUN set -e; mkdir -p /build/classes; \
     find /opt/twsapi -maxdepth 4 -iname 'license*' -type f | head -1 | xargs -r -I{} cp {} /build/classes/TWSAPI-LICENSE.txt; \
     javac --release 21 -encoding UTF-8 -cp /build/classes -d /build/classes $(find /src/bridge -name '*.java'); \
     jar --create --file /build/bridge.jar --main-class net.svrnet.bridge.Bridge -C /build/classes .
-# The bridge's checks on a stand-in IBKR (the hold book, the leftovers, the close, the report, the charts): the image is made only when they pass.
+# The bridge's checks on a stand-in IBKR (the hold book, the leftovers, the close, the report, the charts, the PSAR book with the
+# real engine): the image is made only when they pass.
 RUN set -e; mkdir -p /build/check; \
     javac --release 21 -encoding UTF-8 -cp /build/classes -d /build/check $(find /src/check -name '*.java'); \
     java -cp /build/classes:/build/check net.svrnet.bridge.HoldsCheck; \
     java -cp /build/classes:/build/check net.svrnet.bridge.StepsCheck; \
     java -cp /build/classes:/build/check net.svrnet.bridge.ParallelCheck; \
-    java -cp /build/classes:/build/check net.svrnet.bridge.StoreCheck
+    java -cp /build/classes:/build/check net.svrnet.bridge.StoreCheck; \
+    PSAR_BIN=/psar/ofm_intraday java -cp /build/classes:/build/check net.svrnet.bridge.PsarCheck
 
 # IBKR's C++ client sources (with the Intel decimal library it builds with), exported by bridge-image.yml into the
 # private store (vendor/twsapi-cpp) for the C++ bridge.
@@ -112,6 +126,7 @@ FROM scratch
 COPY --from=gateway /rootfs /
 COPY --from=gateway /rootfs-gw /
 COPY --from=java --chmod=644 /build/bridge.jar /app/bridge.jar
+COPY --from=psar --chmod=755 /ofm_intraday /app/ofm_intraday
 COPY --chmod=755 docker/ibkr/ibkr-start.sh /app/ibkr-start.sh
 COPY --chmod=755 docker/ibkr/gateway-run.sh /app/scripts/run.sh
 ARG VERSION=unknown

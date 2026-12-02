@@ -38,7 +38,8 @@ jobs:
       EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
       MARKETS: ${{ vars.AUTO_MARKETS || 'UK,EU' }}
       START: ${{ vars.WINDOW_START || '06:45' }}
-      END: ${{ vars.WINDOW_END || '19:30' }}
+      # to 22:00 London: the US session (14:30-21:00) for the PSAR book's 5-minute checks, and its bars fetched after the report
+      END: ${{ vars.WINDOW_END || '22:00' }}
       SELL: ${{ inputs.sell }}
       PLACE: ${{ inputs.place }}
     steps:

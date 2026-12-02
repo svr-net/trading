@@ -39,10 +39,12 @@
 // the buy's value before costs and the stop's offset) and each share's running state after its last bar.
 // --live: the bridge's 5-minute check (tools/ibkr: Psar.java). In: {"day", "bars": {ticker: [[o,h,l,c,v], ...]} (the
 // day's finished bars), "positions": {ticker: {"sar","ep","af","step","off","applied"}} (applied: the day's bars its
-// SAR has taken), "held": n (slots taken), "skip": [tickers not to buy], "states": true (each share's state, for the checks)}. Out: each position's stop for the next bar
+// SAR has taken), "held": n (slots taken), "buyable": [the tickers that may be bought: their last bar the latest], "states": true
+// (each share's state, for the checks)}. Out: each position's stop for the next bar
 // and its SAR carried over the new bars (sold: its stop reached on a finished bar), and the buys: the shares whose
 // SAR turned up at their last bar (the plan's last bar before the day's first), valued after the round trip, best
-// first, as many as free slots, each with its shares, its stop and its SAR. The same kernels as the backtest.
+// first, as many as free slots, each with its shares, its stop and its SAR; and how near each share's SAR is to
+// turning up ("near", in volatilities). The same kernels as the backtest.
 //
 // State at a point (after a bar's close): the moves over the last 1, 6, 24 and 96 points, each in the share's current
 // 5-minute volatility (times the square root of the points), and that volatility against its longer average. The
@@ -200,10 +202,12 @@ int live(const std::string& planPath, const std::string& inPath, const std::stri
   const auto& periods = plan.at("periods");
   const auto& buy = plan.at("buy");
   const json bars = in.value("bars", json::object()), positions = in.value("positions", json::object());
-  std::set<std::string> skip;
-  for (const auto& t : in.value("skip", json::array())) skip.insert(t.get<std::string>());
+  std::set<std::string> buyable;
+  for (const auto& t : in.value("buyable", json::array())) buyable.insert(t.get<std::string>());
   std::size_t held = in.value("held", std::size_t(0));
-  json out{{"market", market}, {"day", in.value("day", "")}, {"plan", plan.at("day")}, {"positions", json::object()}, {"buys", json::array()}, {"shares", 0}};
+  json out{{"market", market}, {"day", in.value("day", "")}, {"plan", plan.at("day")}, {"positions", json::object()}, {"buys", json::array()}, {"near", json::object()},
+           {"shares", 0}};
+  const std::string planDay = plan.at("day").get<std::string>();
   std::vector<std::pair<double, json>> want;
   for (const auto& [t, sj] : plan.at("shares").items()) {
     State s = stateOf(sj.at("state"));
@@ -236,9 +240,13 @@ int live(const std::string& planPath, const std::string& inPath, const std::stri
       out["positions"][t] = {{"stop", stopLevel(sar, off, s)}, {"sold", sold}, {"sar", z.sar}, {"ep", z.ep}, {"af", z.af}, {"step", z.step}, {"off", off}, {"applied", k}};
       continue;
     }
-    if (skip.count(t) || s.cell < 0 || s.vstate < 0) continue;
+    if (s.cell < 0 || s.vstate < 0) continue;
     const std::size_t P = periods[std::size_t(s.vstate)].get<std::size_t>();
-    if (!s.turn[P]) continue;
+    // how near the SAR is to turning up, in volatilities (down: the reversal level over the close; up: it must turn
+    // down first), for the bridge to fetch the nearest shares first
+    const auto& e = s.series[P];
+    out["near"][t] = (e.up ? 10 + (s.last.c - e.sar) : (e.sar - s.last.c)) / (s.sigma * s.last.c);
+    if (!s.turn[P] || !buyable.count(t) || sj.value("day", "") != planDay) continue;  // a share behind the plan: its state has a gap
     const auto& v = buy[P][std::size_t(s.cell)];
     if (v[0].is_null()) continue;
     const double usual = sj.value("usual", 0.0), frac = std::min(1.0, 0.2 * usual / capital), amount = capital * frac;

@@ -108,6 +108,14 @@ interface Broker {
         return List.of();
     }
 
+    /**
+     * The share's 5-minute bars of the day (yyyy-MM-dd), the one still forming included: open, high, low, close,
+     * volume and the bar's start (epoch seconds; the bars' own time zone, else `zone`). None by default.
+     */
+    default List<double[]> dayBars5(Share s, String day, java.time.ZoneId zone) {
+        return List.of();
+    }
+
     /** Changes a working order in place, its id kept (a bracket's legs stay one-cancels-other): its limit and stop prices. */
     default boolean modify(Ord o, double limit, double aux) {
         return false;
