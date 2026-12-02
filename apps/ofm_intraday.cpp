@@ -1,42 +1,43 @@
-// ofm_intraday: the 5-minute engine. No strategy and no filter. A share's 5-minute bars are one continuous series of
-// points (the close and the night are just a longer step: the next point opens with the gap). At every point, each
-// share's state, and the decision learnt from the real series before it:
-//   held:     the bracket until the next point (a take-profit and a stop, multiples of the share's current 5-minute
-//             volatility from the last price, or none), or sold at the next point's open;
-//   not held: bought at the next point's open (a slot free), with its first bracket, when worth its round trip.
-// The value of each choice counts what the later points can still do (value iteration over the states: a bracket's
-// value is its outcome to the next point plus, when not reached, the value of the state it leads to), so a trade is
-// held for as long as holding is worth more than selling: minutes or days, no fixed period.
+// ofm_intraday: the 5-minute engine. A share's 5-minute bars are one continuous series of points (the close and the
+// night are just a longer step: the next point opens with the gap).
 //
-//   ofm_intraday --market UK --bars DIR[,DIR] [--slots 5] [--capital 6000] [--warmup 60] [--shrink 300]
-//                [--horizon 100] [--refit 5] [--slip 10] [--stamp-free aim.txt] [--json out.json] [--trades out.csv]
+// The indication is the Parabolic SAR (the acceleration's step, up to ten times it; its period, learnt): when it turns up at a
+// point, a buy at the next point's open; the trade's stop is the SAR, moved at every point (every 5-minute check)
+// as it trails the price and speeds up with the trend, plus a learnt offset. Nothing else sells it: no take-profit,
+// no time limit, no close.
 //
-// The backtests (2 Dec 2026, after costs, walk-forward, each order at most a fifth of the share's mean 5-minute traded
-// value): UK (89 shares, 297 days) -8.8% a year with --shrink 300 (421 trades, held 19 points on average, +0.08% a trade
-// before costs against a 0.32% round trip, 414 ended by their stop); with --shrink 1000 or more no buy is worth its
-// round trip. US (537 shares, 941 days) -0.9% (88 trades) with --shrink 300; none with 1000.
+// What is learnt (walk-forward: a past trade counts once its stop has sold it, after that day's close), per state
+// at the turn (a cell):
+//   whether to buy: the past trades' mean after the trade's round trip, shrunk toward 0 (as if --shrink more trades
+//   made 0): bought when positive (IBKR's commissions, taxes and fees at the order's amount and --slip basis points a
+//   side, for the part of the slot the order fills: at most a fifth of the share's mean 5-minute traded value);
+//   the stop's offset from the SAR, in the share's current 5-minute volatility (-1, -0.5, +0.5 or +1; 0: the SAR):
+//   another offset only when it beat the SAR's own stop on the same past trades (a paired t of at least --t), the
+//   one that beat it most; else the SAR. No choice among many noisy estimates: the SAR holds unless shown worse.
+// --learn 0: every turn bought (slots allowing), the SAR as the stop.
+// The SAR's period of risk (its acceleration's step: 0.02 Wilder's, 0.01, 0.005, 0.002, 0.001, 0.0005; slower gives a
+// trade more room and time): the one in use (Wilder's at first) until another's past trades made more after costs for
+// each 5-minute point a slot was held, by a t of at least --t against it (--period i: fixed).
+//
+// The backtests (2 Dec 2026, US 537 shares, after costs; most shares have 5-minute bars only for the last year, so the
+// last 351 days): every turn bought, Wilder's period -96% a year (+0.01% a trade before costs, 0.22% costs); fixed
+// periods 0.002 -2%, 0.001 +29.9% (Sharpe 1.24, 975 trades, +0.43% before costs), 0.0005 -1%: the slow periods earn
+// their costs or near them, but only one of them clearly, so 0.001's figure is partly luck. Learnt period: -12.9% (it
+// moved 0.02 -> 0.005 -> 0.002 -> 0.0005); with the most-per-point choice instead of the clearest +2.3%. UK (89 thin
+// shares): no slow period beats Wilder's, nothing bought with the learnt rule.
+//
+//   ofm_intraday --market UK --bars DIR[,DIR] [--slots 5] [--capital 6000] [--warmup 60] [--shrink 300] [--t 2]
+//                [--period -1] [--window 250] [--learn 1] [--slip 10] [--stamp-free aim.txt] [--json out.json]
+//                [--trades out.csv]
 //
 // State at a point (after a bar's close): the moves over the last 1, 6, 24 and 96 points, each in the share's current
 // 5-minute volatility (times the square root of the points), and that volatility against its longer average. The
 // volatility: an average of each bar's squared log range (Parkinson) and squared gap from the last close, the short one
-// with a half-life of 24 points, the long one of 500. Each state is a cell.
-//
-// What the library holds, per cell (walk-forward: a point's step joins it after the day of its next point closes):
-//   each bracket from the close: the next bar walked along its likely path (an up bar open, low, high, close; a down
-//   bar open, high, low, close; its open reached from the last close, so a gap fills at the open), a stop selling at
-//   its level less the slip; reached: its return; not: the return to the next close and the next state;
-//   each bracket for a buy at the next open: the same from that open;
-//   a sale at the next open: its return from the close.
-// Values (refit every --refit days, --horizon points of look-ahead): Q(cell, bracket) = (the sum of the returns + the
-// sum of the next states' values) / (cases + --shrink), NaN under 30 cases; V(cell) = the best of the sale and the
-// brackets. The sale's cost is the same whenever it comes, so the values carry no costs; a buy must be worth its round
-// trip (IBKR's commissions, taxes and fees at the order's amount, and the spread: --slip basis points a side), for the
-// part of the slot the order fills (at most a fifth of the share's mean 5-minute traded value). A share is not bought
-// again the day it sold.
+// with a half-life of 24 points, the long one of 500. A bar is walked along its likely path (an up bar open, low, high,
+// close; a down bar open, high, low, close; its open reached from the last close, so a gap fills at the open); a stop
+// sells at its level less 0.1 of the volatility.
 #include <algorithm>
-#include <array>
 #include <cmath>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -55,10 +56,14 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-const std::vector<double> LEVELS{0.5, 1.0, 1.5, 2.0, 3.0, 0.0};  // multiples of the 5-minute volatility; 0: none
-constexpr std::size_t NL = 6, NB = NL * NL;                       // brackets: take x stop
 const std::vector<double> E1{-1, 0, 1}, E6{-1, 0, 1}, E24{-1, 0, 1}, E96{-0.7, 0.7}, EV{0.8, 1.25};
 constexpr std::size_t NCELL = 4 * 4 * 4 * 3 * 3;
+const std::vector<double> OFF{0, -1, -0.5, 0.5, 1};  // the stop's offsets from the SAR (volatility); OFF[0]: the SAR
+constexpr std::size_t NO = 5;
+constexpr double SLIP_STOP = 0.1;
+// the SAR's periods: its acceleration's step (up to ten times it); the first is Wilder's, where learning starts
+const std::vector<double> STEPS{0.02, 0.01, 0.005, 0.002, 0.001, 0.0005};
+constexpr std::size_t NP = 6;
 
 [[noreturn]] void die(const std::string& w) {
   std::cerr << "ofm_intraday: " << w << "\n";
@@ -77,7 +82,7 @@ std::vector<std::string> split(const std::string& s, char c) {
   return v;
 }
 
-// The round trip as a share of the amount, a side's spread included.
+// The round trip as a share of the amount, a side's spread included (none: an order that buys nothing).
 double roundTrip(const std::string& m, double amount, double price, bool stampFree, double slipBp) {
   if (!(amount > 0)) return std::numeric_limits<double>::infinity();
   const double sh = price > 0 ? std::max(1.0, std::floor(amount / price)) : 1.0;
@@ -94,55 +99,106 @@ std::size_t bucket(double x, const std::vector<double>& edges) {
   return b;
 }
 
-// A share: its bars as one series, each bar's day (an index into the days), state cell and volatility.
+// The SAR of an up trend: its level, the extreme (highest high) and the acceleration.
+struct Sar {
+  double sar = 0, ep = 0, af = 0, step = 0.02;
+};
+
+// A share: its bars as one series, each bar's day, state, volatility, and the SAR's turns up (with the up trend's
+// SAR after the turning bar).
 struct Share {
   std::string ticker;
   bool stampFree = true;
   std::vector<Bar> bars;
+  std::vector<std::size_t> day;
   std::vector<long> cell;
   std::vector<double> sigma;
+  std::vector<std::vector<char>> turn;  // per period: 1 when the SAR turned up at this bar
+  std::vector<std::vector<Sar>> upAt;   // per period, at a turn: the up trend's SAR, extreme and acceleration after it
   std::map<std::size_t, std::pair<std::size_t, std::size_t>> span;  // day -> its bars [from, to)
   std::map<std::size_t, double> usual;                                // day -> mean 5-minute traded value before it
 };
 
-// The next bar under a bracket (take, stop prices; 0: none): its exit price, or NaN when neither is reached. `from`
-// is where the bar's open is reached from (the last close, or the open itself for a buy at it).
-double walk(const Bar& x, double from, double take, double stop, double slipPx) {
+// Bar k of an open trade (an up trend's SAR carried from bar k - 1): the SAR for bar k, the stop at it plus the
+// offset, the bar walked from `from`; true with the exit price when the stop is reached, else the SAR moved on.
+bool step(const Share& s, std::size_t k, Sar& z, double off, double from, double& exit) {
+  double sar = z.sar + z.af * (z.ep - z.sar);
+  sar = std::min({sar, s.bars[k - 1].l, k >= 2 ? s.bars[k - 2].l : s.bars[k - 1].l});
+  const double sg = s.sigma[k - 1], ref = s.bars[k - 1].c, stop = sar + off * sg * ref;
+  const Bar& x = s.bars[k];
   const double pts[4] = {x.o, x.c >= x.o ? x.l : x.h, x.c >= x.o ? x.h : x.l, x.c};
   for (int p = 0; p < 4; ++p) {
-    const double a = p == 0 ? from : pts[p - 1], b = pts[p];
-    if (stop > 0 && b <= stop) return std::min(a, stop) - slipPx;
-    if (take > 0 && b >= take) return std::max(a, take);
+    const double a = p == 0 ? from : pts[p - 1];
+    if (pts[p] <= stop) {
+      exit = std::min(a, stop) - SLIP_STOP * sg * ref;
+      return true;
+    }
   }
-  return kNaN;
+  z.sar = sar;
+  if (x.h > z.ep) z.ep = x.h, z.af = std::min(10 * z.step, z.af + z.step);
+  return false;
 }
 
-void levels(std::size_t b, double px, double sig, double& take, double& stop) {
-  const std::size_t a = b / NL, c = b % NL;
-  take = LEVELS[a] > 0 ? px * (1 + LEVELS[a] * sig) : 0, stop = LEVELS[c] > 0 ? px * (1 - LEVELS[c] * sig) : 0;
+// A trade from the turn at bar j (bought at bar j + 1's open) with the offset: its return and the bar it sold at;
+// false when the series ends first.
+bool trade(const Share& s, std::size_t p, std::size_t j, double off, double& ret, std::size_t& at) {
+  Sar z = s.upAt[p][j];
+  const double E = s.bars[j + 1].o;
+  double from = E, exit = 0;
+  for (std::size_t k = j + 1; k < s.bars.size(); ++k) {
+    if (step(s, k, z, off, from, exit)) {
+      ret = exit / E - 1, at = k;
+      return true;
+    }
+    from = s.bars[k].c;
+  }
+  return false;
 }
 
-// The library, for holding (brackets from the close) and for buying (brackets from the next open), per cell and
-// bracket: cases, the sum of the returns, and the next states of the cases not reached.
-struct Table {
-  std::vector<float> n, s, next;  // next: (cell * NB + b) * NCELL + cell'
-  Table() : n(NCELL * NB, 0), s(NCELL * NB, 0), next(NCELL * NB * NCELL, 0) {}
+// What is learnt per cell: for each offset the trades, the sum of their returns, and against the SAR's own stop on
+// the same trades the sum and sum of squares of the differences.
+struct Lib {
+  std::vector<double> n, s, d, d2;
+  Lib() : n(NCELL * NO, 0), s(NCELL * NO, 0), d(NCELL * NO, 0), d2(NCELL * NO, 0) {}
+  void add(std::size_t c, const double* r) {
+    for (std::size_t o = 0; o < NO; ++o) {
+      const std::size_t q = c * NO + o;
+      n[q] += 1, s[q] += r[o], d[q] += r[o] - r[0], d2[q] += (r[o] - r[0]) * (r[o] - r[0]);
+    }
+  }
+  // the offset for the cell: the SAR's own unless another beat it by a paired t of at least minT (the most)
+  std::size_t offset(std::size_t c, double minT) const {
+    std::size_t pick = 0;
+    double top = 0;
+    for (std::size_t o = 1; o < NO; ++o) {
+      const std::size_t q = c * NO + o;
+      if (n[q] < 30) continue;
+      const double m = d[q] / n[q], sd = std::sqrt(std::max(0.0, (d2[q] - n[q] * m * m) / (n[q] - 1))), t = sd > 0 ? m / (sd / std::sqrt(n[q])) : 0;
+      if (t >= minT && m > top) top = m, pick = o;
+    }
+    return pick;
+  }
 };
 
 struct Pos {
   std::size_t share = SIZE_MAX;  // SIZE_MAX: none
-  double entry = 0, frac = 1, cost = 0, mark = 0, take = 0, stop = 0;
-  std::size_t bracket = NB - 1, points = 0;
-  bool buying = false, selling = false;  // at the next bar's open
+  double entry = 0, frac = 1, cost = 0, mark = 0, off = 0;
+  Sar z;
+  std::size_t period = 0;
+  bool buying = false;  // at the next bar's open
   std::string bought;
+  std::size_t points = 0;
 };
 
 }  // namespace
 
 int main(int argc, char** argv) {
   std::string market = "UK", barsDirs, stampPath, jsonOut, tradesOut;
-  std::size_t slots = 5, warmup = 60, horizon = 100, refit = 5;
-  double capital = 6000, slipBp = 10, slipStop = 0.1, shrink = 300;
+  std::size_t slots = 5, warmup = 60;
+  double capital = 6000, slipBp = 10, shrink = 300, minT = 2;
+  long force = -1;
+  std::size_t window = 250;
+  bool learnOn = true;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     const auto next = [&]() -> std::string { if (i + 1 >= argc) die("missing value for " + a); return argv[++i]; };
@@ -151,10 +207,12 @@ int main(int argc, char** argv) {
     else if (a == "--slots") slots = std::size_t(std::atoi(next().c_str()));
     else if (a == "--capital") capital = std::atof(next().c_str());
     else if (a == "--warmup") warmup = std::size_t(std::atoi(next().c_str()));
-    else if (a == "--horizon") horizon = std::size_t(std::atoi(next().c_str()));
-    else if (a == "--refit") refit = std::size_t(std::max(1, std::atoi(next().c_str())));
     else if (a == "--slip") slipBp = std::atof(next().c_str());
     else if (a == "--shrink") shrink = std::atof(next().c_str());
+    else if (a == "--t") minT = std::atof(next().c_str());
+    else if (a == "--period") force = std::atol(next().c_str());  // the SAR's period (an index into STEPS), not learnt
+    else if (a == "--window") window = std::size_t(std::atoi(next().c_str()));
+    else if (a == "--learn") learnOn = next() != "0";
     else if (a == "--stamp-free") stampPath = next();
     else if (a == "--json") jsonOut = next();
     else if (a == "--trades") tradesOut = next();
@@ -224,13 +282,14 @@ int main(int argc, char** argv) {
         s.usual[di] = t / double(vals.size());
       }
       // a gap of more than half (a split, a data error): the series starts again
-      if (!s.bars.empty() && std::fabs(std::log(bars.front().o / s.bars.back().c)) > 0.5) s.bars.clear(), s.span.clear();
+      if (!s.bars.empty() && std::fabs(std::log(bars.front().o / s.bars.back().c)) > 0.5) s.bars.clear(), s.day.clear(), s.span.clear();
       s.span[di] = {s.bars.size(), s.bars.size() + bars.size()};
-      for (const auto& b : bars) s.bars.push_back(b), vals.push_back(b.v * b.c * money);
+      for (const auto& b : bars) s.bars.push_back(b), s.day.push_back(di), vals.push_back(b.v * b.c * money);
       if (vals.size() > 4000) vals.erase(vals.begin(), vals.begin() + long(vals.size() - 4000));
     }
-    // the volatility and the state at each point (only what is known at its close)
     const std::size_t n = s.bars.size();
+    if (n <= 200) continue;
+    // the volatility and the state at each point (only what is known at its close)
     s.sigma.assign(n, kNaN), s.cell.assign(n, -1);
     const double aS = 1 - std::pow(0.5, 1.0 / 24), aL = 1 - std::pow(0.5, 1.0 / 500), k4 = 1 / (4 * std::log(2.0));
     double vs = 0, vl = 0;
@@ -245,142 +304,139 @@ int main(int argc, char** argv) {
       const double reg = std::sqrt(std::max(vs, 1e-12) / std::max(vl, 1e-12));
       s.cell[j] = long((((bucket(mv(1), E1) * 4 + bucket(mv(6), E6)) * 4 + bucket(mv(24), E24)) * 3 + bucket(mv(96), E96)) * 3 + bucket(reg, EV));
     }
-    if (n > 200) shares.push_back(std::move(s));
+    // the series' SAR (Wilder), both ways, at each period, to find its turns up
+    s.turn.assign(NP, std::vector<char>(n, 0)), s.upAt.assign(NP, std::vector<Sar>(n));
+    for (std::size_t p = 0; p < NP; ++p) {
+      const double st = STEPS[p];
+      bool up = s.bars[1].c >= s.bars[0].c;
+      double sar = up ? s.bars[0].l : s.bars[0].h, ep = up ? s.bars[1].h : s.bars[1].l, af = st;
+      for (std::size_t j = 2; j < n; ++j) {
+        const Bar& b = s.bars[j];
+        double nx = sar + af * (ep - sar);
+        if (up) {
+          nx = std::min({nx, s.bars[j - 1].l, s.bars[j - 2].l});
+          if (b.l < nx) up = false, sar = ep, ep = b.l, af = st;
+          else { sar = nx; if (b.h > ep) ep = b.h, af = std::min(10 * st, af + st); }
+        } else {
+          nx = std::max({nx, s.bars[j - 1].h, s.bars[j - 2].h});
+          if (b.h > nx) {
+            up = true, sar = ep, ep = b.h, af = st;
+            s.turn[p][j] = 1, s.upAt[p][j] = Sar{sar, ep, af, st};
+          } else { sar = nx; if (b.l < ep) ep = b.l, af = std::min(10 * st, af + st); }
+        }
+      }
+    }
+    shares.push_back(std::move(s));
   }
   std::fprintf(stdout, "intraday: %s, %zu shares, %zu days (%s .. %s)\n", market.c_str(), shares.size(), days.size(), days.front().c_str(), days.back().c_str());
 
-  Table hold, buy;
-  std::vector<float> gn(NCELL, 0), gs(NCELL, 0);  // the sale at the next open
-  std::vector<double> V(NCELL, 0), Q(NCELL * NB, kNaN), QB(NCELL * NB, kNaN), VS(NCELL, 0);
-  // a point's step (j -> j + 1) into the library
-  const auto learn = [&](const Share& s, std::size_t j) {
-    const long c0 = s.cell[j], c1 = s.cell[j + 1];
-    if (c0 < 0 || c1 < 0) return;
-    const Bar &a = s.bars[j], &x = s.bars[j + 1];
-    const double sg = s.sigma[j];
-    gn[std::size_t(c0)] += 1, gs[std::size_t(c0)] += float(x.o / a.c - 1);
-    for (std::size_t b = 0; b < NB; ++b)
-      for (int t = 0; t < 2; ++t) {
-        Table& T = t == 0 ? hold : buy;
-        const double P = t == 0 ? a.c : x.o;
-        double tk, sl;
-        levels(b, P, sg, tk, sl);
-        const double out = walk(x, P, tk, sl, slipStop * sg * P);
-        const std::size_t q = std::size_t(c0) * NB + b;
-        T.n[q] += 1;
-        if (std::isfinite(out)) T.s[q] += float(out / P - 1);
-        else T.s[q] += float(x.c / P - 1), T.next[q * NCELL + std::size_t(c1)] += 1;
+  // every turn's trades (each offset), to join the library after the day the last of them sold
+  struct Done { std::size_t period, cell; double r[NO], net, points; };  // net: the SAR's own stop after the round trip (NaN: no size), held `points`
+  std::vector<std::vector<Done>> release(days.size());
+  for (const auto& s : shares)
+    for (std::size_t p = 0; p < NP; ++p)
+      for (std::size_t j = 0; j + 1 < s.bars.size(); ++j) {
+        if (!s.turn[p][j] || s.cell[j] < 0) continue;
+        Done x;
+        x.period = p, x.cell = std::size_t(s.cell[j]), x.net = kNaN;
+        std::size_t last = 0, at = 0;
+        bool all = true;
+        for (std::size_t o = 0; o < NO && all; ++o) {
+          all = trade(s, p, j, OFF[o], x.r[o], at), last = std::max(last, at);
+          if (o == 0) x.points = double(at - j);
+        }
+        if (!all) continue;
+        const auto u = s.usual.find(s.day[j]);
+        if (u != s.usual.end()) {
+          const double cost = roundTrip(market, capital * std::min(1.0, 0.2 * u->second / capital), s.bars[j].c, s.stampFree, slipBp);
+          if (std::isfinite(cost)) x.net = x.r[0] - cost;
+        }
+        release[s.day[last]].push_back(x);
       }
-  };
-  // the values: value iteration over the states (the next states kept sparse)
-  const auto fit = [&]() {
-    std::vector<std::vector<std::pair<std::uint32_t, float>>> rows(NCELL * NB), rowsB(NCELL * NB);
-    for (std::size_t q = 0; q < NCELL * NB; ++q)
-      for (std::size_t c = 0; c < NCELL; ++c) {
-        if (hold.next[q * NCELL + c] > 0) rows[q].push_back({std::uint32_t(c), hold.next[q * NCELL + c]});
-        if (buy.next[q * NCELL + c] > 0) rowsB[q].push_back({std::uint32_t(c), buy.next[q * NCELL + c]});
-      }
-    for (std::size_t c = 0; c < NCELL; ++c) VS[c] = gn[c] >= 30 ? gs[c] / (gn[c] + shrink) : 0;
-    V = VS;
-    for (std::size_t it = 0; it < horizon; ++it) {
-      std::vector<double> W = VS;
-      for (std::size_t q = 0; q < NCELL * NB; ++q) {
-        if (hold.n[q] < 30) { Q[q] = kNaN; continue; }
-        double t = hold.s[q];
-        for (const auto& [c, k] : rows[q]) t += k * V[c];
-        Q[q] = t / (hold.n[q] + shrink);
-        W[q / NB] = std::max(W[q / NB], Q[q]);
-      }
-      V.swap(W);
+  // the period (of risk): the one in use (Wilder's at first) until another's trades of the last --window days made more
+  // after costs for each point a slot was held (the sum of their results over the sum of their points), by a t of at
+  // least --t against it; of those, the clearest (the highest t), which is then the one in use
+  struct Seen { std::size_t day; double net, points; };
+  std::vector<std::vector<Seen>> recent(NP);
+  std::size_t inUse = 0;
+  const auto choose = [&](std::size_t di) -> std::size_t {
+    if (force >= 0) return std::size_t(force);
+    double m[NP], v[NP], k[NP];
+    for (std::size_t p = 0; p < NP; ++p) {
+      auto& r = recent[p];
+      r.erase(r.begin(), std::find_if(r.begin(), r.end(), [&](const Seen& x) { return x.day + window > di; }));
+      double sn = 0, sp = 0;
+      for (const auto& x : r) sn += x.net, sp += x.points;
+      k[p] = double(r.size()), m[p] = sp > 0 ? sn / sp : 0;
+      double e = 0;  // the ratio's variance (delta method)
+      for (const auto& x : r) e += (x.net - m[p] * x.points) * (x.net - m[p] * x.points);
+      v[p] = sp > 0 ? e / (sp * sp) : 0;
     }
-    for (std::size_t q = 0; q < NCELL * NB; ++q) {
-      if (buy.n[q] < 30) { QB[q] = kNaN; continue; }
-      double t = buy.s[q];
-      for (const auto& [c, k] : rowsB[q]) t += k * V[c];
-      QB[q] = t / (buy.n[q] + shrink);
+    const std::size_t u = inUse;
+    double top = minT;
+    for (std::size_t p = 0; p < NP; ++p) {
+      if (p == u || k[p] < 100 || k[u] < 100) continue;
+      const double t = (m[p] - m[u]) / std::sqrt(v[p] + v[u] + 1e-30);
+      if (t >= top) top = t, inUse = p;
     }
+    return inUse;
   };
 
+  std::vector<Lib> libs(NP);
   std::vector<Pos> open;
+  std::vector<std::size_t> used(NP, 0);
   std::vector<double> daily;
   std::ofstream tl;
-  if (!tradesOut.empty()) tl.open(tradesOut), tl << "ticker,bought,sold,why,entry,exit,frac,ret,cost,points\n";
-  std::size_t nTrades = 0, nWin = 0, nMoves = 0;
-  double sumRet = 0, sumPoints = 0;
+  if (!tradesOut.empty()) tl.open(tradesOut), tl << "ticker,bought,sold,entry,exit,frac,ret,cost,offset,points\n";
+  std::size_t nTrades = 0, nWin = 0, nOff = 0;
+  double sumRet = 0, sumGross = 0, sumCost = 0, sumPoints = 0;
   for (std::size_t di = 0; di < days.size(); ++di) {
     const bool trading = di >= warmup;
-    if (trading && (di - warmup) % refit == 0) fit();
+    const std::size_t P = choose(di);
+    const Lib& lib = libs[P];
+    if (trading) ++used[P];
     double dayRet = 0;
     std::set<std::size_t> soldToday;
     std::map<std::size_t, std::size_t> heldOf;
     for (std::size_t p = 0; p < open.size(); ++p) if (open[p].share != SIZE_MAX) heldOf[open[p].share] = p;
-    const auto sell = [&](std::size_t p, double px, const std::string& why) {
+    const auto sell = [&](std::size_t p, double px) {
       Pos& q = open[p];
       const double r = px / q.entry - 1;
       dayRet += ((px / q.mark - 1) - q.cost) * q.frac / double(slots);
-      ++nTrades, nWin += r - q.cost > 0, sumRet += r - q.cost, sumPoints += double(q.points);
-      if (tl) tl << shares[q.share].ticker << ',' << q.bought << ',' << days[di] << ',' << why << ',' << q.entry << ',' << px << ',' << q.frac << ',' << r << ',' << q.cost << ',' << q.points << '\n';
+      ++nTrades, nWin += r - q.cost > 0, sumRet += r - q.cost, sumGross += r, sumCost += q.cost, sumPoints += double(q.points);
+      if (tl) tl << shares[q.share].ticker << ',' << q.bought << ',' << days[di] << ',' << q.entry << ',' << px << ',' << q.frac << ',' << r << ',' << q.cost << ',' << q.off << ',' << q.points << '\n';
       soldToday.insert(q.share), heldOf.erase(q.share);
       q.share = SIZE_MAX;
     };
-    // the day's points in time order: each share's k-th bar of the day together
     std::size_t most = 0;
     for (const auto& s : shares) {
       const auto it = s.span.find(di);
       if (it != s.span.end()) most = std::max(most, it->second.second - it->second.first);
     }
-    for (std::size_t k = 0; k < most && trading; ++k) {
+    for (std::size_t k = 0; k < most && trading; ++k) {  // the day's points: each share's k-th bar together
       std::vector<std::pair<double, std::size_t>> want;  // value, share
       for (std::size_t si = 0; si < shares.size(); ++si) {
         const Share& s = shares[si];
         const auto sp = s.span.find(di);
         if (sp == s.span.end() || sp->second.first + k >= sp->second.second) continue;
-        const std::size_t j = sp->second.first + k;  // this point's bar
-        const Bar& x = s.bars[j];
+        const std::size_t j = sp->second.first + k;
         const auto h = heldOf.find(si);
-        if (h != heldOf.end() && j > 0) {  // the bar acts on the open trade
+        if (h != heldOf.end() && j > 0) {  // the 5-minute check: the stop moved with the SAR, the bar walked
           Pos& q = open[h->second];
           ++q.points;
-          const double P = q.buying ? x.o : s.bars[j - 1].c;
-          if (q.selling) {
-            sell(h->second, x.o, "sold");
-            continue;
-          }
-          if (q.buying) q.buying = false, q.entry = q.mark = x.o, q.bought = days[di], levels(q.bracket, x.o, s.sigma[j - 1], q.take, q.stop);
-          const double out = walk(x, P, q.take, q.stop, slipStop * s.sigma[j - 1] * P);
-          if (std::isfinite(out)) {
-            sell(h->second, out, out >= P ? "take" : "stop");
-            continue;
-          }
+          double from = s.bars[j - 1].c, exit = 0;
+          if (q.buying) q.buying = false, q.entry = q.mark = from = s.bars[j].o, q.bought = days[di];
+          if (step(s, j, q.z, q.off, from, exit)) sell(h->second, exit);
+          continue;
         }
-        const long c = s.cell[j];
-        if (c < 0 || j + 1 >= s.bars.size()) continue;
-        const auto h2 = heldOf.find(si);
-        if (h2 != heldOf.end()) {  // held: the next bracket, or sold at the next open
-          Pos& q = open[h2->second];
-          double best = -1e300;
-          std::size_t bb = NB - 1;
-          for (std::size_t b = 0; b < NB; ++b) {
-            const double v = Q[std::size_t(c) * NB + b];
-            if (std::isfinite(v) && v > best) best = v, bb = b;
-          }
-          if (best == -1e300 || VS[std::size_t(c)] > best) {
-            q.selling = true;
-            continue;
-          }
-          nMoves += bb != q.bracket;
-          q.bracket = bb;
-          levels(bb, x.c, s.sigma[j], q.take, q.stop);
-        } else if (!soldToday.count(si) && s.usual.count(di)) {
-          double best = -1e300;
-          for (std::size_t b = 0; b < NB; ++b) {
-            const double v = QB[std::size_t(c) * NB + b];
-            if (std::isfinite(v)) best = std::max(best, v);
-          }
-          const double frac = std::min(1.0, 0.2 * s.usual.at(di) / capital);
-          const double cost = roundTrip(market, capital * frac, x.c, s.stampFree, slipBp);
-          if (best - cost > 0) want.emplace_back(best - cost, si);
-        }
+        if (h != heldOf.end() || !s.turn[P][j] || s.cell[j] < 0 || j + 1 >= s.bars.size() || soldToday.count(si) || !s.usual.count(di)) continue;
+        const double frac = std::min(1.0, 0.2 * s.usual.at(di) / capital);
+        const double cost = roundTrip(market, capital * frac, s.bars[j].c, s.stampFree, slipBp);
+        if (!std::isfinite(cost)) continue;
+        if (!learnOn) { want.emplace_back(0, si); continue; }
+        const std::size_t c = std::size_t(s.cell[j]), o = lib.offset(c, minT), q = c * NO + o;
+        const double value = lib.s[q] / (lib.n[q] + shrink) - cost;
+        if (value > 0) want.emplace_back(value, si);
       }
       std::sort(want.rbegin(), want.rend());
       for (const auto& [v, si] : want) {
@@ -390,19 +446,16 @@ int main(int argc, char** argv) {
         Pos q;
         q.share = si, q.buying = true, q.frac = std::min(1.0, 0.2 * s.usual.at(di) / capital);
         q.cost = roundTrip(market, capital * q.frac, s.bars[j].c, s.stampFree, slipBp);
-        double best = -1e300;
-        for (std::size_t b = 0; b < NB; ++b) {
-          const double w = QB[std::size_t(s.cell[j]) * NB + b];
-          if (std::isfinite(w) && w > best) best = w, q.bracket = b;
-        }
+        q.z = s.upAt[P][j], q.period = P;
+        q.off = learnOn ? OFF[lib.offset(std::size_t(s.cell[j]), minT)] : 0;
+        nOff += q.off != 0;
         std::size_t p = 0;
         while (p < open.size() && open[p].share != SIZE_MAX) ++p;
         if (p == open.size()) open.push_back(q); else open[p] = q;
         heldOf[si] = p;
       }
     }
-    // the day's end: open trades marked at their last close
-    for (auto& q : open) {
+    for (auto& q : open) {  // the day's end: open trades marked at their last close
       if (q.share == SIZE_MAX || q.buying) continue;
       const auto sp = shares[q.share].span.find(di);
       if (sp == shares[q.share].span.end()) continue;
@@ -410,22 +463,23 @@ int main(int argc, char** argv) {
       dayRet += (c / q.mark - 1) * q.frac / double(slots), q.mark = c;
     }
     if (trading) daily.push_back(dayRet);
-    // the day's steps into the library (each step whose next point is today's)
-    for (std::size_t si = 0; si < shares.size(); ++si) {
-      const auto sp = shares[si].span.find(di);
-      if (sp == shares[si].span.end()) continue;
-      for (std::size_t j = std::max<std::size_t>(sp->second.first, 1); j < sp->second.second; ++j) learn(shares[si], j - 1);
+    for (const auto& x : release[di]) {  // the trades sold by today's close
+      libs[x.period].add(x.cell, x.r);
+      if (std::isfinite(x.net)) recent[x.period].push_back({di, x.net, std::max(1.0, x.points)});
     }
   }
   double w = 0, s1 = 0, s2 = 0, peak = 0, dd = 0;
   for (double x : daily) w += std::log1p(std::max(-0.99, x)), s1 += x, s2 += x * x, peak = std::max(peak, w), dd = std::max(dd, 1 - std::exp(w - peak));
   const double n = double(daily.size()), mean = n ? s1 / n : 0, sd = n ? std::sqrt(std::max(0.0, s2 / n - mean * mean)) : 0;
   const double annual = n ? std::expm1(w * 252.0 / n) : 0, sharpe = sd > 0 ? mean / sd * std::sqrt(252.0) : 0;
+  const double nt = double(std::max<std::size_t>(1, nTrades));
   std::printf("intraday: %zu trading days after a %zu-day warm-up, %zu slots of %.0f: %+.1f%% a year, Sharpe %.2f, max drawdown %.1f%%, after costs\n", daily.size(), warmup,
               slots, capital, 100 * annual, sharpe, 100 * dd);
-  std::printf("intraday: %zu trades (%.1f a day, held %.0f points on average), %.0f%% gained after costs, %+.3f%% a trade after costs; %zu bracket changes\n", nTrades,
-              n ? double(nTrades) / n : 0.0, nTrades ? sumPoints / double(nTrades) : 0.0, nTrades ? 100.0 * double(nWin) / double(nTrades) : 0.0,
-              nTrades ? 100 * sumRet / double(nTrades) : 0.0, nMoves);
+  std::printf("intraday: %zu trades (%.1f a day, held %.0f points), %.0f%% gained after costs; a trade %+.3f%% before costs, %.3f%% costs, %+.3f%% after; %zu with a learnt offset\n",
+              nTrades, n ? double(nTrades) / n : 0.0, sumPoints / nt, 100.0 * double(nWin) / nt, 100 * sumGross / nt, 100 * sumCost / nt, 100 * sumRet / nt, nOff);
+  std::printf("intraday: the SAR's period (acceleration step) by days traded:");
+  for (std::size_t p = 0; p < NP; ++p) std::printf(" %g: %zu", STEPS[p], used[p]);
+  std::printf("\n");
   if (!jsonOut.empty()) {
     nlohmann::ordered_json j{{"market", market}, {"days", daily.size()}, {"annual", annual}, {"sharpe", sharpe}, {"maxDrawdown", dd}, {"trades", nTrades}};
     std::ofstream(jsonOut) << j.dump(1);
