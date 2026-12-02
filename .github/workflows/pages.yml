@@ -1,6 +1,6 @@
 name: Pages
 
-# Publishes the page (web/ and the published scans) to GitHub Pages; the checks ran on the pull request.
+# Publishes the trading desk (web/ and the published scans) to GitHub Pages; the checks ran on the pull request.
 on:
   push:
     branches: [main]
@@ -38,8 +38,8 @@ jobs:
       - name: Version the scripts by the commit
         run: |
           V="${GITHUB_SHA::12}"
-          sed -i "s|app.js?v=[^\"]*|app.js?v=$V|" site/index.html
-          grep -o 'app.js?v=[^"]*' site/index.html
+          sed -i "s|desk.js?v=[^\"]*|desk.js?v=$V|" site/index.html
+          grep -o 'desk.js?v=[^"]*' site/index.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -12,7 +12,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   growth together on the same futures, less 0.5 times its expected shortfall (the tail priced). Each trade's buy and
   bracket (take-profit and stop) are learnt on the same futures. Everything is after the broker's costs.
 - **Back ends (`backends/*.cpp`):** they decide how the fused kernels and the per-share loops run. `serial` uses one
-  thread and is the WebAssembly build's back end; `threads` uses every CPU thread and is the default. All back ends
+  thread; `threads` uses every CPU thread and is the default. All back ends
   give identical results, and the checks enforce that.
 - **Fused kernels (`include/strategy/kernels.hpp`):** one sweep per share computes the carried-forward close, the log
   return, the 60-session volatility, the 20-bar median traded value and the first bar.
@@ -39,7 +39,6 @@ It confirms that:
 - every back end gives the same results;
 - the final orders are sorted by expected return, with their costs.
 
-`tools/check/wasm_same.mjs` checks that the WebAssembly build gives the native results.
 
 ## The nested Monte Carlo and its neural overlay
 
@@ -95,13 +94,9 @@ from `bridge-image.yml`). It places each market's book at IBKR: buys in the open
 morning sells at the open what the strategy dropped (the orders file's `updates`). A position with no exit
 level (`exitAbove: null`) is held until the strategy drops it. See [docs/ibkr.md](docs/ibkr.md).
 
-## The Lab (WebAssembly)
+## The trading desk (`web/`)
 
-`docker/wasm/Dockerfile` builds the engine with every strategy and the serial back end to WebAssembly, in
-cached layers. The pinned Emscripten toolchain is built once; the engine's sources are the only layer a
-strategy change rebuilds. It is built with `-O3 -flto -msimd128`. The page's **Lab** runs it in a Web Worker on
-the bars from the bridge (the prices stay on the device), with a choice of strategy.
-
-Locally: `docker buildx build -f docker/wasm/Dockerfile --target out --output type=local,dest=web/lab .`
+The page is the trading desk alone (`web/index.html`): the IBKR account, each market's session and day, the next
+session's trades and the history, read from svr-net/eod with your GitHub token (kept in the browser only).
 
 Research only, not investment advice.

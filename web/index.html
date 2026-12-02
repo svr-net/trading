@@ -3,90 +3,85 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Daily Trades</title>
+<title>Trading Desk</title>
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="style.css?v=85">
+<link rel="stylesheet" href="style.css?v=84">
+<link rel="stylesheet" href="desk.css?v=3">
 </head>
-<body>
-<div class="wrap">
-  <header>
-    <div class="eyebrow">Automatic same-day trades with Interactive Brokers</div>
-    <div class="topbar">
-      <h1>Daily Trades</h1>
-      <div class="menu">
-        <button type="button" id="menu-toggle" aria-expanded="false" aria-controls="menu-list"><span class="burger" aria-hidden="true">☰</span> <span id="menu-current">Orders</span></button>
-        <nav class="views" id="menu-list" aria-label="Sections" hidden>
-          <a class="menu-link" href="desk.html"><b>Trading desk</b><small>Your account and trading: today, every market, history (from svr-net/eod)</small></a>
-          <button type="button" data-view="orders"><b>Orders</b><small>The model's next-session picks, why, and their chances</small></button>
-          <button type="button" data-view="backtest"><b>Backtest</b><small>How the strategy did in the past</small></button>
-          <a class="menu-link" href="lab.html"><b>Lab</b><small>Run the strategies on this device, on IBKR's bars from svr-net/eod</small></a>
-          <button type="button" data-view="about"><b>About</b><small>How it works</small></button>
-        </nav>
-      </div>
+<body class="desk">
+<div class="desk-wrap">
+  <header class="desk-top">
+    <div class="desk-brand">
+      <h1>Trading desk</h1>
+      <span class="pill" id="conn" data-state="unknown">Connecting…</span>
     </div>
-    <div id="header-market-slot"></div>
-    <div class="market-switch" role="tablist" aria-label="Market">
-      <button type="button" role="tab" id="mk-uk" data-market="uk" aria-selected="true">UK</button>
-      <button type="button" role="tab" id="mk-eu" data-market="eu" aria-selected="false" title="Paris, Brussels, Lisbon, Madrid, Frankfurt">EU</button>
-      <button type="button" role="tab" id="mk-us" data-market="us" aria-selected="false">US</button>
-      <button type="button" role="tab" id="mk-apac" data-market="apac" aria-selected="false" title="Australia (ASX), Singapore (SGX)">APAC</button>
-      <button type="button" role="tab" id="mk-index" data-market="index" aria-selected="false" title="UCITS index ETFs on Xetra, in euros: world, regional, country and sector indices">INDEX</button>
-      <button type="button" role="tab" id="mk-forex" data-market="forex" aria-selected="false" title="Currency pairs: research only, never traded">FOREX</button>
+    <div class="menu">
+      <button type="button" id="menu-toggle" aria-expanded="false" aria-controls="menu-list"><span class="burger" aria-hidden="true">☰</span> <span id="menu-current">Today</span></button>
+      <nav class="views" id="menu-list" aria-label="Sections" hidden>
+        <button type="button" data-view="today"><b>Today</b><small>The account, every market's day and the next session's trades</small></button>
+        <button type="button" data-view="history"><b>History</b><small>What was bought and sold, day by day, against the model</small></button>
+        <button type="button" id="settings-open"><b>Data</b><small>Your GitHub token: the desk's data is in svr-net/eod</small></button>
+      </nav>
     </div>
   </header>
 
-  <section class="view" id="view-orders" aria-labelledby="trades-title">
-    <div class="summary" id="summary"></div>
-    <h2 id="trades-title">Orders for the next trading day</h2>
-    <p class="muted" id="asof">Loading…</p>
-    <div class="table-scroll"><table id="plan"></table></div>
-    <p class="hint" id="planhint"><b>Buy at</b>: below the last close; the order buys only if the share dips that far. <b>Stop</b>: a safety stop from the buy price, at a fall the share makes only on a rare day; the share is sold if it falls that far, otherwise at the close, so nothing is held overnight (<b>Target</b>, when shown: sold early if it rises that far). <b>Expected gain</b>: from the buy price, what similar past orders that bought actually made on average after all costs. <span id="odds"></span></p>
-    <div id="tech" hidden>
-      <h2 id="tech-title">Technical screen</h2>
-      <p class="muted small" id="tech-note"></p>
-      <div class="table-scroll"><table id="tech-screen"></table></div>
-      <details><summary>What each signal has been worth</summary><div class="table-scroll"><table id="tech-events"></table></div></details>
-    </div>
-  </section>
+  <div class="watch-alert" id="alerts" hidden></div>
 
+  <div id="v-today">
 
-  <section class="view" id="view-backtest" hidden aria-labelledby="past-title">
-    <h2 id="past-title">How the strategy did in the past</h2>
-    <div class="verdict" id="verdict"></div>
-    <div class="chart"><canvas id="chart" height="300" aria-label="Growth of 1 for the strategy's book"></canvas><div class="legend" id="legend"></div></div>
-    <h3>Last 20 days</h3>
-    <div class="table-scroll"><table id="recent"></table></div>
-    <h3>The strategy</h3>
-    <div class="table-scroll"><table id="sidebyside"></table></div>
-    <p class="hint" id="sidebyside-hint">The market's strategy (config/markets.json) and its backtest; <b>Tracked</b>: the strategy's own daily results since the page began tracking it.</p>
-    <p class="hint">A simulation of the strategy's book over the past years, every decision made only from what was known at the time, <b>before any cost</b> (the costs come off the next day's orders only). It is likely optimistic: the share lists are today's (companies that failed are missing), and no commission or tax is taken. Your own results are what counts.</p>
-  </section>
+  <section class="tiles desk-tiles" id="account" aria-label="Account"></section>
 
+  <section class="markets" id="markets" aria-label="Markets"></section>
 
+  <main class="desk-grid">
+    <section class="card" aria-labelledby="pos-title">
+      <div class="card-head"><h2 id="pos-title">Positions</h2><span class="muted small" id="pos-note"></span></div>
+      <div class="table-scroll"><table id="positions"></table></div>
+    </section>
 
-  <section class="view" id="view-about" hidden aria-labelledby="about-title">
-    <h2 id="about-title">How it works</h2>
-    <p class="hint"><b>The strategies.</b> Every evening, after each market's close, the strategy engine runs the market's strategy on its most traded shares' daily bars. The strategies are daily, from the research on short-horizon returns: <i>RSI(2) pullbacks</i> in an uptrend (Connors and Alvarez 2009), <i>internal bar strength</i> (closes near the day's low; Pagonidis 2013), <i>daily residual reversal</i> (Lehmann 1990; Nagel 2012), <i>volume reversal</i> (Conrad, Hameed and Niden 1994), the <i>high-volume return premium</i> (Gervais, Kaniel and Mingelgrin 2001), the <i>turn of the month</i> (McConnell and Xu 2008) and the <i>20-day breakout</i>. Each is its own file in the engine and is chosen per market; the shares, prices and positions are the same for all.</p>
-    <p class="hint"><b>The book.</b> A market's book holds a few positions of equal size. After every close the strategy scores the shares and the highest scores are the ones to hold. A share it no longer wants is sold at the next open; one it wants and does not hold is bought in the next opening auction, at most a little above the last close, and tried again the next morning if the open was higher. Every position has a Parabolic SAR stop at IBKR (Wilder 1978): it starts under the lows before the buy and rises each day with the price; a share stopped out is bought back once its SAR turns up again, while the strategy still wants it. The bridge on your NAS places this at Interactive Brokers (a paper account for now) and records the fills; Results compares them with the backtest.</p>
-    <p class="hint"><b>Costs and money.</b> No cost enters the strategies, the backtests or the split of the money: they are judged on what the market did. Interactive Brokers' commissions, UK stamp duty (the UK trades AIM shares, which pay none) and the European taxes are applied only at the end, to the next day's order list: each order's expected return after its own costs, and one expected to lose after them is not placed. The orders are sized to their costs: a market's money goes over fewer, larger trades when the broker's minimums would eat a small one. The account's limit is split over the markets by their backtested records and their outlook, at most half to one market, and on paper at least 15% each. Prices are not published under the data licence.</p>
-    <p class="hint"><b>How far to trust a backtest.</b> The shares come from the data store, which holds shares listed today: most that collapsed or were delisted since 2018 are missing, so a share strategy's backtest overstates. Each scan therefore also runs the strategy's opposite picks on the same shares and book. The gap between the two, shown as <i>the strategy's own edge</i>, is the part to expect; what the opposite picks also make comes from the list. The universe is each day's most traded shares as of that day, and a bar with an impossible low or high is dropped, its last real close rolled over it.</p>
-    <footer>Research tool, not investment advice.</footer>
+    <section class="card" aria-labelledby="mkt-title">
+      <div class="card-head"><h2 id="mkt-title">Market</h2><span class="muted small" id="mkt-note"></span></div>
+      <h3>Today</h3>
+      <div class="table-scroll"><table id="today"></table></div>
+      <h3>Next session</h3>
+      <p class="muted small" id="next-note"></p>
+      <div class="table-scroll"><table id="next"></table></div>
+    </section>
+
+    <section class="card wide" id="chart-card" hidden aria-labelledby="chart-title">
+      <div class="card-head"><h2 id="chart-title">Chart</h2><button type="button" class="ghost" id="chart-close">Close</button></div>
+      <canvas id="chart" height="320"></canvas>
+      <p class="muted small" id="chart-note"></p>
+    </section>
+
+    <section class="card wide" aria-labelledby="log-title">
+      <div class="card-head"><h2 id="log-title">Activity</h2></div>
+      <ol class="log" id="log"></ol>
+    </section>
+  </main>
+  </div>
+
+  <section id="v-history" class="card" hidden aria-labelledby="hist-title">
+    <div class="card-head"><h2 id="hist-title">History</h2><span class="muted small" id="hist-note"></span></div>
+    <div class="seg" id="hist-markets" role="tablist" aria-label="Market"></div>
+    <p class="muted small" id="hist-summary"></p>
+    <div class="days" id="hist-days"></div>
+    <p class="hint"><b>Return (model)</b>: your trade's return after costs, and the model's for it. <b>Paid vs model</b>: how much more (red) or less (green) you paid than the model assumed. <b>Profit (fees)</b>: IBKR's realised profit and its commissions.</p>
   </section>
 </div>
-<dialog id="chart-dialog" aria-labelledby="chart-dialog-title">
-  <div class="dialog-head"><h3 id="chart-dialog-title">Chart</h3><button type="button" id="chart-dialog-close" aria-label="Close">✕</button></div>
-  <p class="chart-name" id="chart-dialog-name"></p>
-  <p class="muted" id="chart-dialog-profile"></p>
-  <p class="chart-about" id="chart-dialog-about" hidden></p>
-  <div id="chart-dialog-why"></div>
-  <p class="muted" id="chart-dialog-note"></p>
-  <div class="chart-range" id="chart-range" role="group" aria-label="Chart range"><button type="button" data-n="63">3M</button><button type="button" data-n="126">6M</button><button type="button" data-n="252">1Y</button><button type="button" data-n="520">2Y</button><span class="hint" id="chart-range-note"></span></div>
-  <canvas id="ohlc" height="440" aria-label="Daily candles, volume, Bollinger bands and PSAR"></canvas>
-  <div class="legend" id="ohlc-legend"></div>
-  <p class="hint">Daily bars from your Interactive Brokers account, through your bridge: shown only here, never published. <b>Bollinger bands</b>: the 20-day mean and 2 standard deviations either side. <b>PSAR</b>: the dots, under the price in a rise, over it in a fall (0.02 a step, at most 0.2). <b>Buy cap</b>: the most this order pays in the opening auction. <b>Stop</b>: its stop today (the PSAR's level), from the last close. 3M to 2Y: the sessions shown (a line for the close once the candles would be too thin).</p>
+
+<dialog id="settings">
+  <form method="dialog" class="settings-form">
+    <h2>Data</h2>
+    <p class="muted small">The bridge runs on GitHub Actions and keeps everything in the private store svr-net/eod. A fine-grained GitHub token reads it: repository access svr-net/eod (Contents: read) and svr-net/trading (Actions: read and write, so the buttons can start the bridge). It is kept in this browser only.</p>
+    <label>GitHub token <input id="set-token" type="password" autocomplete="new-password" placeholder="github_pat_…"></label>
+    <p class="small"><button type="button" id="set-test" class="ghost">Test</button> <span id="set-result" class="muted"></span></p>
+    <div class="actions"><button value="cancel" class="ghost">Cancel</button><button id="set-save" value="save" class="primary">Save</button></div>
+  </form>
 </dialog>
-<script type="module" src="app.js?v=86"></script>
+
+<script src="desk.js?v=8" type="module"></script>
 </body>
 </html>

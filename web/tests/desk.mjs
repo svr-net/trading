@@ -1,4 +1,4 @@
-// Browser test of the trading desk (web/desk.html) in headless Chromium against a scripted GitHub API: node web/tests/desk.mjs
+// Browser test of the trading desk (web/index.html) in headless Chromium against a scripted GitHub API: node web/tests/desk.mjs
 // The desk's data is in svr-net/eod, read with the token kept in the browser: the connection pill from the bridge's
 // runs, the account's tiles and positions, a market's Today, its 5-minute checks, the history (the NAS bridge's state
 // copy and the cloud bridge's records), a chart from the monthly bars, a button starting the bridge's workflow, and the
@@ -60,7 +60,7 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('dialog', (d) => d.accept());
 const step = async (name, fn) => { try { await fn(); console.log(`ok   ${name}`); } catch (e) { failed++; console.log(`FAIL ${name}: ${e.message}`); } };
-await page.goto(`${base}/desk.html#today`);
+await page.goto(`${base}/#today`);
 
 await step('the pill: the bridge\'s last run', async () => {
   await page.waitForFunction(() => /bridge ran hold place UK/.test(document.getElementById('conn').textContent), null, { timeout: 15000 });
@@ -90,11 +90,11 @@ await step("the Data screen's Test: a good key, a refused key, a password", asyn
   await page.waitForFunction(() => /not a GitHub key/.test(document.getElementById('set-result').textContent), null, { timeout: 10000 });
   await page.keyboard.press('Escape');
 });
-await step('the Lab takes its bars from svr-net/eod', async () => {
-  await page.goto(`${base}/lab.html?market=uk`);
-  await page.waitForFunction(() => /bridge ran/.test(document.getElementById('conn').textContent), null, { timeout: 15000 });
-  await page.click('#run');
-  await page.waitForFunction(() => /Running on|Done in|The engine stopped/.test(document.getElementById('status').textContent), null, { timeout: 15000 });
+await step('the old address desk.html leads to the desk', async () => {
+  const p2 = await ctx.newPage();
+  await p2.goto(`${base}/desk.html`);
+  await p2.waitForURL((u) => !u.pathname.endsWith('desk.html'), { timeout: 10000 });
+  await p2.close();
 });
 await step('no page errors, nothing sent elsewhere', async () => {
   if (errors.length) throw new Error(errors.join(' | '));
