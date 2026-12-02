@@ -21,6 +21,9 @@ on:
       sell:
         description: "Sell these whole positions at the next price, any market (symbols, comma separated, e.g. ALK,STZ): a short run at any time, no automatic trading"
         default: ''
+      backfill:
+        description: "Backfill these markets' 5-minute bars now (e.g. UK; config/intraday-backfill.json): a full run at any time, no automatic trading"
+        default: ''
   schedule:
     - cron: '50 5,6,11,16 * * 1-5'   # UTC: the first job at 06:50 London (summer or winter), the next ones queued behind it
 permissions:
@@ -42,6 +45,7 @@ jobs:
       END: ${{ vars.WINDOW_END || '22:00' }}
       SELL: ${{ inputs.sell }}
       PLACE: ${{ inputs.place }}
+      BACKFILL: ${{ inputs.backfill }}
     steps:
       - name: Inside the window?
         id: t
@@ -55,6 +59,10 @@ jobs:
           if [ "${{ inputs.test }}" = true ] || [ -n "$SELL" ]; then  # a test or a sale: no automatic trading, the desk's files every minute, 6 minutes
             echo "AUTO=" >> "$GITHUB_ENV"; echo "EVERY=1" >> "$GITHUB_ENV"; echo "TEST=1" >> "$GITHUB_ENV"
             echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + 360))" >> "$GITHUB_OUTPUT"; echo "test: 6 minutes, no automatic trading"; exit 0
+          fi
+          if [ -n "$BACKFILL" ]; then  # a backfill: no automatic trading, the run's full length
+            echo "AUTO=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + 340 * 60))" >> "$GITHUB_OUTPUT"
+            echo "backfill $BACKFILL: until $(TZ=Europe/London date -d @$((now + 340 * 60)) +%H:%M) London, no automatic trading"; exit 0
           fi
           if [ "$dow" -gt 5 ] || [ "$now" -lt $((start - 600)) ] || [ "$now" -ge $((end - 300)) ]; then echo "outside the window"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; fi
           stop=$((now + 340 * 60)); [ "$stop" -gt "$end" ] && stop=$end
@@ -109,7 +117,8 @@ jobs:
             # The 5-minute backfill (config/intraday-backfill.json): each market's shares, into svr-net/eod in the background;
             # months the store already holds are skipped, so the day's sessions share the work within IBKR's pacing.
             curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/intraday-backfill.json -o backfill.json 2>/dev/null &&
-              jq -c '.markets // {} | to_entries[] | {market: .key, days: .value.days, tickers: .value.tickers}' backfill.json | while read -r job; do
+              jq -c --arg only "$(printf '%s' "$BACKFILL" | tr 'a-z ' 'A-Z,')" '.markets // {} | to_entries[] | select($only == "" or ([.key] | inside($only | split(","))))
+                | {market: .key, days: .value.days, tickers: .value.tickers}' backfill.json | while read -r job; do
                 echo "5-minute backfill $(echo "$job" | jq -r '.market') ($(echo "$job" | jq '.tickers | length') shares, $(echo "$job" | jq '.days') days): $(curl -sk --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' https://127.0.0.1:8765/intraday -d "$job" | jq -r '.log // .error')"
               done
             exit 0
