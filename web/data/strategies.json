@@ -20,19 +20,18 @@
   ],
   "uk": [
    {
-    "name": "hvp",
+    "name": "model",
     "role": "live",
-    "strategy": "hvp",
+    "strategy": "model",
     "params": {
      "intraday": 1,
-     "mc": 1,
-     "mcnn": 1,
-     "mcnnstep": 5,
+     "tradebracket": 1,
      "stopslip": 0.1,
-     "mcreuse": 0.1,
      "staleopen": 1,
      "rebuyday": 0,
-     "tradebracket": 1
+     "mcnnstep": 5,
+     "mcreuse": 0.1,
+     "mcesl": 0.5
     }
    }
   ],
