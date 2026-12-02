@@ -3,16 +3,18 @@
  "markets": {
   "eu": [
    {
-    "name": "composite",
+    "name": "model",
     "role": "live",
-    "strategy": "composite",
+    "strategy": "model",
     "params": {
      "intraday": 1,
-     "stopslip": 0.1,
-     "rebuyday": 0,
      "tradebracket": 1,
+     "stopslip": 0.1,
      "staleopen": 1,
-     "compsel": 0
+     "rebuyday": 0,
+     "mcnnstep": 5,
+     "mcreuse": 0.1,
+     "mcesl": 0.5
     }
    }
   ],
