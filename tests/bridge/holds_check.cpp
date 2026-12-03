@@ -431,6 +431,23 @@ static std::string closeCatchUp() {
   return placed + rec + again;
 }
 
+// a recorded position IBKR no longer holds: dropped at the placing, its book's orders still working (a leftover
+// buy-back of an earlier strategy) cancelled
+static std::string goneCancelled() {
+  at("Europe/London", 7, 50);
+  FakeBroker b;
+  const fs::path st = dir / "holds-UK-gone.json";
+  ojson s = ojson::object();
+  s["positions"]["XXX"] = {{"qty", 10}, {"entry", 100.0}, {"since", "2026-11-25"}, {"days", 260}, {"closes", 2}, {"exitAbove", nullptr}};
+  save(st, s);
+  const int back = b.place(b.qualify({0, "XXX", "LSE", "", "GBP"}), bridge::NewOrder::of("BUY", "STP LMT", 10, 101, 100, "ofm-UKSB-2026-11-25", "GTC"));
+  const std::string placed = run(b, "UK", "place", st, book("model", 2, 5, ojson::array()));
+  check(!state(st)["positions"].contains("XXX") && b.where([&](const T& t) { return t.id == back && t.status == "Cancelled"; }).size() == 1 &&
+            contains(placed, "1 working order(s) cancelled"),
+        placed);
+  return placed;
+}
+
 // the named positions sold at the next price, their orders cancelled first; an unknown share reported
 static std::string flattenCheck() {
   FakeBroker fb;
@@ -473,6 +490,7 @@ int main() {
   show(indexBook(), "INDEX: a Xetra ETF on IBIS, good only through Frankfurt's opening auction; OK");
   show(legacyPositions(), "hold book: an earlier book's positions do not take the live book's slots; OK");
   show(closeOrdersRefused(), "hold book: where the exchange takes no LOC or MOC, a day limit at the exit level (the last day: at the 20-day low); OK");
+  show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
   show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);
 }

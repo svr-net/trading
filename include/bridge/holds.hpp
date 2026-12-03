@@ -543,7 +543,9 @@ class Holds {
     for (const auto& sym : keys(map("positions"))) {
       if (held_.count(sym)) continue;
       map("positions").erase(sym);
-      lines_.push_back(sym + ": sold (no longer held)");
+      const auto left = stopsOf(sym);  // its bracket's (or an earlier strategy's) orders still working: cancelled
+      for (const auto& t : left) ib_.cancel(t.orderId);
+      lines_.push_back(sym + ": sold (no longer held)" + (left.empty() ? "" : "; its " + std::to_string(left.size()) + " working order(s) cancelled"));
     }
     const ojson before = asMap(st_.value("pending", ojson()));
     st_["pending"] = ojson::object();
