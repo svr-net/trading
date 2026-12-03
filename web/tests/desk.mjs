@@ -1,7 +1,7 @@
 // Browser test of the trading desk (web/index.html) in headless Chromium against scripted data: node web/tests/desk.mjs
 // The desk's data is published with the page (store/: the bridge's records from svr-net/eod), read without a key: the
-// connection pill from the bridge's runs, the account's tiles and positions, a market's Today, the PSAR book and its
-// plan, the history (the bridge's state copy and its records), an old day, and the data not reachable.
+// connection pill from the bridge's runs, the account's tiles and positions, a market's Today, the positions held under
+// their bracket, the history (the bridge's state copy and its records), an old day, and the data not reachable.
 // No page errors, no key asked for, and no request leaves for anywhere but this server.
 // Environment: PLAYWRIGHT_MODULE (path to playwright's index.mjs), CHROMIUM_PATH.
 import http from 'node:http';
@@ -30,9 +30,7 @@ const files = {
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }] }),
   'bridge/state.json': JSON.stringify({ files: { 'history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-20', market: 'UK', trades: [{ ticker: 'BBB', bought: 5, buy: 120, ret: 0.02, pnl: 12, currency: 'GBP', commission: 3 }] })}\n`,
-    'holds-UKP.json': JSON.stringify({ day: today, positions: { AAA: { qty: 10, bought: today, stop: 344.5, step: 0.001, off: -0.5 } }, pending: { CCC: { qty: 40, bought: today, stop: 78, step: 0.002, off: 0 } }, sold: { DDD: today } }),
     'holds-UK.json': JSON.stringify({ positions: { AAA: { conId: 1, qty: 10, entry: 349.5, since: '2026-12-02', closes: 1, days: 2, bracketTake: 372.1, bracketStop: 302.4 } } }) } }),
-  'psar/UK.json': JSON.stringify({ market: 'UK', day: '2026-12-01', slots: 5, capital: 5000, steps: [0.02, 0.01, 0.005, 0.002, 0.001, 0.0005], periods: [4, 1, 0, 4, 5, 3, 3, 4, 5, 2, 3, 3], shares: { AAA: {}, CCC: {} } }),
   'charts/UK.json': JSON.stringify({ AAA: [['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01], ['2026-12-01', -0.01, 0.01, -0.012, 0.0]] }),
   'bridge/cloud/history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-27', market: 'UK', trades: [{ ticker: 'AAA', bought: 10, buy: 349.5, ret: -0.01, pnl: -35, currency: 'GBP', commission: 3 }] })}\n`,
 };
@@ -71,10 +69,6 @@ await step('the account and positions from bridge/cloud/account.json', async () 
 await step('Today from bridge/cloud/UK/state.json', async () => {
   await page.waitForFunction(() => /bought, held/.test(document.getElementById('today').textContent), null, { timeout: 15000 });
 });
-await step('the PSAR book: its positions, stops and buys, the day\'s stop sales, the plan\'s periods', async () => {
-  await page.waitForFunction(() => { const t = document.getElementById('psar').textContent, p = document.getElementById('psar-plan').textContent;
-    return /AAA.*held.*344\.500.*-0\.5 σ/.test(t) && /CCC.*buying/.test(t) && /DDD/.test(document.getElementById('psar-sold').textContent) && /0\.02 \(Wilder\)/.test(p) && /2 shares followed/.test(document.getElementById('psar-plan-note').textContent); }, null, { timeout: 15000 });
-});
 await step('held under their bracket: bought, the take-profit and stop working, its second session', async () => {
   await page.waitForFunction(() => { const t = document.getElementById('held').textContent;
     return /AAA/.test(t) && /372\.100/.test(t) && /302\.400/.test(t) && /2 of 2/.test(t) && /\+15\.00/.test(t); }, null, { timeout: 15000 });
@@ -87,13 +81,11 @@ await step("a chart: a held share's bars as moves from its last close, its take-
 await step('the next session: how long each order may be held', async () => {
   await page.waitForFunction(() => /Held up to/.test(document.getElementById('next').textContent), null, { timeout: 15000 });
 });
-await step('the PSAR book in a market it does not trade (EU), and back', async () => {
+await step('another market (EU): nothing held there, and back', async () => {
   await page.click('#markets button[data-m="EU"]');
-  await page.waitForFunction(() => /trades the UK and the US/.test(document.getElementById('psar').textContent) && /not traded in EU/.test(document.getElementById('psar-note').textContent), null, { timeout: 10000 });
-  await page.click('#markets button[data-m="US"]');
-  await page.waitForFunction(() => /No PSAR state yet|Nothing held/.test(document.getElementById('psar').textContent) && /No plan yet/.test(document.getElementById('psar-plan-note').textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => /Nothing held over the night in this market|No held positions read yet/.test(document.getElementById('held').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="UK"]');
-  await page.waitForFunction(() => /AAA/.test(document.getElementById('psar').textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => /AAA/.test(document.getElementById('held').textContent), null, { timeout: 10000 });
 });
 await step('the history: the bridge\'s state and its records', async () => {
   await page.click('#menu-toggle');

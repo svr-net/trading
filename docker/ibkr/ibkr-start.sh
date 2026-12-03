@@ -1,6 +1,6 @@
 #!/bin/bash
 # One container (docker/ibkr/Dockerfile.ibkr): IB Gateway, logged in by IBC (the image's own run.sh), and the bridge
-# (/app/bridge/ofm_bridge, C++: the automatic day, the PSAR book, IBKR's bars into the store, its endpoints on a Unix
+# (/app/bridge/ofm_bridge, C++: the automatic day, IBKR's bars into the store, its endpoints on a Unix
 # socket, /data/history/bridge.sock: no network port).
 # Each is started again when it stops: IB Gateway when IBC exits (its nightly restart, a failed login, or a restart IBC
 # did not do itself), the bridge when it exits. docker stop ends them all.

@@ -48,7 +48,7 @@ jobs:
       # every market traded automatically (UK and EU, then US and INDEX in the day, APAC in the night window)
       MARKETS: 'UK,EU,US,APAC,INDEX'
       START: ${{ vars.WINDOW_START || '06:45' }}
-      # to 22:00 London: the US session (14:30-21:00) for the PSAR book's 5-minute checks, and its bars fetched after the report
+      # to 22:00 London: the US session (14:30-21:00), its close and report, and its bars fetched after the report
       END: ${{ vars.WINDOW_END || '22:00' }}
       SELL: ${{ inputs.sell }}
       PLACE: ${{ inputs.place }}

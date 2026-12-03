@@ -70,7 +70,7 @@ level (`exitAbove: null`) is held until the strategy drops it. See [docs/ibkr.md
 ## The trading desk (`web/`)
 
 The page is the trading desk alone (`web/index.html`): the IBKR account, each market's session and day, the next
-session's trades, the PSAR book and the history. Its data is the bridge's records in svr-net/eod, published with the
+session's trades, the positions held under their bracket and the history. Its data is the bridge's records in svr-net/eod, published with the
 page by the Pages workflow (the EOD_TOKEN secret) after each round of the bridge, so it needs no key. The page is
 public: anyone with its address sees the account, positions and trades. No price series are published (the data
 licence).

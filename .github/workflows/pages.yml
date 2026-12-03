@@ -5,10 +5,9 @@ name: Pages
 # The data is the bridge's records in the private store svr-net/eod, read with the EOD_TOKEN secret and published
 # under store/ for the page to read without a key. Only what the page shows, and no price series (the data licence):
 #   bridge/cloud/            the account, each market's day, the runs, the Actions minutes
-#   bridge/state.json        only the order history, the hold books (holds-<MARKET>.json: the positions held
-#                            under their bracket) and the PSAR books (holds-<MARKET>P.json)
-#   psar/<MARKET>.json       only the plan's periods, steps, slots and shares (not the shares' recent closes)
-#   charts/<MARKET>.json     the shares on the desk (positions, held, the PSAR book, today's, the next session's
+#   bridge/state.json        only the order history and the hold books (holds-<MARKET>.json: the positions held
+#                            under their bracket)
+#   charts/<MARKET>.json     the shares on the desk (positions, held, today's, the next session's
 #                            orders): their last 90 daily bars as moves from the last close (no prices)
 on:
   push:
@@ -56,14 +55,11 @@ jobs:
           cp -r web site
           # only these paths' contents from the store (a sparse, blobless clone)
           git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod
-          git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json /psar/
-          mkdir -p site/store/bridge site/store/psar
+          git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json
+          mkdir -p site/store/bridge
           cp -r eod/bridge/cloud site/store/bridge/
-          jq '{files: (.files // {} | with_entries(select(.key == "history.jsonl" or (.key | test("^holds-[A-Z]+P?\\.json$")))))}' \
+          jq '{files: (.files // {} | with_entries(select(.key == "history.jsonl" or (.key | test("^holds-[A-Z]+\\.json$")))))}' \
             eod/bridge/state.json > site/store/bridge/state.json
-          for f in eod/psar/*.json; do
-            jq '{market, day, slots, capital, steps, periods, shares: ((.shares // {}) | map_values({}))}' "$f" > "site/store/psar/$(basename "$f")"
-          done
           # the desk's charts: from the last five months of each market's IBKR daily bars
           months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)
           git -C eod sparse-checkout add $(for mo in $months; do printf '/ibkr/*/daily/%s.csv ' "$mo"; done)
@@ -73,7 +69,6 @@ jobs:
             {
               jq -r '.orders[]?.ticker' "site/data/$m.json" 2>/dev/null || true
               jq -r --arg f "holds-$M.json" '.files[$f] // "{}" | fromjson | (.positions // {}) | keys[]' site/store/bridge/state.json
-              jq -r --arg f "holds-${M}P.json" '.files[$f] // "{}" | fromjson | ((.positions // {}) + (.pending // {})) | keys[]' site/store/bridge/state.json
               jq -r '.shares[]?.ticker' "site/store/bridge/cloud/$M/state.json" 2>/dev/null || true
               case "$M" in UK) cur=GBP;; US) cur=USD;; APAC) cur='AUD|SGD';; *) cur=EUR;; esac
               jq -r --arg c "^($cur)$" '.positions[]? | select(.currency | test($c)) | .symbol' site/store/bridge/cloud/account.json 2>/dev/null || true

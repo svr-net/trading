@@ -1,8 +1,7 @@
 // The bridge's day (bridge::schedule::due) walked through whole days every 30 seconds, each step it starts finishing at
 // once (a step that marks itself done does; a failing one does not): what starts when, how often, in which order;
 // the market's own time (London in winter, New York); a Saturday's bars, a Sunday's nothing; IB Gateway down all day;
-// the close's catch-up when the close failed; the PSAR book's session in an automatic market and in one that is not;
-// the daily bars in a market neither automatic nor PSAR.
+// the close's catch-up when the close failed; the daily bars in a market not automatic.
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -33,19 +32,15 @@ struct Day {
 };
 
 // A day of the market: from 00:00 to 23:59 of `day` (its own time), the steps run at once; `fails`: steps that fail;
-// `w0`: the world's fixed flags (gateway, hold book, PSAR, automatic).
+// `w0`: the world's fixed flags (gateway, hold book, automatic).
 static Day walk(const std::string& m, const std::string& day, sch::World w0, const std::set<std::string>& fails = {}) {
   Day d;
   sch::World w = w0;
   const auto* z = sch::zoneOf(m);
   const auto start = z->to_sys(local_days{bridge::parseDay(day).time_since_epoch()}, choose::earliest);
   const std::set<std::string> markOnOk{"bars", "intraday", "leftovers", "close", "hold-place", "hold-close", "report"};
-  bool psarOn = false;
-  sys_seconds psarEnds{};
   for (auto t = floor<seconds>(start); t < start + hours(24); t += seconds(30)) {
     w.now = t;
-    if (psarOn && t >= psarEnds) psarOn = false;
-    w.psarRunning = psarOn;
     for (const auto& s : sch::due(m, w)) {
       d.starts[s].push_back(t);
       auto& a = w.attempts[s];
@@ -55,7 +50,6 @@ static Day walk(const std::string& m, const std::string& day, sch::World w0, con
       if (s == "place" && w.holdBook) w.done.insert("place");  // a multi-day book: placed by hold-place
       if (s == "hold-record") w.done.insert("hold-close");
       if (s == "flat") w.done.insert("flat");
-      if (s == "psar") psarOn = true, psarEnds = sch::at(m, sch::psarSessions().at(m).second, t, 10);  // the program ends 10 minutes after the close
     }
   }
   return d;
@@ -63,7 +57,7 @@ static Day walk(const std::string& m, const std::string& day, sch::World w0, con
 
 int main() {
   sch::World auto0;
-  auto0.holdBook = true, auto0.psar = true;
+  auto0.holdBook = true;
   // a Wednesday in London (winter)
   const Day uk = walk("UK", "2026-12-02", auto0);
   expect(uk.first("leftovers", "UK") == "07:15" && uk.count("leftovers") == 1, "UK: the leftovers 30 minutes before the placing (" + uk.first("leftovers", "UK") + ")");
@@ -74,10 +68,9 @@ int main() {
          "UK: the close and the book's close at 16:20, once; no catch-up");
   expect(uk.first("flat", "UK") == "16:50" && uk.first("report", "UK") == "16:45" && uk.first("bars", "UK") == "17:00" && uk.first("intraday", "UK") == "17:15",
          "UK: the report 16:45, the daily bars 17:00, the 5-minute bars 17:15, the flat check 16:50");
-  expect(uk.first("psar", "UK") == "07:55" && uk.count("psar") == 1, "UK: the PSAR session started 5 minutes before the open, once (" + uk.first("psar", "UK") + ")");
   // New York (the same day: its own clock)
   const Day us = walk("US", "2026-12-02", auto0);
-  expect(us.first("place", "US") == "09:20" && us.first("close", "US") == "15:40" && us.first("psar", "US") == "09:25", "US: New York's own times (place 09:20, close 15:40, PSAR 09:25)");
+  expect(us.first("place", "US") == "09:20" && us.first("close", "US") == "15:40", "US: New York's own times (place 09:20, close 15:40)");
   // a Saturday: only the weekly bars; a Sunday: nothing
   const Day sat = walk("UK", "2026-12-05", auto0), sun = walk("UK", "2026-12-06", auto0);
   expect(sat.first("bars", "UK") == "06:00" && sat.starts.size() == 1 && sun.starts.empty(), "Saturday: the weekly bars at 06:00 only; Sunday: nothing");
@@ -100,30 +93,13 @@ int main() {
   off.buysOn = false;
   const Day bo = walk("UK", "2026-12-02", off);
   expect(bo.count("place") == 0 && bo.count("hold-place") == 0 && bo.count("close") == 1, "buying off (config/buys.json): nothing placed, the close still run");
-  // a PSAR market that is not automatic: its session, and its 5-minute bars after the close
-  sch::World notAuto;
-  notAuto.automatic = false, notAuto.psar = true;
-  const Day na = walk("US", "2026-12-02", notAuto);
-  std::set<std::string> naSteps;
-  for (const auto& [s, v] : na.starts) naSteps.insert(s);
-  expect(naSteps == std::set<std::string>{"psar", "bars", "intraday"} && na.first("bars", "US") == "16:25" && na.first("intraday", "US") == "16:40",
-         "a PSAR market not automatic: its session, its daily bars at 16:25, its 5-minute bars at 16:40");
-  // a market neither automatic nor PSAR: its daily bars alone (its scan's input), once
+  // a market not automatic: its daily bars alone (its scan's input), once
   sch::World plain;
-  plain.automatic = false, plain.psar = false;
+  plain.automatic = false;
   const Day pl = walk("INDEX", "2026-12-02", plain);
   std::set<std::string> plSteps;
   for (const auto& [s, v] : pl.starts) plSteps.insert(s);
   expect(plSteps == std::set<std::string>{"bars"} && pl.count("bars") == 1 && pl.first("bars", "INDEX") == "18:10",
-         "a market neither automatic nor PSAR: its daily bars, once, 15 minutes after its report (" + pl.first("bars", "INDEX") + ")");
-  // the PSAR session ended early (the program failed): started again a minute later
-  sch::World w = auto0;
-  w.now = sch::at("UK", "10:00", sch::at("UK", "00:00", bridge::parseStamp("20261202-12:00:00")));
-  w.attempts["psar"] = {1, w.now - seconds(30)};
-  const auto first = sch::due("UK", w);
-  const bool soon = std::find(first.begin(), first.end(), "psar") == first.end();
-  w.now += seconds(40);
-  const auto later = sch::due("UK", w);
-  expect(soon && std::find(later.begin(), later.end(), "psar") != later.end(), "the PSAR session ended early: started again after a minute");
+         "a market not automatic: its daily bars, once, 15 minutes after its report (" + pl.first("bars", "INDEX") + ")");
   return bad ? 1 : 0;
 }

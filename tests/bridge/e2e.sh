@@ -21,7 +21,7 @@ EOF
 printf 'orders/UK.json\t%s\n' "$W/UK.json" | "$B/eod_git" --dir "$W/seed.git" --url "file://$W/origin.git" put --message "orders" > /dev/null
 mkdir -p "$W/h" "$W/c"
 HISTORY_DIR="$W/h" ORDERS_DIR="$W/c" EOD_URL="file://$W/origin.git" EOD_CLONE="$W/clone/eod.git" EOD_TOKEN=stand-in EOD_FRESH=0 \
-  AUTO_MARKETS=UK PSAR=UK BRIDGE_KEY=k BRIDGE_VERSION=e2e IB_PORT=4999 IBC_COMMAND_PORT=4998 \
+  AUTO_MARKETS=UK BRIDGE_KEY=k BRIDGE_VERSION=e2e IB_PORT=4999 IBC_COMMAND_PORT=4998 \
   BRIDGE_CLOCK=20261202-16:45:30 "$B/ofm_bridge" > "$W/log" 2>&1 &
 PID=$!
 fail=0

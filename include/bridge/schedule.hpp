@@ -7,7 +7,7 @@
 //   leftovers   the model's shares from earlier days sold, from 30 minutes before the placing to 15 before the close
 //   place       the day's orders checked (a multi-day book: placed by hold-place), once the leftovers are settled
 //   hold-place  the multi-day book placed (once `place` is done)
-//   hold-protect  every 5 minutes from the placing to the close (buy-backs, the 5-minute rule)
+//   hold-protect  every 5 minutes from the placing to the close (the brackets kept working, the 5-minute rule)
 //   close       at the close step's time (9 minutes' window): today's day orders sold in the closing auction
 //   hold-close  the multi-day book's close, in the same window; hold-record its catch-up within 6 hours after
 //   flat        30 minutes to 4 hours after the close: is any of the model's shares still held?
@@ -15,8 +15,6 @@
 //   bars        IBKR's daily bars, 15 minutes to 6 hours after the report, in every market (Saturdays from AUTO_BARS as well,
 //               automatic markets)
 //   intraday    the day's 5-minute bars, 30 minutes to 6 hours after the report
-// The PSAR book (PSAR markets, automatic or not): `psar` from 5 minutes before its session to 5 minutes after its
-// close while its session is not running; a PSAR market that is not automatic still fetches its 5-minute bars after.
 #pragma once
 
 #include <chrono>
@@ -47,12 +45,6 @@ inline const std::map<std::string, Times>& times() {
   }();
   return t;
 }
-// The PSAR book's sessions (the regular sessions, the 5-minute bars' day).
-inline const std::map<std::string, std::pair<std::string, std::string>>& psarSessions() {
-  static const std::map<std::string, std::pair<std::string, std::string>> s{{"UK", {"08:00", "16:30"}}, {"US", {"09:30", "16:00"}}};
-  return s;
-}
-
 inline const time_zone* zoneOf(const std::string& market) { return locate_zone(marketOpen().at(market).zone); }
 
 // The market's local hh:mm today, as a moment (`minutes` added).
@@ -88,8 +80,6 @@ struct World {
   bool buysOn = true;                         // automatic buying on (config/buys.json)
   bool holdBook = false;                      // the market's orders are a multi-day book
   bool automatic = true;                      // the market is automatic (AUTO_MARKETS)
-  bool psar = false;                          // the market trades the PSAR book
-  bool psarRunning = false;                   // its PSAR session is running
   bool weekends = false;                      // AUTO_WEEKENDS
   bool barsDaily = true, intradayOn = true;   // BARS_DAILY, INTRADAY
   std::string barsSaturday = "06:00";         // AUTO_BARS ("": none)
@@ -110,14 +100,6 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
   const auto running = [&](const std::string& s) { return w.running.count(s) > 0; };
   const auto between = [&](sys_seconds a, sys_seconds b) { return w.now >= a && w.now < b; };
   const unsigned wd = weekday(m, w.now);
-  // the PSAR book: its session's program, and a market that is not automatic still fetches its 5-minute bars
-  if (w.psar && psarSessions().count(m) && wd < 6) {
-    const auto& [o, c] = psarSessions().at(m);
-    if (w.gatewayUp && !w.psarRunning && between(at(m, o, w.now, -5), at(m, c, w.now, 5)) && mayTry(w, "psar", 1, 0)) out.push_back("psar");
-    if (!w.automatic && w.intradayOn && between(at(m, c, w.now, 40), at(m, c, w.now, 360)) && !isDone("intraday") && !w.barsRunning && !w.stepsPending &&
-        mayTry(w, "intraday", 30, 3))
-      out.push_back("intraday");
-  }
   // IBKR's daily bars, in every market the scans read (automatic or not: a market not traded still needs its bars for
   // its scan and its record), 15 minutes to 6 hours after its report
   const auto& t = times().at(m);
@@ -131,7 +113,7 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
     out.push_back("bars");
   if (wd >= 6 && !w.weekends) return out;
   if (w.intradayOn && up && between(at(m, t.report, w.now, 30), at(m, t.report, w.now, 360)) && !isDone("intraday") && !w.barsRunning && !w.stepsPending &&
-      mayTry(w, "intraday", 30, 3) && std::find(out.begin(), out.end(), "intraday") == out.end())
+      mayTry(w, "intraday", 30, 3))
     out.push_back("intraday");
   const bool session = between(at(m, t.place, w.now, -30), at(m, t.close, w.now, -15));
   if (up && session && !isDone("leftovers") && mayTry(w, "leftovers", 5, 3)) out.push_back("leftovers");

@@ -28,13 +28,13 @@ which the UK backtest depends on).
 
 The orders are placed through **IB Gateway**, logged in by IBC, with the broker bridge beside it in one container
 (`ghcr.io/svr-net/trading-ibkr`, `docker/ibkr/Dockerfile.ibkr`). IB Gateway is the one Java program; the bridge is
-C++ (`apps/ofm_bridge`): IBKR's C++ client, the automatic day (`include/bridge/schedule.hpp`), the multi-day book,
-the live PSAR book on the engine's fused kernels (`include/intraday/`), IBKR's bars into the store, svr-net/eod
+C++ (`apps/ofm_bridge`): IBKR's C++ client, the automatic day (`include/bridge/schedule.hpp`), the multi-day book
+(its brackets kept working every 5 minutes), IBKR's bars into the store, svr-net/eod
 through libgit2 (`include/eod/git.hpp`: a bare clone kept between runs), IBC's command server, and its endpoints on a
 Unix socket beside its history (`bridge.sock`, mode 600: no network port; the workflow calls it with
 `sudo curl --unix-socket`). GitHub builds the image on every change to the bridge, only when its checks pass
-(the hold book on a stand-in IBKR, the schedule over whole days, the recordings, the store on a stand-in remote, the
-PSAR book over a simulated day, and the bridge end to end: `bridge-image.yml`). The IBKR gateway workflow
+(the hold book on a stand-in IBKR, the schedule over whole days, the recordings, the store on a stand-in remote, and the
+bridge end to end: `bridge-image.yml`). The IBKR gateway workflow
 (`bridge-gateway.yml`) runs it on weekdays through the trading window (London 06:45 to 22:00) with the paper login
 (secrets `TWS_USERID`, `TWS_PASSWORD`) and `EOD_TOKEN`; the bridge's state and the desk's files go to svr-net/eod.
 A paper account logs in without two-factor approval.

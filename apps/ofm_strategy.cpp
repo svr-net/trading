@@ -613,7 +613,7 @@ int main(int argc, char** argv) {
     const double s = d.sigma[t * N + i];
     return std::min(capMax, capSd * (std::isfinite(s) ? s : 0.02));
   };
-  std::vector<double> psarStops;  // every trade's stop under its price paid (the report's spread)
+  std::vector<double> tradeStops;  // every trade's stop under its price paid (the report's spread)
   // Each trade's own buy limit, take-profit and stop, learnt from its own share's last `tradewindow` sessions to the
   // decision's close: each of those days replayed as bought at its open (or at the limit during the day), its levels
   // set from the day before's close in that share's daily volatility then (the trade's own volatility, day by day),
@@ -1131,7 +1131,7 @@ int main(int argc, char** argv) {
           // (a daily bar does not say which came first). A stop the open is already through sells at the open (its slip).
           const double Hi = d.H[u * N + i];
           const double tk = takeOf(t, i), sl = stopOf(t, i);
-          if (sl > 0) psarStops.push_back(100 * (1 - sl / E));
+          if (sl > 0) tradeStops.push_back(100 * (1 - sl / E));
           if (d.sigma[t * N + i] > 0) {
             const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
             tradeAs.push_back(tk > 0 ? (tk / c0 - 1) / s0 : 0.0), tradeBs.push_back(sl > 0 ? (1 - sl / c0) / s0 : 0.0);
@@ -1357,7 +1357,7 @@ int main(int argc, char** argv) {
     std::printf("strategy:   orders not bought for want of a known open (the day's open exactly the previous close): %zu\n", nStale);
   std::printf("strategy:   take-profits not counted for want of volume over them (the value traded over the level under the order's): %zu\n", nTakeThin);
   std::printf("strategy:   each trade's own buy and bracket, learnt from its share's last %zu sessions in its own daily volatility (buy limit, auction or all day, take-profit and stop as one choice): buy limit %s vol from the close, %zu bought during the day at it; take-profit %s vol over the close, stop %s vol under (0: none); the stop under the price paid (%%) %s\n",
-                tradeW, tradeEs.empty() ? "none" : bracketSpread(tradeEs).c_str(), tradeDayEntries, tradeAs.empty() ? "none" : bracketSpread(tradeAs).c_str(), tradeBs.empty() ? "none" : bracketSpread(tradeBs).c_str(), psarStops.empty() ? "none" : bracketSpread(psarStops).c_str());
+                tradeW, tradeEs.empty() ? "none" : bracketSpread(tradeEs).c_str(), tradeDayEntries, tradeAs.empty() ? "none" : bracketSpread(tradeAs).c_str(), tradeBs.empty() ? "none" : bracketSpread(tradeBs).c_str(), tradeStops.empty() ? "none" : bracketSpread(tradeStops).c_str());
   if (holding)
     std::printf("strategy:   held up to %zu sessions under its bracket (fixed at its buy, working at IBKR: %zu at the take-profit, %zu at the stop-loss, the rest at the close of its last session)\n",
                 holdN, nTakes, nStopsDay);

@@ -1,11 +1,10 @@
 // ofm_bridge: the broker bridge beside IB Gateway, in C++ on IBKR's
-// C++ client. Every market's automatic day, the live PSAR book, IBKR's bars into the store, and the endpoints the
-// gateway workflow calls. Its parts (each checked on its own: tests/bridge, tests/psar, tests/eod):
+// C++ client. Every market's automatic day, IBKR's bars into the store, and the endpoints the gateway workflow
+// calls. Its parts (each checked on its own: tests/bridge, tests/eod):
 //   bridge/schedule.hpp    which steps start now (a pure function of the time, the day's marks, what runs)
 //   bridge/holds.hpp       the multi-day book (placed, protected every 5 minutes, closed), flatten
 //   bridge/steps.hpp       the leftovers, the close, the day's report, today's trades
 //   bridge/recordings.hpp  the daily bars, the 5-minute backfill (IBKR's pacing), the IBKR check, the watchdog's ping
-//   bridge/psar_venue.hpp  the PSAR session on IBKR (include/intraday/session.hpp: the engine's fused kernels)
 //   bridge/store.hpp       svr-net/eod through libgit2 (a bare clone; a write one commit)
 //   bridge/mirror.hpp      the bridge's state into the store (restored at the start)
 //   bridge/http.hpp        the endpoints (HTTP on a Unix socket beside the history: no network port)
@@ -13,7 +12,7 @@
 // background reads (20 s: today's trades, the account, the IBKR check). A loop's failure is logged and it starts again.
 // GET /live answers 503 when a loop is late (the container then restarts the bridge).
 //
-// Environment: AUTO_MARKETS (automatic markets), PSAR (the PSAR book's markets, UK,US), BRIDGE_KEY (the endpoints' key),
+// Environment: AUTO_MARKETS (automatic markets), BRIDGE_KEY (the endpoints' key),
 // BRIDGE_SOCKET (the endpoints' Unix socket: HISTORY_DIR/bridge.sock), HISTORY_DIR, ORDERS_DIR, EOD_TOKEN, EOD_CLONE, IB_HOST, IB_PORT, CAPITAL, BRIDGE_VERSION.
 #include <atomic>
 #include <chrono>
@@ -35,16 +34,12 @@
 #include "bridge/holds.hpp"
 #include "bridge/http.hpp"
 #include "bridge/mirror.hpp"
-#include "bridge/psar_venue.hpp"
 #include "bridge/recordings.hpp"
 #include "bridge/schedule.hpp"
 #include "bridge/services.hpp"
 #include "bridge/steps.hpp"
 #include "bridge/store.hpp"
 #include "bridge/zoneinfo.hpp"
-#include "intraday/live.hpp"
-#include "intraday/session.hpp"
-#include "strategy/backend.hpp"
 
 namespace {
 
@@ -104,14 +99,12 @@ struct Action {
 class Bridge {
  public:
   const std::vector<std::string> automatic = listOf(env("AUTO_MARKETS", ""));
-  const std::vector<std::string> psarMarkets = listOf(env("PSAR", "UK,US"));
   const std::string key = env("BRIDGE_KEY", ""), version = env("BRIDGE_VERSION", "unknown");
   const fs::path history = book::historyDir(), cache = book::cacheDir();
   const std::string started = stamp();
   const steady_clock::time_point startedAt = steady_clock::now();
   Mirror mirror;
   std::string restored = "not started";
-  std::unique_ptr<strat::Backend> backend = strat::backends().at("threads")();
 
   // the day's done marks: files (history/state/<day>/<MARKET>-<step>), kept with the state in the store
   fs::path mark(const std::string& m, const std::string& step) const { return history / "state" / sch::day(m, floor<seconds>(clockNow())) / (m + "-" + step); }
@@ -136,7 +129,6 @@ class Bridge {
   std::string portfolioNote;
   std::set<std::string> reading;
   std::map<std::string, std::pair<std::string, bool>> liveHold;  // market -> (day, is a hold book)
-  std::map<std::string, std::string> planDay;                    // market -> the day its PSAR plan was read
   struct Gateway {
     std::optional<bool> ok;
     int fails = 0, closed = 0, restarts = 0;
@@ -500,40 +492,7 @@ class Bridge {
     }
   }
 
-  // the PSAR plan (psar/<MARKET>.json in the store, the evening scan's), read once a day into the cache
-  fs::path psarPlan(const std::string& m) {
-    const fs::path f = cache / ("psar-" + m + ".json");
-    const std::string d = today(m);
-    bool fresh;
-    {
-      std::lock_guard<std::mutex> l(m_);
-      fresh = planDay[m] == d;
-    }
-    if (!fresh || !fs::exists(f)) {
-      if (const auto b = store::get("psar/" + m + ".json"); b && !b->empty()) {
-        store::writeAtomic(f, *b);
-        std::lock_guard<std::mutex> l(m_);
-        planDay[m] = d;
-      }
-    }
-    return f;
-  }
-  std::vector<std::string> psarShares(const std::string& m) {
-    try {
-      const fs::path f = psarPlan(m);
-      if (!fs::exists(f)) return {};
-      std::vector<std::string> out;
-      const ojson j = ojson::parse(std::ifstream(f));
-      if (j.contains("shares") && j["shares"].is_object())
-        for (const auto& [k, v] : j["shares"].items()) out.push_back(k);
-      return out;
-    } catch (const std::exception& e) {
-      err("psar plan " + m + ": " + e.what());
-      return {};
-    }
-  }
-
-  // the market's 5-minute bars: the day's (the PSAR plan's shares, the orders, candidates and technical screen), or a
+  // the market's 5-minute bars: the day's (the orders and the candidates), or a
   // backfill of the shares given; a backfill cut by IB Gateway's restart asked again (months kept skipped), 4 rounds
   Done fetchIntraday(const std::string& m, int nDays, const std::vector<std::string>& given) {
     std::set<std::string>& mine = given.empty() ? barsRunning : backfilling;  // the day's, or a backfill
@@ -555,19 +514,12 @@ class Bridge {
         const auto add = [&](const std::string& t) {
           if (seen.insert(t).second) list.push_back(t);
         };
-        if (std::find(psarMarkets.begin(), psarMarkets.end(), m) != psarMarkets.end())
-          for (const auto& t : psarShares(m)) add(t);
         const ojson bk = orders(m);
         std::vector<std::string> day;
         for (const char* k : {"orders", "candidates"})
           if (bk.contains(k) && bk[k].is_array())
             for (const auto& o : bk[k])
               if (o.is_object() && o.contains("ticker")) day.push_back(o["ticker"].get<std::string>());
-        if (bk.contains("technical") && bk["technical"].contains("screen"))
-          for (const char* k : {"buy", "sell"})
-            if (bk["technical"]["screen"].contains(k))
-              for (const auto& o : bk["technical"]["screen"][k])
-                if (o.is_object() && o.contains("ticker")) day.push_back(o["ticker"].get<std::string>());
         const std::size_t lines = std::stoul(env("INTRADAY_LINES", "40"));
         std::set<std::string> d0;
         for (const auto& t : day)
@@ -587,54 +539,6 @@ class Bridge {
     } catch (const std::exception& e) {
       return {false, "5-minute bars: " + std::string(e.what())};
     }
-  }
-
-  // --- the live PSAR book: a session a market, in-process (the engine's kernels on the back end's threads)
-  std::map<std::string, std::shared_ptr<std::atomic<bool>>> psarRunning;
-  bool psarActive(const std::string& m) {
-    std::lock_guard<std::mutex> l(m_);
-    const auto it = psarRunning.find(m);
-    return it != psarRunning.end() && it->second->load();
-  }
-  void startPsar(const std::string& m) {
-    const fs::path plan = psarPlan(m);
-    if (!fs::exists(plan)) {
-      err("psar " + m + ": no plan in the store yet");
-      return;
-    }
-    auto flag = std::make_shared<std::atomic<bool>>(true);
-    {
-      std::lock_guard<std::mutex> l(m_);
-      psarRunning[m] = flag;
-    }
-    std::thread([this, m, plan, flag] {
-      try {
-        const auto now = floor<seconds>(clockNow());
-        const auto& ses = sch::psarSessions().at(m);
-        psar::SessionOptions o;
-        o.open = sch::at(m, ses.first, now).time_since_epoch().count(), o.until = sch::at(m, ses.second, now, 10).time_since_epoch().count();
-        o.statePath = (history / ("holds-" + m + "P.json")).string();
-        const auto& ms = book::MARKETS;
-        IbVenue venue(m, today(m), 300 + int(std::find(ms.begin(), ms.end(), m) - ms.begin()));
-        venue.onSay = [this, m](const std::string& l) {
-          err(l);
-          if (l.find("bought") != std::string::npos || l.find("sold") != std::string::npos || l.find("NO STOP") != std::string::npos ||
-              l.find("did not fill") != std::string::npos || l.find("not placed") != std::string::npos || l.find("qualified") != std::string::npos ||
-              l.find("session over") != std::string::npos)
-            log(m, "psar", l.find("NO STOP") == std::string::npos && l.find("not placed") == std::string::npos, l);
-          mirror.changed();
-        };
-        psar::Book bk(psar::planOf(ojson::parse(std::ifstream(plan))), today(m));
-        if (fs::exists(o.statePath)) bk.restore(ojson::parse(std::ifstream(o.statePath)));
-        const int code = psar::runSession(venue, bk, o, *backend);
-        venue.close();
-        if (code != 0) log(m, "psar", false, m + " PSAR: the session ended (" + std::to_string(code) + ")");
-      } catch (const std::exception& e) {
-        log(m, "psar", false, m + " PSAR: " + e.what());
-      }
-      mirror.changed();
-      *flag = false;
-    }).detach();
   }
 
   // --- the background reads: the endpoints answer at once from the latest snapshot
@@ -746,9 +650,7 @@ class Bridge {
     for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close"})
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
-    w.psar = std::find(psarMarkets.begin(), psarMarkets.end(), m) != psarMarkets.end() && !automatic.empty();
     w.holdBook = w.automatic && liveIsHold(m);
-    w.psarRunning = psarActive(m);
     w.weekends = !env("AUTO_WEEKENDS", "").empty();
     w.barsDaily = env("BARS_DAILY", "1") != "0", w.intradayOn = env("INTRADAY", "1") != "0", w.barsSaturday = env("AUTO_BARS", "06:00");
     std::lock_guard<std::mutex> l(m_);
@@ -789,14 +691,6 @@ class Bridge {
       else if (s == "hold-protect") job(m, s, [this, m] { return protectHolds(m); }, false);
       else if (s == "flat") job(m, s, [this, m] { return flatCheck(m); }, false);
       else if (s == "report") job(m, s, [this, m] { return report(m); }, true);
-      else if (s == "psar") {
-        {
-          std::lock_guard<std::mutex> l(m_);
-          auto& a = attempts[m + " psar " + today(m)];
-          a.count++, a.last = floor<seconds>(clockNow());
-        }
-        startPsar(m);
-      }
     }
   }
 
@@ -806,7 +700,6 @@ class Bridge {
     fs::create_directories(cache, ec);
     for (;;) {
       std::set<std::string> markets(automatic.begin(), automatic.end());
-      if (!automatic.empty()) markets.insert(psarMarkets.begin(), psarMarkets.end());
       for (const auto& m : markets) {
         if (!marketOpen().count(m)) continue;
         try {
@@ -988,13 +881,6 @@ class Bridge {
       std::set<std::string> books;
       for (const auto& m : automatic)
         for (const auto& s : holdSymbols(m)) books.insert(s);
-      for (const auto& m : psarMarkets) {
-        try {
-          const ojson st = ojson::parse(std::ifstream(history / ("holds-" + m + "P.json")));
-          for (const auto& [k, v] : st.value("positions", ojson::object()).items()) books.insert(sharesOf(k, m));
-        } catch (...) {
-        }
-      }
       for (const auto& p : x.value("positions", ojson::array()))
         if (!books.count(p.value("symbol", ""))) none += (none.empty() ? "" : ", ") + p.value("symbol", "");
       std::string foreign;
@@ -1014,7 +900,7 @@ class Bridge {
       std::string parts;
       for (const char* s : {"leftovers", "place", "hold-place", "close", "hold-close", "flat", "report", "bars", "intraday"})
         parts += (parts.empty() ? "" : ", ") + std::string(s) + " " + (isDone(m, s) ? "done" : "-");
-      add(m + " today", ojson(), parts + (psarActive(m) ? "; PSAR session running" : ""));
+      add(m + " today", ojson(), parts);
     }
     bool failed = false;
     std::string lasts;
