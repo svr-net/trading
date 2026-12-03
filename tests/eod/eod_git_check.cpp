@@ -59,6 +59,13 @@ int main(int argc, char** argv) {
   }
   if (argc < 2) { std::cerr << "usage: eod_git_check EOD_GIT_BINARY | --seed DIR\n"; return 2; }
   const std::string bin = argv[1];
+  {
+    // the store's clones are shallow (svr-net/eod's newest commit): libgit2 before 1.9 cannot push from one ("object
+    // not found", every write refused; the local stand-in here is a full clone, so only the version says it)
+    int maj = 0, min = 0, rev = 0;
+    git_libgit2_version(&maj, &min, &rev);
+    expect(maj > 1 || (maj == 1 && min >= 9), "libgit2 " + std::to_string(maj) + "." + std::to_string(min) + "." + std::to_string(rev) + ": pushes from a shallow clone (1.9 or later)");
+  }
   const fs::path w = fs::temp_directory_path() / "eod-git-check";
   fs::remove_all(w);
   seed(w.string());

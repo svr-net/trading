@@ -26,7 +26,15 @@ COPY --from=twsapi /opt/twsapi/source/cppclient /cppclient
 # the bridge end to end): the stage is made only when they pass. CI builds it on every pull request (ci.yml, bridge-cpp).
 FROM ubuntu:24.04 AS cppdeps
 RUN apt-get update && apt-get install --no-install-recommends --yes g++ make cmake ninja-build curl ca-certificates \
-      nlohmann-json3-dev libcurl4-openssl-dev libssl-dev libgit2-dev zlib1g-dev pkg-config tzdata && rm -rf /var/lib/apt/lists/*
+      nlohmann-json3-dev libcurl4-openssl-dev libssl-dev zlib1g-dev pkg-config tzdata && rm -rf /var/lib/apt/lists/*
+# libgit2 1.9 (Ubuntu 24.04 has 1.7, which cannot push from a shallow clone: "object not found", every write refused;
+# the bridge keeps a shallow clone of svr-net/eod), HTTPS through OpenSSL, its own HTTP parser and regular expressions
+ARG LIBGIT2_URL=https://github.com/libgit2/libgit2/archive/refs/tags/v1.9.0.tar.gz
+RUN set -e; mkdir -p /tmp/lg; curl -fsSL "$LIBGIT2_URL" | tar xz -C /tmp/lg --strip-components 1; \
+    cmake -S /tmp/lg -B /tmp/lg-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DBUILD_TESTS=OFF \
+      -DBUILD_CLI=OFF -DUSE_SSH=OFF -DUSE_HTTPS=OpenSSL -DUSE_HTTP_PARSER=builtin -DREGEX_BACKEND=builtin -DUSE_BUNDLED_ZLIB=OFF > /dev/null; \
+    cmake --build /tmp/lg-build > /dev/null && cmake --install /tmp/lg-build > /dev/null && ldconfig && rm -rf /tmp/lg /tmp/lg-build; \
+    pkg-config --modversion libgit2 | grep -q '^1\.9'
 ARG PROTOBUF_URL=https://github.com/protocolbuffers/protobuf/releases/download/v3.12.4/protobuf-cpp-3.12.4.tar.gz
 RUN set -e; mkdir -p /tmp/pb /opt/pb/lib /opt/pb/include; curl -fsSL "$PROTOBUF_URL" | tar xz -C /tmp/pb --strip-components 1; \
     cmake -S /tmp/pb/cmake -B /tmp/pb-build -G Ninja -DCMAKE_BUILD_TYPE=Release -Dprotobuf_BUILD_TESTS=OFF \
