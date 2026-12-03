@@ -165,6 +165,9 @@ jobs:
             [ -s history/desk/manifest ] || return 0
             if out=$(docker exec -i -u 1000:1000 ibkr /app/bridge/eod_git --dir /data/eodgit/eod.git put --message "bridge desk files" < history/desk/manifest 2>&1); then
               for p in *.pending; do [ -f "$p" ] && mv "$p" "${p%.pending}.last"; done
+            # the page publishes its copy of the desk's files (pages.yml)
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/pages.yml/dispatches" -f ref=main > /dev/null 2>&1 ||
+              echo "the page's data not published this round (the next round tries again)"
             else
               echo "the desk's files not written ($(echo "$out" | tail -1)); again in the next round"
               rm -f ./*.pending

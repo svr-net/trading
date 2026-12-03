@@ -1,6 +1,12 @@
 name: Pages
 
-# Publishes the trading desk (web/ and the published scans) to GitHub Pages; the checks ran on the pull request.
+# Publishes the trading desk (web/) with its data to GitHub Pages: on every push to main (after the desk's browser
+# test), and after each round of the IBKR gateway that wrote the desk's files (its dispatch: the data only).
+# The data is the bridge's records in the private store svr-net/eod, read with the EOD_TOKEN secret and published
+# under store/ for the page to read without a key. Only what the page shows, and no price series (the data licence):
+#   bridge/cloud/            the account, each market's day, the runs, the Actions minutes
+#   bridge/state.json        only the order history and the PSAR books (holds-<MARKET>P.json)
+#   psar/<MARKET>.json       only the plan's periods, steps, slots and shares (not the shares' recent closes)
 on:
   push:
     branches: [main]
@@ -14,13 +20,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-    with:
-      site-only: true
+  test:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    container: mcr.microsoft.com/playwright:v1.56.1-noble
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Playwright
+        run: npm install --no-save --no-audit --no-fund playwright@1.56.1
+      - name: Browser test of the trading desk (against scripted data)
+        env:
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
+        run: node web/tests/desk.mjs
 
   deploy:
-    needs: ci
+    needs: test
+    if: ${{ !cancelled() && (needs.test.result == 'success' || needs.test.result == 'skipped') }}
     runs-on: ubuntu-24.04
     permissions:
       pages: write
@@ -29,10 +44,24 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: site
-          path: site
+      - uses: actions/checkout@v4
+      - name: The desk's data from svr-net/eod
+        env:
+          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
+        run: |
+          set -euo pipefail
+          cp -r web site
+          # only these paths' contents from the store (a sparse, blobless clone)
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod
+          git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json /psar/
+          mkdir -p site/store/bridge site/store/psar
+          cp -r eod/bridge/cloud site/store/bridge/
+          jq '{files: (.files // {} | with_entries(select(.key == "history.jsonl" or (.key | test("^holds-[A-Z]+P\\.json$")))))}' \
+            eod/bridge/state.json > site/store/bridge/state.json
+          for f in eod/psar/*.json; do
+            jq '{market, day, slots, capital, steps, periods, shares: ((.shares // {}) | map_values({}))}' "$f" > "site/store/psar/$(basename "$f")"
+          done
+          find site/store -type f | sort
       # Every deploy names its scripts by the commit, so browsers fetch them again instead of
       # running a cached older version.
       - name: Version the scripts by the commit

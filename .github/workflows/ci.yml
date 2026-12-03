@@ -1,19 +1,14 @@
 name: CI
 
-# Pull requests run every check; Pages (on main) calls it for the site only: the same code passed
-# its pull request's checks.
+# Pull requests run every check (Pages runs the desk's browser test again before it publishes main).
 on:
   pull_request:
-  workflow_call:
-    inputs:
-      site-only: { type: boolean, default: false }
 
 permissions:
   contents: read
 
 jobs:
   native:
-    if: ${{ !inputs.site-only }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +28,6 @@ jobs:
   # The C++ bridge (src/bridge, include/bridge) on IBKR's C++ client from IBKR's installer, with protobuf 3.12 and Intel's
   # decimal library (docker/ibkr/Dockerfile.ibkr, the cppbridge stage; cached layers): built and its checks run.
   bridge-cpp:
-    if: ${{ !inputs.site-only }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +46,6 @@ jobs:
     # The adaptive nested Monte Carlo against exact Black-Scholes answers (apps/ofm_anmc.cpp, docs/adaptive-nested-mc.md),
     # its differential network proxy on a book of 10 assets, and the network's fused kernels against double precision.
     # shell: bash runs with pipefail, so a failed check fails the step through the tee.
-    if: ${{ !inputs.site-only }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -69,25 +62,14 @@ jobs:
         shell: bash
         run: build-anmc/ofm_anmc --basket 10 --check | tee -a "$GITHUB_STEP_SUMMARY"
 
-  site:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/upload-artifact@v4
-        with:
-          name: site
-          path: web/
-          if-no-files-found: error
-
   e2e:
-    if: ${{ !inputs.site-only }}
     runs-on: ubuntu-24.04
     container: mcr.microsoft.com/playwright:v1.56.1-noble
     steps:
       - uses: actions/checkout@v4
       - name: Install Playwright
         run: npm install --no-save --no-audit --no-fund playwright@1.56.1
-      - name: Browser test of the trading desk (its data from svr-net/eod, against a scripted GitHub API)
+      - name: Browser test of the trading desk (against scripted data)
         env:
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/node_modules/playwright/index.mjs
         run: node web/tests/desk.mjs
