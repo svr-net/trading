@@ -1,15 +1,14 @@
 // The multi-day book: its own orders (orderRef ofm-<MARKET>H-<date>) and its positions kept in the
 // hold-state file (the bridge's history folder).
-//   place    the positions no longer held are dropped (sold); the daily update sells what the model no longer holds
-//            and moves the others' stops; each order for a share not held is placed (a limit buy at its limit, or in
-//            the opening auction only: entry "open", good till a few minutes after the open)
-//   protect  a buy-back filled since the last run: a position again with its own stop and buy-back at once
-//   close    today's fills become positions; today's unfilled buys are cancelled; each position is offered in the
-//            closing auction (its last day at any price; before that at or above its exit level), its stop kept
-//   record   the close's catch-up when its window was missed: the day's buys recorded, every stop placed
+//   place    the positions no longer held are dropped (sold); the daily update sells what the model no longer holds;
+//            each order for a share not held is placed (a limit buy in the opening auction, or all day: entryDay),
+//            with its bracket (a take-profit and a stop, one cancelling the other) as its children
+//   protect  every 5 minutes: a held position's bracket kept working (guard), today's buys under the learnt rule
+//   close    today's fills become positions; today's unfilled buys are cancelled; each position is sold in the
+//            closing auction on its last day (before that, with an exit level, offered at or above it)
+//   record   the close's catch-up when its window was missed: the day's buys recorded
 //   liquidate  every position from an earlier day sold now
-// A stop: a good-till-cancelled stop sell at IBKR (orderRef ofm-<MARKET>S-...), with its buy-back coupled to it as a
-// child (a buy stop-limit, or a trailing one), moved each morning to the day's level.
+// The bracket's orders carry the orderRef ofm-<MARKET>S-... (T: the take-profit, L: the stop).
 #pragma once
 
 #include <algorithm>
@@ -247,7 +246,7 @@ class Holds {
     } else {
       st_ = ojson::object();
     }
-    for (const char* k : {"positions", "pending", "stopped", "plans"})
+    for (const char* k : {"positions", "pending", "plans"})
       if (!st_.contains(k) || !st_[k].is_object()) st_[k] = ojson::object();
   }
 
@@ -287,48 +286,6 @@ class Holds {
     std::filesystem::rename(tmp, statePath_);
   }
 
-  // set_stop: the position's stop at `level` with (rebuy) its buy-back coupled to it; kept when both are there.
-  std::string setStop(const std::string& sym, const Share& share, double qty, double level, const ojson& rebuyObj, const ojson& trailObj) {
-    const Share c = share.valid() ? ib_.exitShare(share) : Share{};
-    if (!c.valid()) return sym + ": not found at IBKR, NO STOP";
-    const Ticks t = ib_.ticks(c);
-    const bool trail = trailObj.is_boolean() && trailObj.get<bool>();
-    const double rebuy = rebuyObj.is_null() ? 0 : num(rebuyObj);
-    const double lim = roundTo(level, t.at(level), "down");
-    const bool hasBack = rebuy != 0;
-    const double back = hasBack ? roundTo(lim * (1 + rebuy), t.at(lim * (1 + rebuy)), "up") : 0;
-    std::vector<Ord> sells, buys;
-    for (const auto& o : stopsOf(sym)) (o.action == "SELL" ? sells : buys).push_back(o);
-    if (sells.size() == 1 && std::fabs(sells[0].aux - lim) < 1e-9 && sells[0].qty == qty &&
-        ((!hasBack && buys.empty()) || (hasBack && buys.size() == 1 && sameBack(buys[0], back, rebuy, trail))))
-      return sym + ": its stop kept" + (hasBack ? ", with its buy-back" : "");
-    cancelStops(sym);
-    NewOrder stop = NewOrder::of("SELL", "STP", qty, 0, lim, stopRef_ + "-" + today_, "GTC");
-    if (hasBack) stop = stop.held();
-    const int stopId = ib_.place(c, stop);
-    if (!hasBack) {
-      const Fate f = ib_.fate(stopId, 20);
-      return sym + ": stop placed (good till cancelled): " + f.fate + said(f.messages);
-    }
-    const double cap = roundTo(back * 1.01, t.at(back * 1.01), "down");
-    NewOrder child;
-    if (trail) {
-      double off = roundTo(back * 0.01, t.at(back), "down");
-      if (off == 0) off = t.at(back);
-      child.action = "BUY", child.type = "TRAIL LIMIT", child.qty = qty, child.ref = stopRef_ + "B-" + today_, child.tif = "GTC", child.parentId = stopId;
-      child.transmit = true, child.trailPercent = std::round(100 * rebuy * 100) / 100.0, child.trailStop = back, child.limitOffset = off;
-    } else {
-      child = NewOrder::of("BUY", "STP LMT", qty, cap, back, stopRef_ + "B-" + today_, "GTC").child(stopId, true);
-    }
-    const Fate f = ib_.fate(ib_.place(c, child), 20);
-    const Fate f0 = ib_.fate(stopId, 20);
-    std::vector<std::string> msgs = f0.messages;
-    msgs.insert(msgs.end(), f.messages.begin(), f.messages.end());
-    char how[96];
-    if (trail) std::snprintf(how, sizeof how, "trailing %.2f%% over the lowest price after the stop", 100 * rebuy);
-    else std::snprintf(how, sizeof how, "at its level (with a cap)");
-    return sym + ": stop placed with its buy-back " + how + " coupled to it, good till cancelled: " + f0.fate + "/" + f.fate + said(msgs);
-  }
 
  private:
   Broker& ib_;
@@ -364,40 +321,7 @@ class Holds {
   void cancelStops(const std::string& sym) {
     for (const auto& t : stopsOf(sym)) ib_.cancel(t.orderId);
   }
-  std::vector<Ord> rebuysOf(const std::string& sym) {
-    std::vector<Ord> r;
-    for (const auto& t : stopsOf(sym))
-      if (t.action == "BUY") r.push_back(t);
-    return r;
-  }
-  static bool sameBack(const Ord& o, double back, double rebuy, bool trail) {
-    if (trail) return o.type == "TRAIL LIMIT" && std::fabs(o.trailPercent - std::round(100 * rebuy * 100) / 100.0) < 1e-9;
-    return o.type != "TRAIL LIMIT" && std::fabs(o.aux - back) < 1e-9;
-  }
-
-  static Share planShare(const ojson& plan) {
-    if (!has(plan, "conId")) return {};
-    return {int(num(plan, "conId")), "", "SMART", "", ""};
-  }
-
-  // bought_back: a share bought again by its buy-back order: a position again, its stop from the price paid.
-  std::string boughtBack(const std::string& sym, double qty, double entry, const std::string& why) {
-    const ojson plan = take(map("stopped"), sym);
-    ojson pos = plan;
-    pos.erase("stoppedOn");
-    pos["qty"] = qty;
-    pos["entry"] = entry;
-    pos["since"] = today_;
-    pos["closes"] = 0;
-    pos.erase("offered");
-    pos.erase("exiting");
-    pos["stop"] = has(plan, "rebuyStopRel") ? entry * (1 + num(plan, "rebuyStopRel")) : 0.95 * entry;
-    map("positions")[sym] = pos;
-    return sym + ": bought back " + g(qty) + " (" + why + "); " +
-           setStop(sym, planShare(plan), qty, num(pos, "stop"), plan.value("rebuyStop", ojson()), plan.value("rebuyTrail", ojson()));
-  }
-
-  // A position from its plan (kept at the placing): the price paid, its days, exit level, stop and buy-back.
+  // A position from its plan (kept at the placing): the price paid, its days, exit level and bracket.
   ojson position(long long conId, double q, double entry, const ojson& plan) const {
     ojson pos = ojson::object();
     pos["conId"] = conId;
@@ -408,16 +332,6 @@ class Holds {
     pos["exitAbove"] = plan.contains("exitAbove") && plan.at("exitAbove").is_null() ? ojson() : ojson(has(plan, "exitAbove") ? num(plan, "exitAbove") : 0.0);
     const long long days = st_.contains("bookDays") && st_.at("bookDays").is_number() ? st_.at("bookDays").get<long long>() : 5;
     pos["days"] = !has(plan, "days") || num(plan, "days") == 0 ? days : (long long)num(plan, "days");
-    if (has(plan, "stopPrice")) {
-      const double lvl = num(plan, "stopPrice");
-      pos["stop"] = lvl < entry ? lvl : 0.95 * entry;
-      pos["scale"] = !has(plan, "scale") || num(plan, "scale") == 0 ? 1.0 : num(plan, "scale");
-    }
-    if (has(plan, "rebuyStop")) {
-      pos["rebuyStop"] = plan.at("rebuyStop");
-      pos["rebuyStopRel"] = plan.value("rebuyStopRel", ojson());
-      pos["rebuyTrail"] = isTrue(plan, "rebuyTrail");
-    }
     if (has(plan, "bracketTake") && num(plan, "bracketTake") > 0) pos["bracketTake"] = num(plan, "bracketTake");
     if (has(plan, "bracketStopAt") && num(plan, "bracketStopAt") > 0) pos["bracketStop"] = num(plan, "bracketStopAt");
     return pos;
@@ -459,7 +373,7 @@ class Holds {
       for (const auto& s : list)
         if (seen.insert(s).second) cands.push_back(s);
     for (const auto& sym : cands) {
-      if (map("positions").contains(sym) || map("stopped").contains(sym) || (!withToday && todays.count(sym))) continue;
+      if (map("positions").contains(sym) || (!withToday && todays.count(sym))) continue;
       const auto h = held_.find(sym);
       if (h == held_.end() || h->second.qty <= 0) continue;
       const Position& p = h->second;
@@ -480,80 +394,17 @@ class Holds {
       map("positions")[sym] = pos;
       plans.erase(sym);
       lines_.push_back(sym + ": recorded: IBKR holds " + g(q) + " the book bought but had not recorded" +
-                       (plan.empty() ? " (its plan lost: no stop until the strategy updates it)" : ""));
+                       (plan.empty() ? " (its plan lost: no bracket)" : ""));
     }
   }
 
-  // The close's catch-up: the day's buys recorded from IBKR (with today's, see adopt) and every held position's stop
-  // placed: good till cancelled, so valid after the close. Nothing is offered at the close.
+  // The close's catch-up: the day's buys recorded from IBKR (with today's, see adopt). Nothing is offered at the close.
   void record() {
-    for (const auto& sym : keys(map("positions"))) {
-      const auto h = held_.find(sym);
-      const ojson pos = asMap(map("positions")[sym]);
-      if (h == held_.end() || !has(pos, "stop") || num(pos, "stop") == 0) continue;
-      const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : h->second.qty, h->second.qty);
-      lines_.push_back(setStop(sym, h->second.share, qty, num(pos, "stop"), pos.value("rebuyStop", ojson()), pos.value("rebuyTrail", ojson())));
-    }
     st_["pending"] = ojson::object();  // the day's buys not filled ended with the session (day orders)
   }
 
-  // The same-day buy-back (the plan's bracketRebuy): once the day's bracket stop has sold (all of its order), a buy
-  // order at that level for the shares it sold (a limit when under the stop's level, else a buy-stop), a day order,
-  // with the trade's take-profit as its child. Placed once a day per share.
-  void rebuyDay() {
-    if (!st_.contains("rebuyDay") || !st_["rebuyDay"].is_object()) st_["rebuyDay"] = ojson::object();
-    ojson& done = st_["rebuyDay"];
-    const std::string lref = stopRef_ + "L-" + today_;
-    std::vector<std::string> order;
-    std::map<std::string, double> sold;
-    std::map<std::string, Share> soldShare;
-    for (const auto& f : ib_.fills()) {
-      if (f.ref == lref && f.side == "SLD") {
-        if (!sold.count(f.share.symbol)) order.push_back(f.share.symbol);
-        sold[f.share.symbol] += f.shares;
-        soldShare.emplace(f.share.symbol, f.share);
-      }
-    }
-    for (const auto& sym : order) {
-      if (str(done, sym) == today_) continue;
-      const ojson plan = asMap(map("plans").value(sym, ojson()));
-      if (str(plan, "placed") != today_ || !has(plan, "bracketRebuy") || num(plan, "bracketRebuy") <= 0) continue;
-      bool partly = false;
-      for (const auto& t : stopsOf(sym))
-        if (t.ref == lref && t.remaining > 0) partly = true;
-      if (partly) {
-        lines_.push_back(sym + ": its stop partly sold (" + g(sold[sym]) + " so far): bought back once it has all sold");
-        continue;
-      }
-      const Share c = ib_.exitShare(soldShare[sym]);
-      if (!c.valid()) {
-        lines_.push_back(sym + ": not found at IBKR, NO BUY-BACK");
-        done[sym] = today_;
-        continue;
-      }
-      const Ticks tt = ib_.ticks(c);
-      const double q = sold[sym], at = num(plan, "bracketRebuy");
-      const bool takes = has(plan, "bracketTake") && num(plan, "bracketTake") > 0;
-      // under the stop's level: a buy limit (bought on a further fall); at or over it: a buy-stop (bought on the recovery)
-      const bool under = has(plan, "bracketStopAt") && at < num(plan, "bracketStopAt") - 1e-9;
-      const double px = roundTo(at, tt.at(at), under ? "down" : "up");
-      const int id = ib_.place(c, (under ? NewOrder::of("BUY", "LMT", q, px, 0, stopRef_ + "R-" + today_, "DAY")
-                                         : NewOrder::of("BUY", "STP", q, 0, px, stopRef_ + "R-" + today_, "DAY"))
-                                      .child(0, !takes));
-      std::string how = "its stop sold: a buy-back of " + g(q) + (under ? " by a limit at " : " by a buy-stop at ") + g(px);
-      if (takes) {
-        const double tk = num(plan, "bracketTake");
-        ib_.place(c, NewOrder::of("SELL", "LMT", q, roundTo(tk, tt.at(tk), "up"), 0, stopRef_ + "T-" + today_, "DAY").child(id, true));
-        how += " with its take-profit at " + g(roundTo(tk, tt.at(tk), "up"));
-      }
-      const Fate f = ib_.fate(id, 20);
-      done[sym] = today_;
-      lines_.push_back(sym + ": " + how + " (the rest in the closing auction): " + f.fate + said(f.messages));
-    }
-  }
-
   // The leftovers of the book: every position it holds at IBKR from an earlier day sold now, at the next price, its
-  // stops (and any buy-back) cancelled first; today's trades are left to their own bracket and the close.
+  // bracket cancelled first; today's trades are left to their own bracket and the close.
   void liquidate() {
     for (const auto& sym : keys(map("positions"))) {
       ojson& pos = map("positions")[sym];
@@ -570,52 +421,9 @@ class Holds {
       if (ok) pos["exiting"] = today_;
       lines_.push_back(sym + ": held since " + str(pos, "since") + " (an earlier strategy's), sold now: " + msg);
     }
-    for (const auto& sym : keys(map("stopped"))) {  // an earlier strategy's buy-backs: cancelled
-      for (const auto& t : rebuysOf(sym)) ib_.cancel(t.orderId);
-      map("stopped").erase(sym);
-      lines_.push_back(sym + ": an earlier strategy's buy-back order cancelled");
-    }
   }
 
   void protect() {
-    rebuyDay();
-    if (!st_.contains("rebuyExecs") || !st_["rebuyExecs"].is_array()) st_["rebuyExecs"] = ojson::array();
-    std::set<std::string> seen;
-    for (const auto& x : st_["rebuyExecs"])
-      if (x.is_string()) seen.insert(x.get<std::string>());
-    std::vector<std::string> order;
-    std::map<std::string, std::pair<double, double>> got;
-    std::map<std::string, std::vector<std::string>> ids;
-    for (const auto& f : ib_.fills()) {
-      if (f.ref.rfind(stopRef_ + "B", 0) == 0 && f.side == "BOT" && !seen.count(f.execId)) {
-        if (!got.count(f.share.symbol)) order.push_back(f.share.symbol);
-        auto& v = got[f.share.symbol];
-        v.first += f.shares;
-        v.second += f.shares * f.price;
-        ids[f.share.symbol].push_back(f.execId);
-      }
-    }
-    for (const auto& sym : order) {
-      const double q = got[sym].first, v = got[sym].second;
-      bool partly = false;
-      for (const auto& t : rebuysOf(sym))
-        if (t.filled > 0 && t.remaining > 0) partly = true;
-      if (partly) {
-        lines_.push_back(sym + ": its buy-back partly filled (" + g(q) + " so far): taken when complete");
-        continue;
-      }
-      if (map("positions").contains(sym) && !map("stopped").contains(sym)) {
-        ojson was = take(map("positions"), sym);
-        was["stoppedOn"] = today_;
-        map("stopped")[sym] = was;
-      }
-      if (map("stopped").contains(sym)) lines_.push_back(boughtBack(sym, q, v / q, "its buy-back order filled"));
-      ojson all = st_["rebuyExecs"];
-      for (const auto& e : ids[sym]) all.push_back(e);
-      ojson kept = ojson::array();
-      for (std::size_t i = all.size() > 500 ? all.size() - 500 : 0; i < all.size(); ++i) kept.push_back(all[i]);
-      st_["rebuyExecs"] = kept;
-    }
     guard();
     intraday();
   }
@@ -732,27 +540,10 @@ class Holds {
       st_["intraday"] = rule;
     }
     protect();
-    for (const auto& sym : keys(map("stopped"))) {
-      if (held_.count(sym) && !map("positions").contains(sym)) {
-        const Position& h = held_[sym];
-        const double entry = h.avgCost != 0 ? h.avgCost : (has(asMap(map("stopped")[sym]), "entry") ? num(asMap(map("stopped")[sym]), "entry") : 0.0);
-        lines_.push_back(boughtBack(sym, h.qty, entry, "held again"));
-      }
-    }
     for (const auto& sym : keys(map("positions"))) {
       if (held_.count(sym)) continue;
-      const ojson pos = take(map("positions"), sym);
-      bool working = false;
-      for (const auto& t : rebuysOf(sym))
-        if (!t.dead()) working = true;
-      if (has(pos, "rebuyStop") && num(pos, "rebuyStop") != 0 && working) {
-        ojson was = pos;
-        was["stoppedOn"] = today_;
-        map("stopped")[sym] = was;
-        lines_.push_back(sym + ": sold by its stop; its buy-back order works");
-      } else {
-        lines_.push_back(sym + ": sold (no longer held)");
-      }
+      map("positions").erase(sym);
+      lines_.push_back(sym + ": sold (no longer held)");
     }
     const ojson before = asMap(st_.value("pending", ojson()));
     st_["pending"] = ojson::object();
@@ -766,17 +557,6 @@ class Holds {
         const std::string tk = str(u, "ticker");
         if (tk.empty()) continue;
         upd[ibSymbol(tk.substr(tk.rfind(':') == std::string::npos ? 0 : tk.rfind(':') + 1), market_)] = u;
-      }
-    }
-    for (const auto& sym : keys(map("stopped"))) {  // a stopped share's buy-back works while the strategy still wants it
-      const auto u = upd.find(sym);
-      if (u == upd.end() || isFalse(u->second, "keep")) {
-        for (const auto& t : rebuysOf(sym)) ib_.cancel(t.orderId);
-        map("stopped").erase(sym);
-        lines_.push_back(sym + ": the strategy no longer wants it: its buy-back order cancelled");
-      } else if (has(u->second, "rebuyStopRel")) {
-        if (!map("stopped")[sym].is_object()) map("stopped")[sym] = ojson::object();
-        map("stopped")[sym]["rebuyStopRel"] = num(u->second, "rebuyStopRel");
       }
     }
     for (const auto& sym : keys(map("positions"))) {
@@ -796,19 +576,6 @@ class Holds {
         if (ok) pos["exiting"] = today_;
         lines_.push_back(sym + ": the model no longer holds it (" + fmtPct(100 * (has(u->second, "expected") ? num(u->second, "expected") : 0)) +
                          "% expected), sold at the open: " + msg);
-      } else if (has(u->second, "stopPrice") && has(pos, "scale") && num(pos, "scale") != 0) {
-        pos["stop"] = num(u->second, "stopPrice") * num(pos, "scale");
-        if (has(u->second, "rebuyStop")) pos["rebuyStop"] = num(u->second, "rebuyStop");
-        if (has(u->second, "rebuyStopRel")) pos["rebuyStopRel"] = num(u->second, "rebuyStopRel");
-        if (has(u->second, "rebuyTrail")) pos["rebuyTrail"] = isTrue(u->second, "rebuyTrail");
-        const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : h.qty, h.qty);
-        lines_.push_back(setStop(sym, h.share, qty, num(pos, "stop"), pos.value("rebuyStop", ojson()), pos.value("rebuyTrail", ojson())));
-      } else if (has(u->second, "exitAbove") &&
-                 std::fabs(num(u->second, "exitAbove") - (has(pos, "exitAbove") ? num(pos, "exitAbove") : 0)) > 1e-9) {
-        char b[96];
-        std::snprintf(b, sizeof b, "%+.2f%% -> %+.2f%%", 100 * (has(pos, "exitAbove") ? num(pos, "exitAbove") : 0), 100 * num(u->second, "exitAbove"));
-        lines_.push_back(sym + ": kept; its exit level " + b + " above the price paid");
-        pos["exitAbove"] = num(u->second, "exitAbove");
       }
     }
     // The book's slots not held: its own positions only (positions with no plan of their own: an earlier book's).
@@ -840,10 +607,6 @@ class Holds {
       }
       if (held_.count(sym) || map("positions").contains(sym)) {
         lines_.push_back(sym + (held_.count(sym) ? ": held at IBKR (bought), not bought again" : ": in the book's positions, not bought again"));
-        continue;
-      }
-      if (map("stopped").contains(sym)) {
-        lines_.push_back(sym + ": its buy-back order works since its stop, not bought at the open");
         continue;
       }
       const Share c0 = shareOf(ticker, market_);
@@ -915,7 +678,7 @@ class Holds {
       // them sells or the close of its last session sells it (the 5-minute checks keep both working, protect)
       const long long holdDays = !has(o, "days") || num(o, "days") == 0 ? 5LL : (long long)num(o, "days");
       const std::string childTif = holdDays > 1 ? "GTC" : "DAY";
-      double rebuyAt = NAN, takeAt = NAN, stopAt = NAN;
+      double takeAt = NAN, stopAt = NAN;
       int id;
       if (bracket) {
         const Share cx = ib_.exitShare(c);
@@ -931,7 +694,6 @@ class Holds {
         if (hasStop) {
           const double sl = num(o, "bracketStop") * scale;
           stopAt = sl;
-          if (has(o, "bracketRebuy") && num(o, "bracketRebuy") > 0) rebuyAt = num(o, "bracketRebuy") * scale;
           ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, roundTo(sl, tt.at(sl), "down"), stopRef_ + "L-" + today_, childTif).child(id, true));
           how += "; a stop-loss at " + g(roundTo(sl, tt.at(sl), "down"));
         }
@@ -959,23 +721,10 @@ class Holds {
         plan["bracketTake"] = std::isnan(takeAt) ? ojson() : ojson(takeAt);
         plan["bracketStopAt"] = std::isnan(stopAt) ? ojson() : ojson(stopAt);
       }
-      if (!std::isnan(rebuyAt)) {
-        plan["bracketRebuy"] = rebuyAt;
-        how += "; bought back at " + g(rebuyAt) + " if the stop sells and the price comes back";
-      }
       plan["qty"] = qty;
       plan["exit"] = has(o, "exit") ? o.at("exit") : ojson("up");
       plan["exitAbove"] = has(o, "exitAbove") ? ojson(num(o, "exitAbove")) : ojson();
       plan["days"] = !has(o, "days") || num(o, "days") == 0 ? 5LL : (long long)num(o, "days");
-      if (has(o, "stopPrice") && str(o, "entry") == "open") {
-        plan["stopPrice"] = num(o, "stopPrice") * scale;
-        plan["scale"] = scale;
-      }
-      if (has(o, "rebuyStop")) {
-        plan["rebuyStop"] = num(o, "rebuyStop");
-        plan["rebuyStopRel"] = has(o, "rebuyStopRel") ? ojson(num(o, "rebuyStopRel")) : ojson();
-        plan["rebuyTrail"] = isTrue(o, "rebuyTrail");
-      }
       map("pending")[sym] = plan;
       if (has(o, "sigma") && num(o, "sigma") > 0) plan["sigma"] = num(o, "sigma");
       ojson kept = plan;
@@ -988,12 +737,6 @@ class Holds {
 
   void close() {
     protect();
-    // the same-day buy-backs not triggered: cancelled before the closing auction (their take-profits go with them)
-    for (const auto& t : ib_.openOrders())
-      if (t.ref == stopRef_ + "R-" + today_ && t.action == "BUY" && !t.dead()) {
-        ib_.cancel(t.orderId);
-        lines_.push_back(t.share.symbol + ": its buy-back not triggered: cancelled");
-      }
     std::vector<std::string> order;
     std::map<std::string, std::pair<double, double>> got;
     std::map<std::string, Share> gotShare;
@@ -1042,8 +785,6 @@ class Holds {
       }
       const Ticks ticks = ib_.ticks(c);
       const long long last = !has(pos, "days") || num(pos, "days") == 0 ? 5 : (long long)num(pos, "days");
-      if (has(pos, "stop") && num(pos, "stop") != 0 && closes < last)
-        lines_.push_back(setStop(sym, p.share, qty, num(pos, "stop"), pos.value("rebuyStop", ojson()), pos.value("rebuyTrail", ojson())));
       if (closes >= last) {
         cancelStops(sym);
         const auto [ok, msg] = sellOut(ib_, c, qty, ref_ + "-close", true);

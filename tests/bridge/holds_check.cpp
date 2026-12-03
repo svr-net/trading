@@ -105,9 +105,9 @@ static std::string holdBook() {
   s["positions"]["XXX"]["closes"] = 2, s["positions"]["XXX"]["offered"] = "2000-01-01";
   save(st, s);
   bk["orders"] = ojson::array();
-  bk["updates"] = ojson::array({{{"ticker", "XXX"}, {"keep", true}, {"exitAbove", 0.02}, {"expected", 0.004}}});
+  bk["updates"] = ojson::array({{{"ticker", "XXX"}, {"keep", true}, {"exitAbove", nullptr}, {"expected", 0.004}}});
   const std::string kept = run(b, "UK", "place", st, bk);
-  check(bridge::num(state(st)["positions"]["XXX"], "exitAbove") == 0.02 && contains(kept, "+1.20% -> +2.00%"), kept);
+  check(state(st)["positions"].contains("XXX") && b.where([](const T& t) { return endsWith(t.order.ref, "-exit"); }).empty(), kept);
   bk["updates"] = ojson::array({{{"ticker", "XXX"}, {"keep", false}, {"exitAbove", 0.02}, {"expected", -0.001}}});
   const std::string dropped = run(b, "UK", "place", st, bk);
   auto out = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && endsWith(t.order.ref, "-exit"); });
@@ -246,73 +246,6 @@ static std::string bracketHold() {
   return placed + first + prot + last;
 }
 
-static std::string bracketRebuy() {
-  at("America/New_York", 9, 20);
-  FakeBroker b;
-  const fs::path st = dir / "holds-US-rebuy.json";
-  ojson o = bracketOrder();
-  o["bracketRebuy"] = 460.8;
-  const std::string placed = run(b, "US", "place", st, book("uk", 1, 5, ojson::array({o})));
-  T* buy = b.find("BRK B", "BUY");
-  auto sells = b.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "SELL"; });
-  check(sells.size() == 2 && contains(placed, "bought back at"), placed);
-  at("America/New_York", 10, 0);
-  const std::string quiet = run(b, "US", "protect", st, ojson());
-  const auto isRb = [](const T& t) { return startsWith(t.order.ref, "ofm-USSR-"); };
-  check(b.where(isRb).empty(), "no buy-back before the stop sold: " + quiet);
-  b.fill(buy, buy->order.qty, 482);
-  T* stop = sells[1];
-  b.fill(stop, stop->order.qty, 460.5);
-  const std::string prot = run(b, "US", "protect", st, ojson());
-  auto rb = b.where(isRb);
-  check(rb.size() == 1, prot);
-  T* back = rb[0];
-  check(back->order.action == "BUY" && back->order.type == "STP" && back->order.aux >= 460.8 && back->order.qty == stop->order.qty && back->order.tif == "DAY" &&
-            !back->order.transmit,
-        "buy-back: " + prot);
-  auto tk = b.where([&](const T& t) { return t.order.parentId == back->id; });
-  check(tk.size() == 1 && tk[0]->order.type == "LMT" && tk[0]->order.limit >= 489.6 && tk[0]->order.transmit, "its take-profit: " + prot);
-  const std::string again = run(b, "US", "protect", st, ojson());
-  check(b.where(isRb).size() == 1, "placed once: " + again);
-  at("America/New_York", 15, 52);
-  const std::string closed = run(b, "US", "close", st, ojson());
-  check(back->status == "Cancelled" && contains(closed, "not triggered"), "an untriggered buy-back cancelled at the close: " + closed);
-  // filled: what it bought sold in the closing auction with its take-profit cancelled
-  FakeBroker b2;
-  const fs::path st2 = dir / "holds-US-rebuy2.json";
-  at("America/New_York", 9, 20);
-  run(b2, "US", "place", st2, book("uk", 1, 5, ojson::array({o})));
-  T* buy2 = b2.find("BRK B", "BUY");
-  b2.fill(buy2, buy2->order.qty, 482);
-  T* stop2 = b2.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.type == "STP"; })[0];
-  b2.fill(stop2, stop2->order.qty, 460.5);
-  at("America/New_York", 10, 5);
-  run(b2, "US", "protect", st2, ojson());
-  T* back2 = b2.where(isRb)[0];
-  b2.fill(back2, back2->order.qty, 461);
-  at("America/New_York", 15, 52);
-  const std::string closed2 = run(b2, "US", "close", st2, ojson());
-  auto moc = b2.where([](const T& t) { return t.order.type == "MOC" && t.order.action == "SELL"; });
-  check(moc.size() == 1 && moc[0]->order.qty == back2->order.qty, "the bought-back shares sold at the close: " + closed2);
-  for (T* t : b2.where([&](const T& x) { return x.order.parentId == back2->id; })) check(t->status == "Cancelled", "its take-profit cancelled before the close: " + closed2);
-  // under the stop: a buy limit
-  FakeBroker b3;
-  const fs::path st3 = dir / "holds-US-rebuy3.json";
-  at("America/New_York", 9, 20);
-  ojson o3 = o;
-  o3["bracketRebuy"] = 450.2;
-  run(b3, "US", "place", st3, book("uk", 1, 5, ojson::array({o3})));
-  T* buy3 = b3.find("BRK B", "BUY");
-  b3.fill(buy3, buy3->order.qty, 482);
-  T* stop3 = b3.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.type == "STP"; })[0];
-  b3.fill(stop3, stop3->order.qty, 460.5);
-  at("America/New_York", 10, 5);
-  const std::string prot3 = run(b3, "US", "protect", st3, ojson());
-  T* back3 = b3.where(isRb)[0];
-  check(back3->order.type == "LMT" && back3->order.limit <= 450.2 && back3->order.limit > 449 && contains(prot3, "by a limit"), "a buy-back under the stop: a limit: " + prot3);
-  return placed + prot + closed + closed2 + prot3;
-}
-
 static std::string liquidateBook() {
   FakeBroker b;
   const fs::path st = dir / "holds-US-liq.json";
@@ -434,85 +367,6 @@ static std::string strategyBook() {
   return placed + closed + dropped;
 }
 
-static std::vector<T*> liveOf(FakeBroker& b, const std::string& sym, const std::string& kind, const std::string& side) {
-  return b.where([&](const T& t) { return t.share.symbol == sym && t.order.type == kind && t.order.action == side && t.status != "Cancelled" && t.status != "Filled"; });
-}
-
-static std::string strategyStops() {
-  at("Europe/London", 7, 50);
-  FakeBroker b;
-  ojson o = order("XXX", 100, 101, nullptr, 260, 1000, 1000);
-  o["stopKind"] = "psar", o["stopPrice"] = 94.0;
-  ojson bk = book("strategy", 260, 5, ojson::array({o}));
-  bk["updates"] = ojson::array();
-  const fs::path st = dir / "holds-UK-stops.json";
-  const std::string placed = run(b, "UK", "place", st, bk);
-  b.fill(b.find("XXX", "BUY"), 990, 100.0);
-  at("Europe/London", 16, 30);
-  const std::string closed = run(b, "UK", "close", st, ojson());
-  const auto stopsLive = [&] { return b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.type == "STP" && t.status != "Cancelled"; }); };
-  auto stops = stopsLive();
-  check(stops.size() == 1 && stops[0]->order.aux == 94.0 && stops[0]->order.tif == "GTC" && stops[0]->order.qty == 990, closed);
-  ojson s = state(st);
-  s["positions"]["XXX"]["offered"] = "2000-01-01";
-  save(st, s);
-  at("Europe/London", 7, 50);
-  bk["orders"] = ojson::array();
-  bk["updates"] = ojson::array({{{"ticker", "XXX"}, {"keep", true}, {"exitAbove", nullptr}, {"stopPrice", 96.5}}});
-  const std::string moved = run(b, "UK", "place", st, bk);
-  auto live = stopsLive();
-  check(live.size() == 1 && live[0]->order.aux == 96.5, moved);
-  bk["updates"] = ojson::array({{{"ticker", "XXX"}, {"keep", false}, {"exitAbove", nullptr}, {"stopPrice", nullptr}}});
-  const std::string dropped = run(b, "UK", "place", st, bk);
-  auto out = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && endsWith(t.order.ref, "-exit"); });
-  check(stopsLive().empty() && out.size() == 1, dropped);
-  return placed + closed + moved + dropped;
-}
-
-static std::string strategyRebuy() {
-  at("Europe/London", 7, 50);
-  FakeBroker b;
-  ojson o = order("XXX", 100, 101, nullptr, 260, 1000, 1000);
-  o["stopKind"] = "psar-vol", o["stopPrice"] = 94.0, o["rebuyStop"] = 0.01, o["rebuyStopRel"] = -0.05;
-  ojson bk = book("strategy", 260, 5, ojson::array({o}));
-  bk["updates"] = ojson::array();
-  const fs::path st = dir / "holds-UK-rebuy.json";
-  const std::string placed = run(b, "UK", "place", st, bk);
-  b.fill(b.find("XXX", "BUY"), 990, 100.0);
-  at("Europe/London", 16, 30);
-  const std::string closed = run(b, "UK", "close", st, ojson());
-  auto stop = liveOf(b, "XXX", "STP", "SELL"), back = liveOf(b, "XXX", "STP LMT", "BUY");
-  check(stop.size() == 1 && stop[0]->order.aux == 94.0 && stop[0]->order.tif == "GTC" && !stop[0]->order.transmit, closed);
-  check(back.size() == 1 && back[0]->order.parentId == stop[0]->id && back[0]->order.aux == 95.0 && back[0]->order.limit == 95.5 && back[0]->order.qty == 990 &&
-            back[0]->order.tif == "GTC" && startsWith(back[0]->order.ref, "ofm-UKSB"),
-        closed);
-  at("Europe/London", 11, 0);
-  b.fill(stop[0], 990, 94.0);
-  b.fill(back[0], 990, 95.0);
-  const std::string prot = run(b, "UK", "protect", st, ojson());
-  ojson s = state(st);
-  check(s["positions"].contains("XXX") && bridge::num(s["positions"]["XXX"], "entry") == 95.0 && s["stopped"].empty(), s.dump() + " " + prot);
-  stop = liveOf(b, "XXX", "STP", "SELL");
-  back = liveOf(b, "XXX", "STP LMT", "BUY");
-  check(stop.size() == 1 && stop[0]->order.aux == 90.0 && back.size() == 1 && back[0]->order.aux == 91.0 && back[0]->order.parentId == stop[0]->id, prot);
-  const std::string again = run(b, "UK", "protect", st, ojson());
-  check(!contains(again, "bought back") && liveOf(b, "XXX", "STP", "SELL").size() == 1, again);
-  b.fill(stop[0], 990, 90.0);
-  at("Europe/London", 7, 50);
-  bk["updates"] = ojson::array({{{"ticker", "XXX"}, {"keep", true}, {"exitAbove", nullptr}, {"stopPrice", nullptr}, {"rebuyStop", 0.01}, {"rebuyStopRel", -0.05}}});
-  const std::string morning = run(b, "UK", "place", st, bk);
-  s = state(st);
-  check(s["stopped"].contains("XXX") && !s["positions"].contains("XXX") && liveOf(b, "XXX", "STP LMT", "BUY").size() == 1 && liveOf(b, "XXX", "MKT", "BUY").empty() &&
-            liveOf(b, "XXX", "LMT", "BUY").empty() && contains(morning, "its buy-back order works"),
-        s.dump() + " " + morning);
-  bk["orders"] = ojson::array();
-  bk["updates"] = ojson::array({{{"ticker", "XXX"}, {"keep", false}, {"exitAbove", nullptr}, {"stopPrice", nullptr}}});
-  const std::string dropped = run(b, "UK", "place", st, bk);
-  s = state(st);
-  check(s["stopped"].empty() && liveOf(b, "XXX", "STP LMT", "BUY").empty() && contains(dropped, "buy-back order cancelled"), dropped);
-  return placed + closed + prot + morning + dropped;
-}
-
 // 24 Nov: the UK with no IBKR price to check the scale against (no market data): skipped.
 static std::string ukNoPrice() {
   at("Europe/London", 7, 50);
@@ -555,28 +409,25 @@ static std::string adoptAcrossDates() {
   return placed + closed + next;
 }
 
-// 24 Nov: IB Gateway hung through the close's window; the catch-up records the day's buy and places its stop.
+// 24 Nov: IB Gateway hung through the close's window; the catch-up records the day's buy (nothing offered).
 static std::string closeCatchUp() {
-  at("Europe/London", 7, 50);
+  at("America/New_York", 9, 20);
   FakeBroker b;
-  ojson o = order("XXX", 100, 101, nullptr, 260, 1000, 1000);
-  o["stopKind"] = "psar", o["stopPrice"] = 94.0;
-  ojson bk = book("strategy", 260, 5, ojson::array({o}));
+  ojson bk = book("model", 2, 5, ojson::array({bracketOrder()}));
   bk["updates"] = ojson::array();
-  const fs::path st = dir / "holds-UK-catchup.json";
-  const std::string placed = run(b, "UK", "place", st, bk);
-  b.fill(b.find("XXX", "BUY"), 990, 100.0);
-  at("Europe/London", 19, 0);
-  const std::string rec = run(b, "UK", "record", st, ojson());
-  const ojson p = state(st)["positions"].value("XXX", ojson());
-  auto stops = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.type == "STP" && t.status != "Cancelled"; });
-  auto offers = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && t.order.type != "STP"; });
-  check(!p.is_null() && bridge::num(p, "qty") == 990 && bridge::num(p, "closes") == 0 && stops.size() == 1 && stops[0]->order.aux == 94.0 && stops[0]->order.tif == "GTC" &&
-            offers.empty() && state(st)["pending"].empty(),
-        rec);
-  const std::string again = run(b, "UK", "record", st, ojson());
-  auto stops2 = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.type == "STP" && t.status != "Cancelled"; });
-  check(stops2.size() == 1 && contains(again, "its stop kept"), again);
+  const fs::path st = dir / "holds-US-catchup.json";
+  const std::string placed = run(b, "US", "place", st, bk);
+  T* buy = b.find("BRK B", "BUY");
+  check(buy != nullptr, placed);
+  const double q = buy->order.qty;
+  b.fill(buy, q, 482.0);
+  at("America/New_York", 19, 0);
+  const std::string rec = run(b, "US", "record", st, ojson());
+  const auto pos = state(st)["positions"];
+  check(pos.size() == 1 && bridge::num(pos.begin().value(), "qty") == q && bridge::num(pos.begin().value(), "closes") == 0 && state(st)["pending"].empty(), rec);
+  check(b.where([](const T& t) { return t.order.action == "SELL" && t.order.type != "STP" && t.order.type != "LMT"; }).empty(), rec);
+  const std::string again = run(b, "US", "record", st, ojson());
+  check(state(st)["positions"].size() == 1, again);
   return placed + rec + again;
 }
 
@@ -607,18 +458,15 @@ int main() {
     if (!quiet) std::cout << out;
     std::cout << ok << "\n";
   };
-  show(closeCatchUp(), "the close missed: caught up in the evening (the day's buy recorded, its stop placed, nothing offered; kept when run again); OK");
+  show(closeCatchUp(), "the close missed: caught up in the evening (the day's buy recorded, nothing offered; once when run again); OK");
   show(adoptAcrossDates(), "APAC across dates: what IBKR holds that the book bought is recorded (from its plan, or its fills); a share bought by hand is not; OK");
   show(ukNoPrice(), "UK without IBKR's price: the buy skipped with its reason; OK");
   show(holdBook(), "hold book: bought in the opening auction only; offered at each close at or above its exit level; sold at any price on its last day; updated every morning; OK");
   show(strategyBook(), "strategy book: held with no exit level, sold at the open when the strategy drops it; OK");
-  show(strategyStops(), "strategy book: a GTC stop at the PSAR level once bought, moved up each morning, cancelled before the sale at the open; OK");
-  show(strategyRebuy(), "strategy book: the buy-back coupled to the stop, a position again with its own pair once filled, cancelled when the strategy drops it; OK");
   show(euBook(), "Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
   show(bracketBook(), "intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");
   show(bracketHold(), "held over two sessions: its bracket good till cancelled, kept at the first close, placed again by the 5-minute protection when it stopped working, sold at the second close; OK");
   show(bracketIntraday(), "the 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser 2 sigma down sold (its bracket cancelled), nothing changed without a rule; OK");
-  show(bracketRebuy(), "intraday buy-back: once the bracket stop sold, a buy-stop at or over its level (a limit under it) with the take-profit as its child, placed once, cancelled at the close when not triggered; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");
   show(usBook(), "US: BRK.B as BRK B, routed SMART, good only through New York's opening auction; OK");
   show(apacBook(), "Asia-Pacific: ASX until 10:12 Sydney, SGX until 09:02 Singapore in round lots; OK");
