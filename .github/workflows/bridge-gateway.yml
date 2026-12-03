@@ -151,7 +151,8 @@ jobs:
           # The round's changed files (the "at" and "age" fields aside) in one commit to svr-net/eod, through the bridge's
           # own libgit2 clone (eod_git in the container, as the bridge's user): no file through GitHub's API. A failed
           # write never ends the day: the next round, 10 minutes on, writes it again.
-          mkdir -p history/desk
+          # the round's queue: the runner's own folder in the history (the bridge's user owns the rest; it reads these)
+          sudo install -d -m 755 -o "$(id -u)" -g "$(id -g)" history/desk
           put() {  # store path, file: queued when it changed
             new=$(jq -cS 'if type == "object" then del(.at, .age) else . end' "$2" 2>/dev/null) || return 0
             [ -f "$2.last" ] && [ "$new" = "$(cat "$2.last")" ] && return 0
@@ -179,7 +180,7 @@ jobs:
           }
           now() { date -u +%FT%TZ; }
           # the automatic buying's switch (config/nas-buys.json) beside the history, where the bridge reads it
-          buys() { curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/nas-buys.json -o history/nas-buys.json.new 2>/dev/null && mv history/nas-buys.json.new history/nas-buys.json; }
+          buys() { curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/nas-buys.json -o nas-buys.json 2>/dev/null && sudo install -m 644 -o 1000 -g 1000 nas-buys.json history/nas-buys.json; }
           k=0
           while [ "$(date +%s)" -lt "${{ steps.t.outputs.stop }}" ]; do
             buys || true
