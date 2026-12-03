@@ -156,7 +156,9 @@ class Book {
       if (L.pos && k >= L.pos->applied && !L.pos->stopHit) {
         Pos& q = *L.pos;
         const double sar = nextSar(q.z, L.st);
-        if (std::isfinite(hit(b, prev, stopLevel(sar, q.off, L.st), 0))) q.stopHit = true;
+        // the stop working at the venue in this bar (on the price ticks), else the SAR's own level
+        const double level = std::isfinite(q.placedStop) ? q.placedStop : stopLevel(sar, q.off, L.st);
+        if (std::isfinite(hit(b, prev, level, 0))) q.stopHit = true;
         else carry(q.z, sar, b);
         q.applied = k + 1;
       }

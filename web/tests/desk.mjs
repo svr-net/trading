@@ -77,6 +77,14 @@ await step('the PSAR book: its positions, stops and buys, the day\'s stop sales,
   await page.waitForFunction(() => { const t = document.getElementById('psar').textContent, p = document.getElementById('psar-plan').textContent;
     return /AAA.*held.*344\.500.*-0\.5 σ/.test(t) && /CCC.*buying/.test(t) && /DDD/.test(document.getElementById('psar-sold').textContent) && /0\.02 \(Wilder\)/.test(p) && /2 shares followed/.test(document.getElementById('psar-plan-note').textContent); }, null, { timeout: 15000 });
 });
+await step('the PSAR book in a market it does not trade (EU), and back', async () => {
+  await page.click('#markets button[data-m="EU"]');
+  await page.waitForFunction(() => /trades the UK and the US/.test(document.getElementById('psar').textContent) && /not traded in EU/.test(document.getElementById('psar-note').textContent), null, { timeout: 10000 });
+  await page.click('#markets button[data-m="US"]');
+  await page.waitForFunction(() => /No PSAR state yet|Nothing held/.test(document.getElementById('psar').textContent) && /No plan yet/.test(document.getElementById('psar-plan-note').textContent), null, { timeout: 10000 });
+  await page.click('#markets button[data-m="UK"]');
+  await page.waitForFunction(() => /AAA/.test(document.getElementById('psar').textContent), null, { timeout: 10000 });
+});
 await step('a chart from the monthly bars', async () => {
   await page.click('#positions tbody td.link');
   await page.waitForFunction(() => /5 daily bars from IBKR/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });

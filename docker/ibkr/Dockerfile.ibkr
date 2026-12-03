@@ -38,7 +38,8 @@ RUN set -e; mkdir -p /build/check; \
     java -cp /build/classes:/build/check net.svrnet.bridge.HoldsCheck; \
     java -cp /build/classes:/build/check net.svrnet.bridge.StepsCheck; \
     java -cp /build/classes:/build/check net.svrnet.bridge.ParallelCheck; \
-    java -cp /build/classes:/build/check net.svrnet.bridge.StoreCheck
+    java -cp /build/classes:/build/check net.svrnet.bridge.StoreCheck; \
+    java -cp /build/classes:/build/check net.svrnet.bridge.PsarRelayCheck
 
 # IBKR's C++ client sources (with the Intel decimal library it builds with), exported by bridge-image.yml into the
 # private store (vendor/twsapi-cpp) for the C++ bridge.
@@ -78,9 +79,9 @@ COPY apps/psar_live.cpp apps/
 # back ends), static: it runs in the gateway's image below; its book checked on a stand-in first (psar_check)
 RUN mkdir -p apps strategies && touch apps/ofm_strategy.cpp apps/ofm_anmc.cpp \
  && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTWSAPI_DIR=/opt/twsapi-client -DPROTOBUF_DIR=/opt/pb -DBID_LIB=/opt/bid/libbid.a -DPSAR_STATIC=ON > /dev/null \
- && cmake --build build --target bridge_ib_check bridge_holds_check bridge_steps_check bridge_schedule_check bridge_store_check bridge_mirror_check psar_check psar_live \
+ && cmake --build build --target bridge_ib_check bridge_holds_check bridge_steps_check bridge_schedule_check bridge_store_check bridge_mirror_check psar_check psar_session_check psar_live \
  && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_store_check && build/bridge_mirror_check \
- && build/psar_check tests/psar
+ && build/psar_check tests/psar && build/psar_session_check tests/psar
 
 # --- The container --------------------------------------------------------------------------------------------
 # IB Gateway and IBC come from this image; only what the container runs is kept (slim-rootfs.sh): the image is the
