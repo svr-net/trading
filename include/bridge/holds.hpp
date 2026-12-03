@@ -180,6 +180,30 @@ inline std::string said(const std::vector<std::string>& msgs) {
   return s + "]";
 }
 
+// The named shares' whole positions sold at the next price, in any market: each share's working orders cancelled,
+// then a day market sell on its primary exchange (an exchange that is shut holds it for its next open). For positions
+// no book manages (1 Dec: APAC and US shares from before the same-day books, held with borrowed AUD and SGD).
+inline std::vector<std::string> flatten(Broker& ib, const std::vector<std::string>& symbols, const std::string& today) {
+  std::vector<std::string> out;
+  std::map<std::string, Position> held;
+  for (const auto& p : ib.positions())
+    if (p.qty > 0) held[p.share.symbol] = p;
+  for (const auto& sym : symbols) {
+    const auto it = held.find(sym);
+    if (it == held.end()) {
+      out.push_back(sym + ": not held");
+      continue;
+    }
+    for (const auto& o : ib.openOrders())
+      if (o.share.symbol == sym && !o.dead()) ib.cancel(o.orderId);
+    const Share c = ib.exitShare(it->second.share);
+    const int id = ib.place(c.valid() ? c : it->second.share, NewOrder::of("SELL", "MKT", it->second.qty, 0, 0, "ofm-FLAT-" + today, "DAY"));
+    const Fate f = ib.fate(id, 15);
+    out.push_back(sym + ": sell " + g(it->second.qty) + " at the next price: " + f.fate + said(f.messages));
+  }
+  return out;
+}
+
 // sell_out: at the close (MOC) or at the next price; a limit at the 20-day low when that does not survive.
 inline std::pair<bool, std::string> sellOut(Broker& ib, const Share& share, double qty, const std::string& ref, bool atClose) {
   const Share c = ib.exitShare(share);
@@ -591,9 +615,78 @@ class Holds {
       for (std::size_t i = all.size() > 500 ? all.size() - 500 : 0; i < all.size(); ++i) kept.push_back(all[i]);
       st_["rebuyExecs"] = kept;
     }
+    intraday();
+  }
+
+  // The 5-minute checks (protect runs every 5 minutes through the session): each of today's bought positions under the
+  // rule the scan learnt (the orders file's "intraday", kept at the placing), on the share's last finished 5-minute bar,
+  // the rule the backtest replays (include/scan/intraday.hpp): sold at once when `cut` sigma under the buy (its bracket
+  // cancelled first); the take-profit lowered to `takeCap` sigma over the buy; the stop raised to the buy from `be` sigma
+  // over it, or trailed `trail` sigma under the bar's close from `trailAt` sigma. The bracket's legs changed in place
+  // (their ids kept: still one-cancels-other); a stop only rises, a take-profit only falls.
+  void intraday() {
+    const ojson rule = st_.contains("intraday") && st_["intraday"].is_object() ? st_["intraday"] : ojson::object();
+    if (rule.value("day", "") != today_) return;
+    const auto val = [&](const char* k, double d) { return rule.contains(k) && rule[k].is_number() ? rule[k].get<double>() : d; };
+    const double cut = val("cut", 0), cap = val("takeCap", 0), be = val("be", 0), trailAt = val("trailAt", 0), trail = val("trail", 1);
+    if (cut <= 0 && cap <= 0 && be <= 0 && trailAt <= 0) return;
+    std::vector<std::string> order;
+    std::map<std::string, std::array<double, 3>> got;  // bought, cost, sold
+    std::map<std::string, Share> shares;
+    for (const auto& f : ib_.fills()) {
+      if (f.ref.empty()) continue;
+      const std::string& sym = f.share.symbol;
+      if (!got.count(sym)) order.push_back(sym), got[sym] = {0, 0, 0};
+      auto& v = got[sym];
+      if (f.ref == ref_ && f.side == "BOT") v[0] += f.shares, v[1] += f.shares * f.price, shares[sym] = f.share;
+      else if (f.ref.rfind("ofm-" + market_, 0) == 0 && f.side == "SLD") v[2] += f.shares;
+    }
+    for (const auto& sym : order) {
+      const auto& v = got[sym];
+      const double qty = v[0] - v[2];
+      const ojson plan = asMap(map("plans").value(sym, ojson()));
+      const double sigma = has(plan, "sigma") ? num(plan, "sigma") : 0;
+      if (v[0] <= 0 || qty <= 1e-9 || !(sigma > 0)) continue;
+      const double entry = v[1] / v[0];
+      const auto bars = ib_.todayBars5(shares[sym]);
+      if (bars.empty()) continue;
+      const double c = bars.back()[3], z = (c / entry - 1) / sigma;
+      std::optional<Ord> take, stop;
+      for (const auto& o : stopsOf(sym)) {
+        if (o.action != "SELL") continue;
+        if (o.ref == stopRef_ + "T-" + today_) take = o;
+        if (o.ref == stopRef_ + "L-" + today_) stop = o;
+      }
+      const Share cx = ib_.exitShare(shares[sym]);
+      const Share& where = cx.valid() ? cx : shares[sym];
+      const Ticks tk = ib_.ticks(where);
+      if (cut > 0 && z <= -cut) {
+        cancelStops(sym);
+        ib_.place(where, NewOrder::of("SELL", "MKT", qty, 0, 0, stopRef_ + "X-" + today_, "DAY"));
+        lines_.push_back(sym + ": " + g(z) + " sigma under the buy at the 5-minute check: sold (" + std::to_string((long long)qty) + ", its bracket cancelled)");
+        continue;
+      }
+      if (cap > 0 && take) {
+        const double lv = roundTo(entry * (1 + cap * sigma), tk.at(entry * (1 + cap * sigma)), "up");
+        if (lv < take->limit - 1e-9 && ib_.modify(*take, lv, 0)) lines_.push_back(sym + ": take-profit lowered " + g(take->limit) + " -> " + g(lv) + " (+" + g(cap) + " sigma)");
+      }
+      double want = 0;
+      if (trailAt > 0 && z >= trailAt) want = c * (1 - trail * sigma);
+      else if (be > 0 && z >= be) want = entry;
+      if (want > 0 && stop) {
+        const double lv = roundTo(want, tk.at(want), "down");
+        if (lv > stop->aux + 1e-9 && ib_.modify(*stop, 0, lv)) lines_.push_back(sym + ": stop raised " + g(stop->aux) + " -> " + g(lv) + " (" + g(z) + " sigma over the buy)");
+      }
+    }
   }
 
   void place(const ojson& book) {
+    // the 5-minute rule the scan learnt for this book (ofm_scan, include/scan/intraday.hpp): protect applies it today
+    if (book.contains("intraday") && book["intraday"].is_object()) {
+      ojson rule = book["intraday"];
+      rule["day"] = today_;
+      st_["intraday"] = rule;
+    }
     protect();
     for (const auto& sym : keys(map("stopped"))) {
       if (held_.count(sym) && !map("positions").contains(sym)) {
@@ -833,6 +926,7 @@ class Holds {
         plan["rebuyTrail"] = isTrue(o, "rebuyTrail");
       }
       map("pending")[sym] = plan;
+      if (has(o, "sigma") && num(o, "sigma") > 0) plan["sigma"] = num(o, "sigma");
       ojson kept = plan;
       kept["placed"] = today_;
       map("plans")[sym] = kept;

@@ -518,6 +518,18 @@ std::vector<Share> Ib::qualifyAll(const std::vector<Share>& shares, int seconds)
   return out;
 }
 
+// Today's finished 5-minute bars: the latest session's bars, the last one (still forming) left out.
+std::vector<std::array<double, 4>> Ib::todayBars5(const Share& s) {
+  const auto all = intradayBars(s, "", "1 D", 30);
+  std::vector<std::array<double, 4>> out;
+  if (all.empty()) return out;
+  const auto dayOf = [](const std::string& t) { return t.substr(0, t.find_first_of(" \t")); };
+  const std::string day = dayOf(all.back().time);
+  for (std::size_t k = 0; k + 1 < all.size(); ++k)
+    if (dayOf(all[k].time) == day) out.push_back({all[k].open, all[k].high, all[k].low, all[k].close});
+  return out;
+}
+
 int Ib::streamBars5(const Share& s, std::function<void(const Bar&)> sink) {
   auto& m = *impl_;
   const int id = ++m.reqIds;

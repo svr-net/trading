@@ -55,6 +55,8 @@ class Ib : public Broker {
   int place(const Share& s, const NewOrder& o) override;
   void cancel(int orderId) override;
   Fate fate(int orderId, int seconds) override;
+  std::vector<std::array<double, 4>> todayBars5(const Share& s) override;
+  bool modify(const Ord& o, double limit, double aux) override { return modify(o.orderId, limit, aux); }
   void sleep(double seconds) override;
 
   // The account's values from the last portfolio() read (IBKR's keys, e.g. "NetLiquidation:GBP").

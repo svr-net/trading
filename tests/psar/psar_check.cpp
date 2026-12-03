@@ -153,5 +153,82 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < c.live.size(); ++i) c.take(i, upTo(c.plan.shares[i].ticker, 1));
     expect(b.live[b.index.at("AAA")].broken && c.buys(all).empty(), "a gap of more than half: not traded; a share behind the plan: not bought");
   }
+  // the buys best first: worth more after costs, bought first (the slots filled by value)
+  {
+    Plan p2 = plan;
+    for (auto& per : p2.buy)
+      for (auto& c : per) c.first = 0.05;
+    p2.shares[p2.shares.size() - 1].usual *= 1;
+    Book b(p2, "2026-12-01");
+    for (std::size_t i = 0; i < b.live.size(); ++i) b.take(i, upTo(b.plan.shares[i].ticker, 1));
+    const auto bs = b.buys(all);
+    bool ranked = !bs.empty();
+    for (std::size_t k = 1; k < bs.size(); ++k) ranked = ranked && bs[k - 1].value >= bs[k].value;
+    expect(ranked, "the buys ranked by their value after costs, best first (" + std::to_string(bs.size()) + ")");
+  }
+  // a cell with no value learnt (null in the plan): never bought; a share the plan does not follow: restored nowhere
+  {
+    Plan p3 = plan;
+    for (auto& per : p3.buy)
+      for (auto& c : per) c.first = kNaN;
+    Book b(p3, "2026-12-01");
+    for (std::size_t i = 0; i < b.live.size(); ++i) b.take(i, upTo(b.plan.shares[i].ticker, 1));
+    json f = json::parse(R"({"day":"2026-12-01","positions":{"ZZZ":{"sar":1,"ep":2,"af":0.02,"step":0.02,"qty":5}}})");
+    b.restore(f);
+    expect(b.buys(all).empty() && b.holding() == 0, "no value learnt for the cell: not bought; a position in a share the plan does not follow: ignored");
+  }
+  // a stop IBKR cancelled while held: placed again at the next bar (on its own, at the SAR's level)
+  {
+    Book b(plan, "2026-12-01");
+    FakeOrders f;
+    step(b, f, 1, *serial);
+    Pos& q = *b.live[b.index.at("AAA")].pos;
+    b.event(f, q.buyId, "Filled", q.qty);
+    const int oldStop = q.stopId;
+    const std::string said = b.event(f, oldStop, "Cancelled", 0);
+    const auto lines = step(b, f, 2, *serial);
+    bool placed = false;
+    for (const auto& l : lines) placed = placed || l.find("AAA: stop placed") != std::string::npos;
+    expect(said.find("placed again") != std::string::npos && placed && b.live[b.index.at("AAA")].pos->stopId != oldStop && f.count("stop") == 3,
+           "a held share's stop cancelled at IBKR: placed again at the next bar");
+  }
+  // a buy partly filled, then cancelled: held for what filled
+  {
+    Book b(plan, "2026-12-01");
+    FakeOrders f;
+    step(b, f, 1, *serial);
+    Pos& q = *b.live[b.index.at("BBB")].pos;
+    b.event(f, q.buyId, "Cancelled", 7);
+    expect(b.live[b.index.at("BBB")].pos && b.live[b.index.at("BBB")].pos->held && b.live[b.index.at("BBB")].pos->qty == 7, "a buy cancelled after a part filled: held for that part");
+  }
+  // the next day: a position kept from yesterday goes on (its SAR from the night's state, none of today's bars taken);
+  // yesterday's stop sales forgotten
+  {
+    Book b(plan, "2026-12-01");
+    FakeOrders f;
+    step(b, f, 1, *serial);
+    b.event(f, b.live[b.index.at("BBB")].pos->buyId, "Filled", 161);
+    for (std::size_t k = 2; k <= 10; ++k) step(b, f, k, *serial);
+    b.live[b.index.at("CCC")].sold = true;
+    Book next(plan, "2026-12-02");
+    next.restore(json::parse(b.stateFile().dump()));
+    const auto& p = next.live[next.index.at("BBB")].pos;
+    expect(p && p->held && p->applied == 0 && !next.live[next.index.at("CCC")].sold && p->z.sar == b.live[b.index.at("BBB")].pos->z.sar,
+           "the next day: the position kept, its SAR going on, no bar of the new day taken; yesterday's stop sales forgotten");
+  }
+  // what to follow: the positions first, then the shares nearest a turn up, at most `most`
+  {
+    Book b(plan, "2026-12-01");
+    FakeOrders f;
+    step(b, f, 1, *serial);
+    const auto w1 = b.watch(1);
+    bool posFirst = true;
+    for (std::size_t i : w1) posFirst = posFirst && b.live[i].pos.has_value();
+    Book c(plan, "2026-12-01");
+    const auto w = c.watch(3);
+    bool nearest = w.size() == 3;
+    for (std::size_t k = 1; k < w.size(); ++k) nearest = nearest && !(c.live[w[k]].near < c.live[w[k - 1]].near);
+    expect(posFirst && w1.size() == 2 && nearest, "followed: the positions first (even past the limit), then the nearest to a turn up");
+  }
   return bad ? 1 : 0;
 }

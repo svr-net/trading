@@ -2,8 +2,8 @@
 // repository with a few files on main, served as file://): a clone made at the first read; reads and listings; a
 // missing file (exit 3); several files written and one removed in one commit; the same files again: no commit;
 // another push first: the write made again on top of it, both kept; parallel writers and readers sharing the clone:
-// every write kept; the remote gone: the clone's copy read, said stale (exit 10).
-//   eod_git_check EOD_GIT_BINARY            the checks
+// every write kept; the remote gone: the clone's copy read, said stale (exit 10); a write naming a missing file refused.
+//   eod_git_check EOD_GIT_BINARY [OFM_EOD]  the checks (with OFM_EOD: the nightly scan's sync and push too)
 //   eod_git_check --seed DIR                only the stand-in remote at DIR/origin.git (the bridge's Java check uses it)
 #include <git2.h>
 
@@ -20,7 +20,11 @@
 #include <thread>
 #include <vector>
 
+#include "eod/stand_in.hpp"
+
 namespace fs = std::filesystem;
+
+using namespace eod::stand_in;
 
 namespace {
 
@@ -29,99 +33,6 @@ void expect(bool ok, const std::string& what) {
   std::printf("%s: %s\n", what.c_str(), ok ? "OK" : "FAILED");
   bad += !ok;
 }
-void ck(int rc, const char* what) {
-  if (rc < 0) {
-    const git_error* e = git_error_last();
-    throw std::runtime_error(std::string(what) + ": " + (e && e->message ? e->message : "?"));
-  }
-}
-
-// A commit on the bare repository's main: these files (path, bytes) over its current tree.
-void commit(const std::string& bare, const std::vector<std::pair<std::string, std::string>>& files, const std::string& msg) {
-  git_repository* r = nullptr;
-  ck(git_repository_open_bare(&r, bare.c_str()), "open");
-  git_oid parentId;
-  git_commit* parent = nullptr;
-  git_tree* base = nullptr;
-  const bool has = git_reference_name_to_id(&parentId, r, "refs/heads/main") == 0;
-  if (has) ck(git_commit_lookup(&parent, r, &parentId), "parent"), ck(git_commit_tree(&base, parent), "tree");
-  std::vector<git_tree_update> ups;
-  std::vector<git_oid> ids(files.size());
-  for (std::size_t k = 0; k < files.size(); ++k) {
-    ck(git_blob_create_from_buffer(&ids[k], r, files[k].second.data(), files[k].second.size()), "blob");
-    git_tree_update u{};
-    u.action = GIT_TREE_UPDATE_UPSERT, u.id = ids[k], u.filemode = GIT_FILEMODE_BLOB, u.path = files[k].first.c_str();
-    ups.push_back(u);
-  }
-  git_oid treeId;
-  if (base) {
-    ck(git_tree_create_updated(&treeId, r, base, ups.size(), ups.data()), "tree");
-  } else {
-    git_treebuilder* tb = nullptr;
-    ck(git_treebuilder_new(&tb, r, nullptr), "builder");
-    git_oid empty;
-    ck(git_treebuilder_write(&empty, tb), "empty tree");
-    git_treebuilder_free(tb);
-    git_tree* e = nullptr;
-    ck(git_tree_lookup(&e, r, &empty), "tree");
-    ck(git_tree_create_updated(&treeId, r, e, ups.size(), ups.data()), "tree");
-    git_tree_free(e);
-  }
-  git_tree* t = nullptr;
-  ck(git_tree_lookup(&t, r, &treeId), "tree");
-  git_signature* sig = nullptr;
-  ck(git_signature_now(&sig, "check", "check@example.com"), "sig");
-  git_oid id;
-  const git_commit* ps[] = {parent};
-  ck(git_commit_create(&id, r, "refs/heads/main", sig, sig, nullptr, msg.c_str(), t, has ? 1 : 0, ps), "commit");
-  git_signature_free(sig), git_tree_free(t);
-  if (base) git_tree_free(base);
-  if (parent) git_commit_free(parent);
-  git_repository_free(r);
-}
-
-// The files on the bare repository's main (path -> bytes), and its commits' count.
-std::pair<std::map<std::string, std::string>, int> tip(const std::string& bare) {
-  git_repository* r = nullptr;
-  ck(git_repository_open_bare(&r, bare.c_str()), "open");
-  git_oid id;
-  ck(git_reference_name_to_id(&id, r, "refs/heads/main"), "main");
-  git_commit* c = nullptr;
-  ck(git_commit_lookup(&c, r, &id), "commit");
-  git_tree* t = nullptr;
-  ck(git_commit_tree(&t, c), "tree");
-  std::map<std::string, std::string> files;
-  struct P { git_repository* r; std::map<std::string, std::string>* f; } p{r, &files};
-  ck(git_tree_walk(t, GIT_TREEWALK_PRE, [](const char* root, const git_tree_entry* e, void* pl) {
-       auto* q = static_cast<P*>(pl);
-       if (git_tree_entry_type(e) != GIT_OBJECT_BLOB) return 0;
-       git_blob* b = nullptr;
-       git_blob_lookup(&b, q->r, git_tree_entry_id(e));
-       (*q->f)[std::string(root) + git_tree_entry_name(e)] = std::string(static_cast<const char*>(git_blob_rawcontent(b)), std::size_t(git_blob_rawsize(b)));
-       git_blob_free(b);
-       return 0;
-     }, &p), "walk");
-  int n = 0;
-  for (git_commit* k = c; k;) {
-    ++n;
-    git_commit* parent = nullptr;
-    if (git_commit_parentcount(k) == 0 || git_commit_parent(&parent, k, 0) != 0) parent = nullptr;
-    if (k != c) git_commit_free(k);
-    k = parent;
-  }
-  git_tree_free(t), git_commit_free(c), git_repository_free(r);
-  return {files, n};
-}
-
-void seed(const std::string& dir) {
-  fs::create_directories(dir);
-  git_repository* r = nullptr;
-  ck(git_repository_init(&r, (dir + "/origin.git").c_str(), 1), "init");
-  ck(git_repository_set_head(r, "refs/heads/main"), "head");
-  git_repository_free(r);
-  commit(dir + "/origin.git", {{"orders/UK.json", "{\"a\":1}\n"}, {"intraday/LSE/AAA/2026-11.json", "m1\n"}}, "seed");
-}
-
 struct Out {
   int code;
   std::string out;
@@ -194,6 +105,36 @@ int main(int argc, char** argv) {
   fs::rename(w / "away.git", origin);
   expect(st.code == 10 && st.out == "v3\n", "the remote gone: the clone's copy read, said stale (exit 10)");
   expect(run(E + " --fresh 0 get orders/US.json").code == 0, "the remote back: read fresh again");
+  // what a write must not do: a manifest naming a file that is not there: refused, nothing committed
+  {
+    const int before = tip(origin).second;
+    Out bad1 = run(E + " put --message broken", "orders/X.json\t" + (w / "no-such-file").string() + "\n");
+    expect(bad1.code == 1 && tip(origin).second == before, "a write naming a missing file: refused, nothing committed");
+    expect(run(E + " get intraday/LSE").code == 3, "a folder read as a file: not there (exit 3)");
+  }
+  // the nightly scan's store (ofm_eod sync and push, include/eod/git.hpp's working copy): synced, changed (a file new,
+  // one changed, one removed), pushed as one commit; another push first: made again on top of it, both kept
+  if (argc > 2) {
+    const std::string ofm = argv[2], wc = (w / "wc").string();
+    Out sy = run(ofm + " sync --dir " + wc + " --url file://" + origin);
+    bool synced = sy.code == 0 && fs::exists(fs::path(wc) / "orders/US.json");
+    std::ofstream(fs::path(wc) / "orders/US.json") << "changed\n";
+    std::ofstream(fs::path(wc) / "orders/EU.json") << "new\n";
+    fs::remove(fs::path(wc) / "other.txt");
+    const int before = tip(origin).second;
+    Out pu = run(ofm + " push --dir " + wc + " --message nightly");
+    auto [g, n] = tip(origin);
+    expect(synced && pu.code == 0 && n == before + 1 && g["orders/US.json"] == "changed\n" && g["orders/EU.json"] == "new\n" && !g.count("other.txt"),
+           "ofm_eod: synced, a file new, one changed, one removed: pushed as one commit");
+    commit(origin, {{"from/another.json", "x\n"}}, "another job");
+    std::ofstream(fs::path(wc) / "orders/APAC.json") << "apac\n";
+    Out pu2 = run(ofm + " push --dir " + wc + " --message nightly2");
+    auto [g2, n2] = tip(origin);
+    expect(pu2.code == 0 && n2 == n + 2 && g2.count("from/another.json") && g2["orders/APAC.json"] == "apac\n" && g2["orders/EU.json"] == "new\n",
+           "ofm_eod: another job's push first: this one made again on top of it, both kept");
+    Out again = run(ofm + " sync --dir " + wc + " --url file://" + origin);
+    expect(again.code == 0 && fs::exists(fs::path(wc) / "from/another.json"), "ofm_eod: synced again, the other job's file here");
+  }
   fs::remove_all(w);
   git_libgit2_shutdown();
   return bad ? 1 : 0;

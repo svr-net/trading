@@ -32,6 +32,17 @@ final class StoreGitCheck {
         check("{\"s\":1}".equals(text(r.body())) && !r.stale(), "written and read back");
         check(Store.list("intraday/LSE/BBB").size() == 12 && "{\"m\":7}".equals(text(Store.get("intraday/LSE/BBB/2025-07.json"))), Store.list("intraday/LSE/BBB"));
         check(Store.get("orders/UK.json") == null, "removed in the same commit");
-        System.out.println("store through libgit2: read, missing, listed; one file and twelve months with a removal in one commit, read back; OK");
+        // IBKR's daily bars by month: written (only the months that changed), read back as one file, byte for byte
+        List<String[]> rows = new java.util.ArrayList<>();
+        rows.add(new String[] {"date", "ticker", "close"});
+        for (String d : List.of("2026-10-30", "2026-11-02", "2026-11-03", "2026-12-01")) rows.add(new String[] {d, "AAA", "1." + d.substring(8)});
+        int wrote = Store.putDailyByMonth("UK", rows, "UK daily bars");
+        byte[] whole = Store.getDaily("UK");
+        check(wrote == 3 && Store.list("ibkr/UK/daily").equals(List.of("2026-10.csv", "2026-11.csv", "2026-12.csv")), "daily by month: " + wrote);
+        check(whole != null && text(whole).equals(text(Store.join(new java.util.ArrayList<>(Store.byMonth(rows).values())))), "the months read back as one file");
+        rows.add(new String[] {"2026-12-02", "AAA", "1.02"});
+        check(Store.putDailyByMonth("UK", rows, "UK daily bars") == 1, "a new day: only its month written again");
+        System.out.println("store through libgit2: read, missing, listed; one file and twelve months with a removal in one commit, read back; "
+                + "IBKR's daily bars by month written (only the months changed) and read back whole; OK");
     }
 }

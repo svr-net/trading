@@ -110,6 +110,30 @@ await step('the old address desk.html leads to the desk', async () => {
   await p2.waitForURL((u) => !u.pathname.endsWith('desk.html'), { timeout: 10000 });
   await p2.close();
 });
+await step("a market whose day is an old one: Today says so, not the old day's trades", async () => {
+  files['bridge/cloud/EU/state.json'] = JSON.stringify({ market: 'EU', date: '2026-11-20', shares: [{ ticker: 'OLD', state: 'bought, held', bought: 1, buy: 1, held: 1 }] });
+  const p3 = await ctx.newPage();
+  p3.on('pageerror', (e) => errors.push(e.message));
+  await p3.goto(`${base}/#today`);
+  await p3.click('#markets button[data-m="EU"]');
+  await p3.waitForFunction(() => /Nothing read for today yet \(last: 2026-11-20\)/.test(document.getElementById('today').textContent) && !/OLD/.test(document.getElementById('today').textContent), null, { timeout: 15000 });
+  await p3.close();
+});
+await step('a refused GitHub token: the pill says so', async () => {
+  const c2 = await browser.newContext();
+  await c2.addInitScript(() => { try { localStorage.setItem('eodToken', 'github_pat_expired0000'); } catch { /* none */ } });
+  await c2.route('**/*', async (route) => {
+    const u = new URL(route.request().url());
+    if (u.origin === base) return route.continue();
+    if (u.hostname === 'api.github.com') return route.fulfill({ status: 401, body: '{}' });
+    return route.fulfill({ status: 200, body: '' });
+  });
+  const p4 = await c2.newPage();
+  p4.on('pageerror', (e) => errors.push(e.message));
+  await p4.goto(`${base}/#today`);
+  await p4.waitForFunction(() => /token is not accepted/.test(document.getElementById('conn').textContent), null, { timeout: 15000 });
+  await c2.close();
+});
 await step('no page errors, nothing sent elsewhere', async () => {
   if (errors.length) throw new Error(errors.join(' | '));
   if (outside.length) throw new Error(`requests elsewhere: ${outside.join(', ')}`);

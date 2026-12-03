@@ -328,6 +328,50 @@ int main(int argc, char** argv) {
   bool said = false;
   for (const auto& l : d.said) said = said || l.find("AAA: its bars refused") != std::string::npos;
   expect(!aaa && said && !d.trades.empty(), "one share's bars refused: it is never bought, the others are");
+  // a restart after changes at IBKR while not running: a held share's stop sold it (no status seen), another held
+  // share's stop cancelled, a buy that never filled; the session's reconciliation at its start
+  {
+    const auto be = strat::backends().at("threads")();
+    Sim v;
+    v.bars = bars;
+    const long long open = epochNY("09:30");
+    v.ms = (open - 300) * 1000;
+    SessionOptions o;
+    o.open = open, o.statePath = work + "/state2.json";
+    std::filesystem::remove(o.statePath);
+    Book b1(plan, "2026-12-01");
+    o.until = epochNY("09:50");
+    runSession(v, b1, o, *be);
+    json st = json::parse(std::ifstream(o.statePath));
+    std::vector<std::string> kept;
+    for (const auto& [t, x] : st["positions"].items()) kept.push_back(t);
+    bool ok = kept.size() == 2;
+    if (ok) {
+      // the first held share: its stop filled while not running (the venue's books only)
+      const std::string sa = kept[0], sc = kept[1];
+      for (auto& [id, ord] : v.ords) {
+        if (ord.ticker == sa && ord.type == "STP") ord.status = "Filled", v.pos[sa] = 0;
+        if (ord.ticker == sc && ord.type == "STP") ord.status = "Cancelled";
+      }
+      // a buy written as working that the venue never had
+      st["pending"]["CCC"] = {{"sar", 1.0}, {"ep", 2.0}, {"af", 0.02}, {"step", 0.02}, {"off", 0.0}, {"qty", 5}, {"buyId", 99999}, {"stopId", 99998}};
+      writeState(o.statePath, st);
+      Book b2(plan, "2026-12-01");
+      b2.restore(json::parse(std::ifstream(o.statePath)));
+      v.up = false;
+      v.said.clear();
+      o.until = epochNY("10:00");
+      runSession(v, b2, o, *be);
+      const json end = json::parse(std::ifstream(o.statePath));
+      bool soldSaid = false, stopAgain = false;
+      for (const auto& l : v.said) {
+        soldSaid = soldSaid || l.find(sa + ": sold by its stop (while not running)") != std::string::npos;
+        stopAgain = stopAgain || l.find(sc + ": stop placed") != std::string::npos;
+      }
+      ok = soldSaid && end["sold"].contains(sa) && !end["positions"].contains(sa) && stopAgain && end["positions"].contains(sc) && !end["pending"].contains("CCC");
+    }
+    expect(ok, "a restart: a stop's sale while not running found, a cancelled stop placed again, a buy the venue never had dropped");
+  }
   std::filesystem::remove_all(work);
   return bad ? 1 : 0;
 }

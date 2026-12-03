@@ -10,10 +10,15 @@
 //         commit (a file both changed keeps this run's version, as `git pull --rebase -X ours` did), at most 5 tries
 #pragma once
 
+#include <fcntl.h>
 #include <git2.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <iostream>
+#include <ctime>
+#include <fstream>
 #include <optional>
 #include <chrono>
 #include <string>
@@ -60,6 +65,10 @@ inline git_fetch_options fetchOptions(int depth) {
   return o;
 }
 
+// Main's newest commit only (depth 1) over HTTPS; a local remote (the checks' stand-in) whole: libgit2 fetches no
+// shallow history from one ("shallow fetch is not supported by the local transport", 1.9).
+inline int depthFor(const std::string& url, int depth) { return url.rfind("file:", 0) == 0 || url.rfind("/", 0) == 0 ? 0 : depth; }
+
 // The newest commit of origin's main (after a fetch).
 inline git_oid originMain(git_repository* r) {
   git_oid id;
@@ -97,6 +106,7 @@ inline void fetchMain(git_repository* r, int depth) {
 // The clone at dir up to date with main's newest commit (made when missing). Returns the commit's short id and date.
 inline std::string sync(const std::string& dir, const std::string& url, int depth = 1) {
   init();
+  depth = depthFor(url, depth);
   git_repository* r = nullptr;
   if (git_repository_open(&r, dir.c_str()) < 0) {
     git_clone_options co;
@@ -257,6 +267,10 @@ inline std::string push(const std::string& dir, const std::string& message, int 
   init();
   git_repository* r = nullptr;
   check(git_repository_open(&r, dir.c_str()), "open the store");
+  {
+    git_remote* origin = nullptr;
+    if (git_remote_lookup(&origin, r, "origin") == 0) depth = depthFor(git_remote_url(origin), depth), git_remote_free(origin);
+  }
   const std::vector<std::string> paths = changedPaths(r);
   if (paths.empty()) {
     git_repository_free(r);
@@ -497,5 +511,107 @@ inline std::string writeFiles(git_repository* r, const std::vector<std::pair<std
   }
   throw std::runtime_error("push to svr-net/eod refused 6 times: " + last);
 }
+
+
+// --- the store's bare clone as one object (apps/eod_git, the C++ bridge's store): reads fetched first when the clone is
+// older than `fresh` seconds (GitHub not answering: the clone's copy, said stale), writes one commit; processes and
+// threads share the clone under a lock file beside it (shared while reading, exclusive while fetching or writing).
+class Bare {
+ public:
+  struct Got {
+    std::optional<std::string> body;  // none: not in the store
+    std::string stale;                // why the clone's copy was used ("": fresh)
+  };
+
+  Bare(std::string dir, std::string url, long long fresh = 30) : dir_(std::move(dir)), url_(std::move(url)), fresh_(fresh), depth_(depthFor(url_, 1)) {
+    std::error_code ec;
+    const fs::path parent = fs::path(dir_).parent_path();
+    if (!parent.empty()) fs::create_directories(parent, ec);  // the clone's folder (its lock and stamp beside it)
+    init();
+    // the system's certificates wherever this runs (a static build carries no path of its own)
+    for (const char* ca : {"/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"})
+      if (fs::exists(ca)) { git_libgit2_opts(GIT_OPT_SET_SSL_CERT_LOCATIONS, ca, nullptr); break; }
+  }
+
+  // made (or brought up to date) now: "" or why the fetch failed (the clone there: its copy goes on being read)
+  std::string fetch(bool force = true) {
+    if (!force && fs::exists(dir_) && age() < fresh_) return "";
+    Lock l(lockPath(), true);
+    if (!force && fs::exists(dir_) && age() < fresh_) return "";  // another process fetched meanwhile
+    const bool had = fs::exists(dir_);
+    git_repository* r = openBare(dir_, url_, depth_);
+    try {
+      if (had) fetchMain(r, depth_);
+    } catch (const std::exception& e) {
+      git_repository_free(r);
+      if (!had) throw;
+      return e.what();
+    }
+    git_repository_free(r);
+    std::ofstream(dir_ + ".fetched") << std::time(nullptr) << "\n";
+    return "";
+  }
+
+  Got get(const std::string& path) {
+    Got g;
+    g.stale = fetch(false);
+    Lock l(lockPath(), false);
+    git_repository* r = openBare(dir_, url_, depth_);
+    std::string body;
+    if (readFile(r, path, body)) g.body = std::move(body);
+    git_repository_free(r);
+    return g;
+  }
+
+  std::vector<std::string> list(const std::string& folder) {
+    fetch(false);
+    Lock l(lockPath(), false);
+    git_repository* r = openBare(dir_, url_, depth_);
+    auto out = listDir(r, folder);
+    git_repository_free(r);
+    return out;
+  }
+
+  // the files in one commit (none: removed): its short id, "" when nothing changed
+  std::string put(const std::vector<std::pair<std::string, std::optional<std::string>>>& files, const std::string& message) {
+    if (files.empty()) return "";
+    if (!fs::exists(dir_)) fetch(true);
+    Lock l(lockPath(), true);
+    git_repository* r = openBare(dir_, url_, depth_);
+    try {
+      const std::string id = writeFiles(r, files, message.empty() ? "bridge" : message, depth_);
+      git_repository_free(r);
+      return id;
+    } catch (...) {
+      git_repository_free(r);
+      throw;
+    }
+  }
+
+ private:
+  // flock: released when the holder ends, whatever happens; one per call (threads of a process each take their own)
+  struct Lock {
+    int fd = -1;
+    Lock(const std::string& path, bool exclusive) {
+      fd = ::open(path.c_str(), O_CREAT | O_RDWR, 0644);
+      if (fd < 0 || ::flock(fd, exclusive ? LOCK_EX : LOCK_SH) != 0) throw std::runtime_error("lock " + path);
+    }
+    ~Lock() {
+      if (fd >= 0) ::flock(fd, LOCK_UN), ::close(fd);
+    }
+    Lock(const Lock&) = delete;
+    Lock& operator=(const Lock&) = delete;
+  };
+  std::string lockPath() const { return dir_ + ".lock"; }
+  long long age() const {
+    std::error_code ec;
+    const auto t = fs::last_write_time(dir_ + ".fetched", ec);
+    if (ec) return 1LL << 40;
+    return std::chrono::duration_cast<std::chrono::seconds>(fs::file_time_type::clock::now() - t).count();
+  }
+  std::string dir_, url_;
+  long long fresh_;
+  int depth_;
+};
 
 }  // namespace eod::git

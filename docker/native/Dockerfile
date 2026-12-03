@@ -31,7 +31,7 @@ RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null \
 
 FROM build AS check
 COPY tools/check/strategy_check.sh tools/check/
-RUN sh tools/check/strategy_check.sh build/ofm_strategy && build/ofm_scan test && build/ofm_intraday --check && build/psar_check tests/psar && build/psar_session_check tests/psar && build/eod_git_check build/eod_git \
+RUN sh tools/check/strategy_check.sh build/ofm_strategy && build/ofm_scan test && build/ofm_intraday --check && build/psar_check tests/psar && build/psar_session_check tests/psar && build/eod_git_check build/eod_git build/ofm_eod \
  && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_store_check && build/bridge_mirror_check && touch /checked
 
 FROM alpine:${ALPINE} AS tools

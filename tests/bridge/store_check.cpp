@@ -1,10 +1,11 @@
 // IBKR's daily bars in the store by month (bridge::store::byMonth, join), as the Java bridge's StoreCheck: split and put
-// back together, the same file byte for byte; the CSV read back; the upload's base64.
+// back together, the same file byte for byte; the CSV read back.
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
 
 #include "bridge/store.hpp"
+#include "eod/stand_in.hpp"
 
 static void check(bool ok, const std::string& why) {
   if (!ok) {
@@ -30,8 +31,33 @@ int main() {
   check(back && *back == whole, "joined:\n" + back.value_or("") + "\nwhole:\n" + whole);
   check(csv::read(f).size() == rows.size() && csv::read(f)[1][1] == "AAA" && csv::read(f)[2][1] == "B,B", "rows read back");
   check(store::byMonth({rows[0]}).empty() && !store::join({}), "empty input");
-  check(store::base64("") == "" && store::base64("f") == "Zg==" && store::base64("fo") == "Zm8=" && store::base64("foobar") == "Zm9vYmFy", "base64");
   check(csv::parse("a,\"b \"\"q\"\"\"\r\nc,d\n\nlast") == std::vector<Row>{{"a", "b \"q\""}, {"c", "d"}, {"last"}}, "CSV quotes, line ends");
   std::remove(f.c_str());
   std::cout << "store by month: the bars split by month and put back together are the same file byte for byte (a quoted ticker too); OK\n";
+
+  // the store itself, through libgit2, on a stand-in remote (EOD_URL, EOD_CLONE as the gateway workflow sets them)
+  namespace si = eod::stand_in;
+  git_libgit2_init();
+  const auto w = std::filesystem::temp_directory_path() / "bridge-store-git-check";
+  std::filesystem::remove_all(w);
+  si::seed(w.string());
+  const std::string origin = (w / "origin.git").string();
+  setenv("EOD_URL", ("file://" + origin).c_str(), 1);
+  setenv("EOD_CLONE", (w / "kept" / "eod.git").string().c_str(), 1);
+  check(store::get("orders/UK.json").value_or("") == "{\"a\":1}\n" && !store::get("nope.json") && std::filesystem::exists(w / "kept" / "eod.git"),
+        "read through the clone (made in its folder)");
+  check(store::list("intraday/LSE/AAA") == std::vector<std::string>{"2026-11.json"} && store::list("nope").empty(), "listed");
+  store::putAll({{"intraday/LSE/BBB/2026-01.json", "b1"}, {"intraday/LSE/BBB/2026-02.json", "b2"}, {"orders/UK.json", std::nullopt}}, "two months, one removed");
+  auto [files, commits] = si::tip(origin);
+  check(commits == 2 && files["intraday/LSE/BBB/2026-02.json"] == "b2" && !files.count("orders/UK.json"), "two months and a removal in one commit");
+  si::commit(origin, {{"other.json", "x"}}, "another job");
+  std::vector<Row> daily{{"date", "ticker", "close"}, {"2026-11-30", "AAA", "1"}, {"2026-12-01", "AAA", "2"}};
+  check(store::putDailyByMonth("UK", daily) == 2, "daily bars: two months written");
+  auto [f2, n2] = si::tip(origin);
+  check(n2 == 4 && f2.count("other.json") && f2.count("ibkr/UK/daily/2026-12.csv") && store::getDaily("UK") == store::join({store::byMonth(daily).begin()->second, store::byMonth(daily).rbegin()->second}),
+        "another job's push first: written on top of it, both kept; the months read back whole");
+  daily.push_back({"2026-12-02", "AAA", "3"});
+  check(store::putDailyByMonth("UK", daily) == 1 && si::tip(origin).second == 5, "a new day: only its month written again, one commit");
+  std::filesystem::remove_all(w);
+  std::cout << "store through libgit2: read, listed; two months and a removal in one commit; another push first kept; daily bars by month (only the months changed); OK\n";
 }

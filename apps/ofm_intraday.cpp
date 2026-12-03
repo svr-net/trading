@@ -141,7 +141,7 @@ json num(double x) { return std::isfinite(x) ? json(x) : json(nullptr); }
 // The checks (--check, no data needed): on generated series, the plan's state carried through the live step equals
 // the sweep's (a series cut anywhere, its state written to JSON and read back, the rest advanced: the same state, bit
 // for bit); the fused walk equals one walk per offset; every back end the same sweep.
-int check() {
+int check(const char* self) {
   int bad = 0;
   const auto expect = [&](bool ok, const std::string& what) {
     std::printf("%s: %s\n", what.c_str(), ok ? "OK" : "FAILED");
@@ -208,6 +208,40 @@ int check() {
     backends = backends && all == first;
   }
   expect(backends, "every back end the same sweep");
+  // the engine's plan as the live book reads it: three shares' bars written as the store keeps them, the engine run on
+  // them (--plan), the plan read back (include/intraday/live.hpp's planOf): each share's state the sweep's, bit for bit
+  {
+    const fs::path dir = fs::temp_directory_path() / "ofm-intraday-plan-check";
+    fs::remove_all(dir);
+    std::map<std::string, std::vector<Bar>> kept;
+    for (const char* t : {"AAA", "BBB", "CCC"}) {
+      const std::vector<Bar> b = series(780);  // ten days of 78 bars
+      json days = json::object();
+      for (std::size_t k = 0; k < b.size(); ++k) {
+        char d[32], tm[16];
+        std::snprintf(d, sizeof d, "2026-11-%02d", int(2 + k / 78));
+        std::snprintf(tm, sizeof tm, "%02d:%02d", int(9 + (30 + 5 * (k % 78)) / 60), int((30 + 5 * (k % 78)) % 60));
+        days[d].push_back({tm, b[k].h, b[k].l, b[k].c, b[k].o, b[k].v});
+      }
+      fs::create_directories(dir / "NYSE" / t);
+      std::ofstream(dir / "NYSE" / t / "2026-11.json") << json{{"days", days}}.dump();
+      kept[t] = b;
+    }
+    const std::string plan = (dir / "plan.json").string();
+    const std::string cmd = std::string(self) + " --market US --bars " + (dir / "NYSE").string() + " --warmup 1 --plan " + plan + " > /dev/null";
+    bool ok = std::system(cmd.c_str()) == 0 && fs::exists(plan);
+    if (ok) {
+      const Plan p = planOf(json::parse(std::ifstream(plan)));
+      ok = p.shares.size() == 3 && p.buy.size() == NP && p.buy[0].size() == NCELL && p.market == "US";
+      for (const auto& sh : p.shares) {
+        Swept w;
+        sweep(kept[sh.ticker], w);
+        ok = ok && stateJson(sh.state).dump() == stateJson(w.end).dump();
+      }
+    }
+    fs::remove_all(dir);
+    expect(ok, "the engine's plan read as the live book reads it: each share's state the sweep's");
+  }
   return bad ? 1 : 0;
 }
 
@@ -239,7 +273,7 @@ int main(int argc, char** argv) {
     else if (a == "--json") jsonOut = next();
     else if (a == "--trades") tradesOut = next();
     else if (a == "--plan") planOut = next();
-    else if (a == "--check") return check();
+    else if (a == "--check") return check(argv[0]);
     else die("unknown argument " + a);
   }
   if (barsDirs.empty()) die("usage: ofm_intraday --market UK --bars DIR[,DIR] (see the source's head)");

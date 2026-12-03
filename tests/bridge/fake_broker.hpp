@@ -123,6 +123,24 @@ class FakeBroker : public Broker {
   }
   void sleep(double) override {}
 
+  // today's finished 5-minute bars by symbol, as a check sets them; each change in place: id, limit, stop
+  std::map<std::string, std::vector<std::array<double, 4>>> bars5;
+  std::vector<std::array<double, 3>> modified;
+  std::vector<std::array<double, 4>> todayBars5(const Share& s) override {
+    const auto it = bars5.find(s.symbol);
+    return it == bars5.end() ? std::vector<std::array<double, 4>>{} : it->second;
+  }
+  bool modify(const Ord& w, double limit, double aux) override {
+    for (auto& t : trades)
+      if (t->id == w.orderId) {
+        if (limit != 0) t->order.limit = limit;
+        if (aux != 0) t->order.aux = aux;
+        modified.push_back({double(t->id), limit, aux});
+        return true;
+      }
+    return false;
+  }
+
   // the market
   void fill(T* t, double qty, double price) {
     t->filled += qty;

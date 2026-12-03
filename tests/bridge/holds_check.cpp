@@ -168,6 +168,45 @@ static std::string bracketBook() {
   return placed;
 }
 
+// The 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser sold, nothing without a rule.
+static std::string bracketIntraday() {
+  std::string out;
+  const ojson rule{{"cut", 2.0}, {"takeCap", 3.0}, {"be", 1.0}, {"trailAt", 1.5}, {"trail", 1.0}};
+  for (const std::string kase : {"trail", "cut", "fixed"}) {
+    at("America/New_York", 9, 20);
+    FakeBroker b;
+    const fs::path st = dir / ("holds-US-intraday-" + kase + ".json");
+    ojson o = bracketOrder();
+    o["sigma"] = 0.01;
+    ojson bk = book("uk", 1, 5, ojson::array({o}));
+    if (kase != "fixed") bk["intraday"] = rule;
+    run(b, "US", "place", st, bk);
+    T* buy = b.find("BRK B", "BUY");
+    b.fill(buy, buy->order.qty, 482);
+    auto sells = b.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "SELL"; });
+    T *take = sells[0], *stop = sells[1];
+    const double close = kase == "cut" ? 482 * (1 - 0.021) : 482 * 1.016;  // -2.1 sigma, or +1.6 sigma
+    b.bars5["BRK B"] = {{482, 483, 481, 482.5}, {482.5, close + 0.5, std::min(close, 482.0) - 0.5, close}};
+    at("America/New_York", 10, 40);
+    const std::string prot = run(b, "US", "protect", st, ojson());
+    if (kase == "trail") {
+      check(stop->order.aux > 484 && stop->order.aux <= close * 0.99 + 1e-9 && b.modified.size() == 1 && contains(prot, "stop raised"), "the stop trailed in place: " + prot);
+      check(take->order.limit >= 489.6 && stop->status != "Cancelled", "the take-profit not raised, the bracket kept: " + prot);
+      const std::string again = run(b, "US", "protect", st, ojson());
+      check(b.modified.size() == 1, "not changed again at the same level: " + again);
+    } else if (kase == "cut") {
+      const auto sold = b.where([](const T& t) { return startsWith(t.order.ref, "ofm-USSX-"); });
+      check(take->status == "Cancelled" && stop->status == "Cancelled" && sold.size() == 1 && sold[0]->order.type == "MKT" && sold[0]->order.qty == buy->order.qty &&
+                contains(prot, "sold"),
+            "a loser 2 sigma down sold: " + prot);
+    } else {
+      check(b.modified.empty() && b.where([](const T& t) { return startsWith(t.order.ref, "ofm-USSX-"); }).empty(), "no rule: the fixed bracket: " + prot);
+    }
+    out += prot + "\n";
+  }
+  return out;
+}
+
 static std::string bracketRebuy() {
   at("America/New_York", 9, 20);
   FakeBroker b;
@@ -502,6 +541,24 @@ static std::string closeCatchUp() {
   return placed + rec + again;
 }
 
+// the named positions sold at the next price, their orders cancelled first; an unknown share reported
+static std::string flattenCheck() {
+  FakeBroker fb;
+  auto held = std::make_unique<T>();
+  held->share = fb.qualify({0, "BHP", "ASX", "", "AUD"}), held->order = bridge::NewOrder::of("BUY", "MKT", 40, 0, 0, "old", "DAY"), held->id = 1;
+  T* h = held.get();
+  fb.trades.push_back(std::move(held));
+  fb.fill(h, 40, 45);
+  const int stopId = fb.place(fb.qualify({0, "BHP", "ASX", "", "AUD"}), bridge::NewOrder::of("SELL", "STP", 40, 0, 40, "ofm-APACS-x", "DAY"));
+  const auto fl = bridge::flatten(fb, {"BHP", "ZZZ"}, "2026-12-01");
+  const auto sold = fb.where([](const T& t) { return t.order.ref == "ofm-FLAT-2026-12-01"; });
+  std::string out;
+  for (const auto& l : fl) out += l + "\n";
+  check(sold.size() == 1 && sold[0]->order.type == "MKT" && sold[0]->order.qty == 40 && sold[0]->order.action == "SELL", out);
+  check(fb.where([&](const T& t) { return t.id == stopId && t.status == "Cancelled"; }).size() == 1 && fl[1].find("not held") != std::string::npos, out);
+  return out;
+}
+
 int main() {
   TODAY = std::format("{:%F}", floor<days>(system_clock::now()));
   dir = fs::temp_directory_path() / ("holds-check-" + std::to_string(::getpid()));
@@ -520,6 +577,7 @@ int main() {
   show(strategyRebuy(), "strategy book: the buy-back coupled to the stop, a position again with its own pair once filled, cancelled when the strategy drops it; OK");
   show(euBook(), "Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
   show(bracketBook(), "intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");
+  show(bracketIntraday(), "the 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser 2 sigma down sold (its bracket cancelled), nothing changed without a rule; OK");
   show(bracketRebuy(), "intraday buy-back: once the bracket stop sold, a buy-stop at or over its level (a limit under it) with the take-profit as its child, placed once, cancelled at the close when not triggered; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");
   show(usBook(), "US: BRK.B as BRK B, routed SMART, good only through New York's opening auction; OK");
@@ -527,5 +585,6 @@ int main() {
   show(indexBook(), "INDEX: a Xetra ETF on IBIS, good only through Frankfurt's opening auction; OK");
   show(legacyPositions(), "hold book: an earlier book's positions do not take the live book's slots; OK");
   show(closeOrdersRefused(), "hold book: where the exchange takes no LOC or MOC, a day limit at the exit level (the last day: at the 20-day low); OK");
+  show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);
 }
