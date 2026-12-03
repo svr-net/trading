@@ -83,7 +83,9 @@ jobs:
           [ "$(sudo stat -c %a history/bridge.sock)" = 600 ] || { echo "the bridge's socket is not 600"; exit 1; }
           ! curl -s --max-time 5 --unix-socket "$PWD/history/bridge.sock" http://bridge/live > /dev/null 2>&1 || { echo "the runner's own user reached the bridge"; exit 1; }
           [ -z "$(docker port ibkr-test)" ] || { echo "the container publishes a port"; exit 1; }
-          docker exec ibkr-test pgrep -f ibcstart.sh >/dev/null || docker exec ibkr-test pgrep -f ibcalpha >/dev/null || { echo "IBC not running"; exit 1; }
+          # IBC: started first, after its display (the C++ bridge answers within seconds, so wait for it)
+          ibc=0; for i in $(seq 1 30); do docker exec ibkr-test sh -c 'pgrep -f ibcstart.sh || pgrep -f ibcalpha' >/dev/null && { ibc=1; break; }; sleep 2; done
+          [ $ibc = 1 ] || { echo "IBC not running"; docker exec ibkr-test ps -ef; exit 1; }
           [ "$(docker exec ibkr-test sh -c 'ps -o user= -p $(pgrep -x ofm_bridge | head -1)')" != root ] || { echo "the bridge runs as root"; exit 1; }
           ! docker exec ibkr-test sh -c 'test -e /app/bridge.jar || test -e /opt/bridge || test -e /app/tools' || { echo "an old bridge is still in the image"; exit 1; }
           docker exec ibkr-test /app/bridge/eod_git 2>&1 | grep -q usage || { echo "eod_git does not run"; exit 1; }
