@@ -1,0 +1,48 @@
+#!/bin/sh
+# The bridge end to end (apps/ofm_bridge): the real program on a stand-in store (a bare repository with the UK's
+# orders, served as file://, read and written through libgit2), its clock set to a weekday at 16:45 London (the day's
+# report due), IB Gateway absent. Checked through its endpoints, as the gateway workflow calls them:
+#   /live and /status answer without the key, the others only with it;
+#   the watchdog finds IB Gateway down (its API silent), and /diag says so;
+#   the report is tried at its time and fails visibly (no gateway), in /status's last actions;
+#   a dry-run placing lists the store's orders (read through the clone);
+#   POST /intraday is taken in the background; a bad market is refused;
+#   the bridge's state reaches the store (the mirror's upload: a commit through libgit2).
+#   tests/bridge/e2e.sh BUILD_DIR
+set -eu
+B=$1
+W=$(mktemp -d)
+PORT=18766
+trap 'kill $PID 2>/dev/null || true; rm -rf "$W"' EXIT
+"$B/eod_git_check" --seed "$W"
+cat > "$W/UK.json" <<'EOF'
+{"model":"m","book":"hold","asOf":"2026-12-01","days":5,"slots":5,"orders":[{"ticker":"AAA","quantity":10,"limit":350,"entry":"open","close":350}],"candidates":[]}
+EOF
+printf 'orders/UK.json\t%s\n' "$W/UK.json" | "$B/eod_git" --dir "$W/seed.git" --url "file://$W/origin.git" put --message "orders" > /dev/null
+mkdir -p "$W/h" "$W/c"
+HISTORY_DIR="$W/h" ORDERS_DIR="$W/c" EOD_URL="file://$W/origin.git" EOD_CLONE="$W/clone/eod.git" EOD_TOKEN=stand-in EOD_FRESH=0 \
+  AUTO_MARKETS=UK PSAR=UK BRIDGE_KEY=k BRIDGE_PORT=$PORT BRIDGE_VERSION=e2e IB_PORT=4999 IBC_COMMAND_PORT=4998 \
+  BRIDGE_CLOCK=20261202-16:45:30 "$B/ofm_bridge" > "$W/log" 2>&1 &
+PID=$!
+fail=0
+ok() { echo "$1: OK"; }
+bad() { echo "$1: FAILED"; fail=1; }
+get() { curl -s -H "X-Bridge-Key: k" "http://127.0.0.1:$PORT$1"; }
+post() { curl -s -H "X-Bridge-Key: k" -H 'Content-Type: application/json' "http://127.0.0.1:$PORT$1" -d "$2"; }
+# until: the condition (a command), the seconds to wait
+until_() { n=0; while ! eval "$1" > /dev/null 2>&1; do n=$((n + 1)); [ $n -gt "$2" ] && return 1; sleep 1; done; }
+
+until_ "curl -sf http://127.0.0.1:$PORT/live" 20 && ok "the bridge answers /live" || bad "the bridge answers /live"
+[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/status)" = 200 ] && ok "/status without the key" || bad "/status without the key"
+[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$PORT/diag)" = 401 ] && ok "/diag only with the key" || bad "/diag only with the key"
+get /version | grep -q '"bridge":"c++"' && ok "/version: the C++ bridge" || bad "/version"
+until_ "get /status | grep -q '\"ok\":false,\"fails\"'" 40 && ok "the watchdog: IB Gateway's API silent" || bad "the watchdog: IB Gateway's API silent"
+get /diag | grep -q 'API does not answer' && ok "/diag: the watchdog's finding" || bad "/diag: the watchdog's finding"
+until_ "get /status | grep -q '\"action\":\"report\",\"ok\":false'" 90 && ok "the report tried at 16:45, failing visibly (no gateway)" || bad "the report tried at 16:45"
+post /place '{"market":"UK","dryRun":true}' | grep -Eq 'AAA: buy [0-9]+ at 350' && ok "a dry-run placing: the store's orders (through the clone)" || bad "a dry-run placing"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Bridge-Key: k' http://127.0.0.1:$PORT/intraday -d '{"market":"UK","days":1,"tickers":["AAA"]}')" = 202 ] && ok "POST /intraday: taken in the background" || bad "POST /intraday"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Bridge-Key: k' http://127.0.0.1:$PORT/place -d '{"market":"XX"}')" = 400 ] && ok "a bad market refused" || bad "a bad market refused"
+until_ "\"$B/eod_git\" --dir \"$W/check.git\" --url \"file://$W/origin.git\" --fresh 0 get bridge/state.json | grep -q files" 90 &&
+  ok "the bridge's state in the store (the mirror's commit through libgit2)" || bad "the bridge's state in the store"
+if [ $fail -ne 0 ]; then echo "the bridge's log:"; tail -30 "$W/log"; fi
+exit $fail
