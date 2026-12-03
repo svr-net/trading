@@ -93,8 +93,9 @@ RUN set -e; bash /tmp/slim-rootfs.sh /rootfs; \
     mkdir -p /rootfs-gw/home /rootfs-gw/app; mv /rootfs/home/ibgateway /rootfs-gw/home/; \
     j=$(cd /rootfs-gw && find home/ibgateway -path '*/jre/bin/java' -type f | head -1); test -n "$j"; ln -s "/$j" /rootfs-gw/app/java; \
     chroot /rootfs /bin/bash -c 'set -e; xkbcomp -version; envsubst --version | head -1; setpriv --version; openssl version; curl --version | head -1; pgrep --version; busybox true; command -v Xvfb'; \
+    # the bridge's libraries resolve in the slim image (through the loader: the chroot has no /proc for $ORIGIN)
     mkdir -p /rootfs/app && cp -a /app/bridge /rootfs/app/bridge \
- && chroot /rootfs /bin/bash -c 'set -e; for b in ofm_bridge eod_git; do l=$(/lib64/ld-linux-x86-64.so.2 --list /app/bridge/$b 2>&1) || { echo "$l"; exit 1; }; if echo "$l" | grep -q "not found"; then echo "$l"; exit 1; fi; done; /app/bridge/eod_git 2>&1 | grep -q usage' \
+ && chroot /rootfs /bin/bash -c 'set -e; for b in ofm_bridge eod_git; do l=$(/lib64/ld-linux-x86-64.so.2 --list /app/bridge/$b 2>&1) || { echo "$l"; exit 1; }; if echo "$l" | grep -q "not found"; then echo "$l"; exit 1; fi; done; /lib64/ld-linux-x86-64.so.2 /app/bridge/eod_git 2>&1 | grep -q usage' \
  && rm -rf /rootfs/app/bridge
 
 FROM scratch
