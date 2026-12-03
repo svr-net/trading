@@ -4,14 +4,11 @@
     "UK": {
       "live": {
         "args": [
-          "--account",
-          "config/account.json",
           "--pricing",
           "tiered"
         ],
         "name": "model",
         "params": {
-          "intraday": 1,
           "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,
@@ -35,14 +32,11 @@
     "EU": {
       "live": {
         "args": [
-          "--account",
-          "config/account.json",
           "--pricing",
           "tiered"
         ],
         "name": "model",
         "params": {
-          "intraday": 1,
           "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,
@@ -66,14 +60,11 @@
     "US": {
       "live": {
         "args": [
-          "--account",
-          "config/account.json",
           "--pricing",
           "tiered"
         ],
         "name": "model",
         "params": {
-          "intraday": 1,
           "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,
@@ -96,13 +87,8 @@
     },
     "APAC": {
       "live": {
-        "args": [
-          "--account",
-          "config/account.json"
-        ],
         "name": "model",
         "params": {
-          "intraday": 1,
           "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,
@@ -126,14 +112,11 @@
     "INDEX": {
       "live": {
         "args": [
-          "--account",
-          "config/account.json",
           "--pricing",
           "tiered"
         ],
         "name": "model",
         "params": {
-          "intraday": 1,
           "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,

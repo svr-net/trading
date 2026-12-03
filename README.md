@@ -27,7 +27,7 @@ The engine's command:
 
 ```
 ofm_strategy --csv stocks.csv --costs UK [--param name=value] [--backend threads]
-             [--capital 5000] [--slots 5] [--stamp-free aim.txt] [--venues tools/venues.txt] [--account account.json]
+             [--capital 5000] [--slots 5] [--stamp-free aim.txt] [--venues tools/venues.txt]
              [--json page.json] [--orders orders.json] [--trace orders.trace]
 ofm_strategy --list
 ```

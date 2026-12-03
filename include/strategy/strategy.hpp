@@ -77,9 +77,8 @@ class Strategy {
  public:
   virtual ~Strategy() = default;
   virtual std::string about() const = 0;  // one line: what it does and where the evidence is
-  // Its parameters and their defaults. The engine reads: rebalance (sessions between rebalances), warmup
-  // (sessions of history a share needs), capsd and capmax (the buy cap over the close: capsd daily
-  // volatilities, at most capmax), maxdays (the longest a position is held, a safety).
+  // Its parameters and their defaults. The engine reads: warmup (sessions of history a share needs), capsd and
+  // capmax (the buy cap over the close: capsd daily volatilities, at most capmax).
   virtual Params defaults() const = 0;
   // The day's score of every share (higher: more wanted); NaN where it is not wanted at all. Only the
   // tradable shares with a finite score are considered; the book holds the `slots` highest.
