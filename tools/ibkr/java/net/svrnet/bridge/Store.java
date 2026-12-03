@@ -146,6 +146,76 @@ final class Store {
         throw last;
     }
 
+    static final String REPO = "https://api.github.com/repos/svr-net/eod/";
+
+    private static final java.net.http.HttpClient HTTP = java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(20)).build();
+
+    private static Map<String, Object> call(String method, String url, Object body) throws IOException {
+        java.net.http.HttpRequest.Builder b = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url)).timeout(java.time.Duration.ofSeconds(120))
+                .header("Authorization", "Bearer " + TOKEN).header("Accept", "application/vnd.github+json").header("User-Agent", "ofm-bridge");
+        if (body == null) b.GET();
+        else b.header("Content-Type", "application/json").method(method, java.net.http.HttpRequest.BodyPublishers.ofString(Json.write(body)));
+        java.net.http.HttpResponse<String> r;
+        try {
+            r = HTTP.send(b.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted");
+        }
+        if (r.statusCode() < 200 || r.statusCode() >= 300) throw new Http(r.statusCode(), r.body().length() > 200 ? r.body().substring(0, 200) : r.body());
+        return JsonParse.object(r.body());
+    }
+
+    /**
+     * Several files written in one commit (GitHub's git data API: one tree on the branch's head, one commit, the branch
+     * moved to it; never forced): a share's months of 5-minute bars in one commit instead of one each (3 Dec: one
+     * commit a month made the backfill 14 shares an hour). Another commit first (a 422, not a fast-forward): made
+     * again on the new head, up to 4 times.
+     */
+    @SuppressWarnings("unchecked")
+    static void putAll(Map<String, byte[]> files, String message) throws IOException {
+        if (files.isEmpty()) return;
+        IOException last = null;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            try {
+                Map<String, Object> ref = call("GET", REPO + "git/ref/heads/main", null);
+                String head = String.valueOf(((Map<String, Object>) ref.get("object")).get("sha"));
+                String baseTree = String.valueOf(((Map<String, Object>) call("GET", REPO + "git/commits/" + head, null).get("tree")).get("sha"));
+                java.util.List<Object> tree = new java.util.ArrayList<>();
+                for (Map.Entry<String, byte[]> e : files.entrySet()) {
+                    Map<String, Object> t = new LinkedHashMap<>();
+                    t.put("path", e.getKey());
+                    t.put("mode", "100644");
+                    t.put("type", "blob");
+                    t.put("content", new String(e.getValue(), StandardCharsets.UTF_8));
+                    tree.add(t);
+                }
+                Map<String, Object> tb = new LinkedHashMap<>();
+                tb.put("base_tree", baseTree);
+                tb.put("tree", tree);
+                String newTree = String.valueOf(call("POST", REPO + "git/trees", tb).get("sha"));
+                Map<String, Object> cb = new LinkedHashMap<>();
+                cb.put("message", message);
+                cb.put("tree", newTree);
+                cb.put("parents", java.util.List.of(head));
+                String commit = String.valueOf(call("POST", REPO + "git/commits", cb).get("sha"));
+                Map<String, Object> rb = new LinkedHashMap<>();
+                rb.put("sha", commit);
+                rb.put("force", false);
+                call("PATCH", REPO + "git/refs/heads/main", rb);
+                return;
+            } catch (Http e) {
+                if (!(e.code == 401 || e.code == 409 || e.code == 422 || e.code >= 500) || attempt == 3) throw e;
+                last = e;
+            } catch (IOException e) {
+                if (attempt == 3) throw e;
+                last = e;
+            }
+            Recordings.sleep(2 + 3 * attempt);
+        }
+        throw last;
+    }
+
     /** Whether the token reads svr-net/eod and may write it: true, false (no push), or an error's note. */
     static Object canPush() throws IOException {
         HttpURLConnection c = open("https://api.github.com/repos/svr-net/eod", "application/vnd.github+json", 15);

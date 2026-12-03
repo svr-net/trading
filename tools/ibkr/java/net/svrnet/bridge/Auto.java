@@ -893,6 +893,16 @@ final class Auto {
             }
             PAUSE.clearIfFree();
             Steps.Result r = Recordings.intraday(m, list, days, PAUSE, Auto::err);
+            // a backfill cut by IB Gateway's restart (its nightly one, 23:59: 2-3 Dec the backfill stopped there): the
+            // shares that got nothing asked again once it is back, the months already in the store skipped; at most 4 rounds
+            for (int round = 1; !given.isEmpty() && round < 4; round++) {
+                java.util.regex.Matcher none = java.util.regex.Pattern.compile("none for (\\d+)").matcher(r.last());
+                if (!none.find() || Integer.parseInt(none.group(1)) < 5) break;
+                for (int i = 0; i < 60 && !gatewayUp(); i++) Recordings.sleep(30);
+                Recordings.sleep(180);  // logged in again
+                err(m + " backfill: " + r.last() + "; asked again (round " + (round + 1) + ")");
+                r = Recordings.intraday(m, list, days, PAUSE, Auto::err);
+            }
             return new Done(r.code() == 0, r.last());
         } catch (IOException | RuntimeException e) {
             return new Done(false, "5-minute bars: " + e.getMessage());

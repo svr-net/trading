@@ -248,24 +248,27 @@ final class Recordings {
                 int got = gotA.incrementAndGet();
                 Map<String, Map<String, List<Object>>> byMonth = new java.util.TreeMap<>();
                 for (Map.Entry<String, List<Object>> e : byDay.entrySet()) byMonth.computeIfAbsent(e.getKey().substring(0, 7), kk -> new java.util.TreeMap<>()).put(e.getKey(), e.getValue());
-                for (Map.Entry<String, Map<String, List<Object>>> e : byMonth.entrySet()) {
-                    String path = "intraday/" + ex + "/" + sym + "/" + e.getKey() + ".json";
-                    try {
-                        synchronized (STORE_WRITES) {  // the store's files one at a time (its commits in order)
-                            byte[] old = Store.get(path);
-                            Map<String, Object> doc = old == null || old.length == 0 ? new LinkedHashMap<>() : JsonParse.object(new String(old, StandardCharsets.UTF_8));
-                            Map<String, Object> d = doc.get("days") instanceof Map ? new java.util.TreeMap<>((Map<String, Object>) doc.get("days")) : new java.util.TreeMap<>();
-                            d.putAll(e.getValue());
-                            doc.put("complete", Boolean.TRUE.equals(doc.get("complete")));
-                            doc.put("days", d);
-                            doc.put("source", "IBKR 5-minute TRADES bars, regular hours: [time, high, low, close, open, volume]");
-                            Store.put(path, Json.write(doc).getBytes(StandardCharsets.UTF_8), market + " 5-minute bars " + sym + " " + e.getKey());
-                        }
-                        filesA.incrementAndGet();
-                    } catch (IOException | RuntimeException ex2) {
-                        synchronized (why) {
-                            why.merge("store: " + ex2.getMessage(), 1, Integer::sum);
-                        }
+                // the share's months merged with the store's, then written in one commit
+                Map<String, byte[]> out = new LinkedHashMap<>();
+                try {
+                    for (Map.Entry<String, Map<String, List<Object>>> e : byMonth.entrySet()) {
+                        String path = "intraday/" + ex + "/" + sym + "/" + e.getKey() + ".json";
+                        byte[] old = Store.get(path);
+                        Map<String, Object> doc = old == null || old.length == 0 ? new LinkedHashMap<>() : JsonParse.object(new String(old, StandardCharsets.UTF_8));
+                        Map<String, Object> d = doc.get("days") instanceof Map ? new java.util.TreeMap<>((Map<String, Object>) doc.get("days")) : new java.util.TreeMap<>();
+                        d.putAll(e.getValue());
+                        doc.put("complete", Boolean.TRUE.equals(doc.get("complete")));
+                        doc.put("days", d);
+                        doc.put("source", "IBKR 5-minute TRADES bars, regular hours: [time, high, low, close, open, volume]");
+                        out.put(path, Json.write(doc).getBytes(StandardCharsets.UTF_8));
+                    }
+                    synchronized (STORE_WRITES) {  // the store's commits one at a time
+                        Store.putAll(out, market + " 5-minute bars " + sym + " (" + out.size() + " months)");
+                    }
+                    filesA.addAndGet(out.size());
+                } catch (IOException | RuntimeException ex2) {
+                    synchronized (why) {
+                        why.merge("store: " + ex2.getMessage(), 1, Integer::sum);
                     }
                 }
                 if (progress != null && got % 10 == 0) progress.accept(market + " 5-minute bars: " + got + " of " + tickers.size() + " shares");
