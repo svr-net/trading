@@ -66,7 +66,7 @@ jobs:
           done
           # the desk's charts: from the last five months of each market's IBKR daily bars
           months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)
-          git -C eod sparse-checkout add --no-cone $(for mo in $months; do printf '/ibkr/*/daily/%s.csv ' "$mo"; done)
+          git -C eod sparse-checkout add $(for mo in $months; do printf '/ibkr/*/daily/%s.csv ' "$mo"; done)
           mkdir -p site/store/charts
           for M in UK EU US APAC INDEX; do
             m=$(echo "$M" | tr 'A-Z' 'a-z')
