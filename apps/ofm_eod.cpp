@@ -4,8 +4,6 @@
 //   ofm_eod sync     [--dir data/eoddata] [--url https://github.com/svr-net/eod.git]   the clone up to date (libgit2)
 //   ofm_eod push     [--dir data/eoddata] --message M                                   the run's new data committed and pushed
 //   ofm_eod series   --symbols EX:CODE,... [--out data/futures.csv]                     series from the store (the exchange rates)
-//   ofm_eod market   --list tools/eoddata/index.txt --out data/stocks.csv [--years 9] [--inverse]
-//                    a market of named series from the store, each from the first of its exchanges with bars (INDEX, FOREX)
 //   ofm_eod aim      [tools/eoddata/aim.txt] [--cache data/eoddata/lists/aim.txt] [--refresh]
 //                    the AIM shares (no stamp duty) from stockanalysis.com, once a day (kept in the store)
 #include <zlib.h>
@@ -46,7 +44,7 @@ int cmdPush(const std::vector<std::string>& a) {
   return 0;
 }
 
-// ------------------------------------------------------------------ series, market
+// ------------------------------------------------------------------ series
 
 struct SeriesOut {
   std::map<std::string, std::size_t> counts;  // EX:CODE -> bars
@@ -84,64 +82,6 @@ int cmdSeries(const std::vector<std::string>& a) {
   const std::string out = opt(a, "out", "data/futures.csv");
   writeFile(out, csv);
   std::cout << "wrote " << out << ": " << r.rows.size() << " bars\n";
-  return 0;
-}
-
-int cmdMarket(const std::vector<std::string>& a) {
-  const std::string list = opt(a, "list"), out = opt(a, "out");
-  if (list.empty() || out.empty()) die("market: --list and --out");
-  std::vector<std::pair<std::string, std::vector<std::string>>> todo;  // code, its exchanges in order
-  std::istringstream in(readFile(list));
-  for (std::string line; std::getline(in, line);) {
-    line = line.substr(0, line.find('#'));
-    std::istringstream w(line);
-    std::string code, ex;
-    if (!(w >> code)) continue;
-    w >> ex;
-    todo.push_back({code, split(ex.empty() ? "AMEX" : ex, ',')});
-  }
-  std::size_t passes = 0;
-  for (const auto& t : todo) passes = std::max(passes, t.second.size());
-  std::map<std::string, std::string> found;  // code -> EX:CODE
-  std::vector<std::string> rows;
-  for (std::size_t k = 0; k < passes; ++k) {  // each pass: the codes not found yet, on their next exchange
-    std::vector<std::string> ask;
-    std::map<std::string, std::string> codeOf;
-    for (const auto& [code, exs] : todo)
-      if (!found.count(code) && k < exs.size()) ask.push_back(exs[k] + ":" + code), codeOf[exs[k] + ":" + code] = code;
-    if (ask.empty()) continue;
-    const SeriesOut r = fetchSeries(ask);
-    for (const auto& [s, n] : r.counts)
-      if (n > 0) found[codeOf[s]] = s;
-    for (const auto& row : r.rows) {
-      const auto p = split(row, ',');
-      if (p.size() > 1 && r.counts.count(p[1]) && r.counts.at(p[1]) > 0) rows.push_back(row);
-    }
-  }
-  std::vector<std::string> missing;
-  for (const auto& t : todo)
-    if (!found.count(t.first)) missing.push_back(t.first);
-  if (flag(a, "inverse")) {  // each series' inverse beside it (CODE-: 1/price, its high from the low)
-    std::vector<std::string> inv;
-    for (const auto& row : rows) {
-      const auto p = split(row, ',');
-      if (p.size() < 7) continue;
-      const double o = std::atof(p[2].c_str()), h = std::atof(p[3].c_str()), l = std::atof(p[4].c_str()), c = std::atof(p[5].c_str());
-      if (std::min({o, h, l, c}) > 0) {
-        char b[256];
-        std::snprintf(b, sizeof b, "%s,%s-,%.8g,%.8g,%.8g,%.8g,%s", p[0].c_str(), p[1].c_str(), 1 / o, 1 / l, 1 / h, 1 / c, p[6].c_str());
-        inv.push_back(b);
-      }
-    }
-    rows.insert(rows.end(), inv.begin(), inv.end());
-  }
-  std::string csv = "date,ticker,open,high,low,close,volume\n";
-  for (const auto& r : rows) csv += r + "\n";
-  writeFile(out, csv);
-  std::string miss;
-  for (const auto& m : missing) miss += (miss.empty() ? "" : ", ") + m;
-  std::cout << fs::path(list).filename().string() << ": " << found.size() << " of " << todo.size() << " series" << (missing.empty() ? "" : " (not in the store: " + miss + ")")
-            << (flag(a, "inverse") ? ", each with its inverse" : "") << "; " << rows.size() << " rows in " << out << "\n";
   return 0;
 }
 
@@ -188,13 +128,12 @@ int cmdAim(const std::vector<std::string>& a) {
 
 int main(int argc, char** argv) {
   std::vector<std::string> a(argv + 1, argv + argc);
-  if (a.empty()) die("usage: ofm_eod sync|push|series|market|aim [options] (see the source's head)");
+  if (a.empty()) die("usage: ofm_eod sync|push|series|aim [options] (see the source's head)");
   const std::string cmd = a[0];
   try {
     if (cmd == "sync") return cmdSync(a);
     if (cmd == "push") return cmdPush(a);
     if (cmd == "series") return cmdSeries(a);
-    if (cmd == "market") return cmdMarket(a);
     if (cmd == "aim") return cmdAim(a);
   } catch (const std::exception& e) {
     die(cmd + ": " + e.what(), 1);

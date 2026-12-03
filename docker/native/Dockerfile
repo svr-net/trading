@@ -4,7 +4,7 @@
 #   toolchain  Alpine with the compiler and the libraries (libgit2, libcurl, nlohmann-json, zlib): cached, never
 #              rebuilt unless this list changes
 #   build      the sources only (CMakeLists.txt, apps, include, backends): the layer a change rebuilds
-#   check      every strategy's checks on a generated market (tools/check/strategy_check.sh), the scan's (ofm_scan test) and the PSAR kernels' (ofm_intraday --check)
+#   check      the model's checks on a generated market (tools/check/strategy_check.sh), the scan's (ofm_scan test) and the PSAR kernels' (ofm_intraday --check)
 #   tools      the runtime image the scan runs: the four programs and their runtime libraries. It does not wait for
 #              the checks (CI runs the check stage on every pull request; main only takes code that passed it), so the
 #              scans' image builds in minutes

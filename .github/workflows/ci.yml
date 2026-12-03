@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      # The native tools on Alpine (docker/native/Dockerfile; cached layers): the strategy engine with every strategy and
-      # back end, the loaders and the scan. The image is made only when every strategy passes its checks on a generated
+      # The native tools on Alpine (docker/native/Dockerfile; cached layers): the engine with every
+      # back end, the loaders and the scan. The image is made only when the model passes its checks on a generated
       # market (no look-ahead, every back end the same, costs at the end; tools/check/strategy_check.sh) and the scan
       # its own (ofm_scan test: the account's split over the markets, the walk-forward choice).
       - uses: ./.github/actions/ofm-tools

@@ -46,16 +46,13 @@
 #include <vector>
 
 #include <filesystem>
-#ifndef __EMSCRIPTEN__
 #include <unistd.h>
-#endif
 
 #include "strategy/backend.hpp"
 #include "strategy/kernels.hpp"
 #include "strategy/mc_gpu.hpp"
 #include "strategy/montecarlo.hpp"
 #include "strategy/neural.hpp"
-#include "strategy/resample.hpp"
 #include "strategy/strategy.hpp"
 
 using strat::kNaN;
@@ -63,16 +60,12 @@ using strat::kNaN;
 namespace {
 
 struct Options {
-  std::string csv, market = "UK", backend, stampFree, venues, overrideCsv, jsonOut, ordersOut, traceOut, synthetic, account;
+  std::string csv, market = "UK", backend, stampFree, venues, jsonOut, ordersOut, traceOut, synthetic, account;
   std::map<std::string, double> params;
   double capital = 5000, advShare = 0.01, minOrder = 500;
   std::size_t slots = 5, roll = 5;
   bool tiered = false, list = false;
   unsigned seed = 7;
-  // --resample SEED: the run on a synthetic market drawn from the real one (strategy/resample.hpp) instead of it;
-  // --resample-runs N: also N such markets (seeds 1..N, each a run of its own), their results' spread in the report;
-  // --resample-block B: the drawn blocks' length in days (default 21).
-  unsigned resample = 0, resampleRuns = 0, resampleBlock = 21;
 };
 
 [[noreturn]] void usage(const char* why) {
@@ -101,7 +94,6 @@ Options parse(int argc, char** argv) {
     else if (a == "--slots") o.slots = std::size_t(std::max(1, std::atoi(next().c_str())));
     else if (a == "--stamp-free") o.stampFree = next();
     else if (a == "--venues") o.venues = next();
-    else if (a == "--override") o.overrideCsv = next();
     else if (a == "--account") o.account = next();
     else if (a == "--pricing") o.tiered = next() == "tiered";
     else if (a == "--adv-share") o.advShare = std::atof(next().c_str());
@@ -111,14 +103,8 @@ Options parse(int argc, char** argv) {
     else if (a == "--trace") o.traceOut = next();
     else if (a == "--synthetic") o.synthetic = next();
     else if (a == "--seed") o.seed = unsigned(std::atoi(next().c_str()));
-    else if (a == "--resample") o.resample = unsigned(std::atoi(next().c_str()));
-    else if (a == "--resample-runs") o.resampleRuns = unsigned(std::atoi(next().c_str()));
-    else if (a == "--resample-block") o.resampleBlock = unsigned(std::max(1, std::atoi(next().c_str())));
     else if (a == "--list") o.list = true;
-    // the scan's arguments for the earlier models, not used here
-    else if (a == "--lag" || a == "--exit" || a == "--segments" || a == "--hold" || a == "--bars") next();
-    else if (a == "--scan") {
-    } else usage(("unknown argument " + a).c_str());
+    else usage(("unknown argument " + a).c_str());
   }
   return o;
 }
@@ -203,16 +189,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
   std::vector<Part> part(cut.size() - 1);
   const auto num = [](const char* a, const char* e) {  // the same value strtod gives (both rounded exactly); 0 if none
     while (a < e && (*a == ' ' || *a == '+')) ++a;
-#if defined(__EMSCRIPTEN__)  // the Lab's toolchain: strtod on the field (from_chars for doubles may be missing)
-    char buf[64];
-    const std::size_t n = std::min<std::size_t>(sizeof buf - 1, std::size_t(e - a));
-    std::memcpy(buf, a, n), buf[n] = '\0';
-    return std::strtod(buf, nullptr);
-#else
     double x = 0;
     const auto r = std::from_chars(a, e, x);
     return r.ec == std::errc() ? x : 0.0;
-#endif
   };
   const auto parse = [&](std::size_t x, std::size_t y) {
     for (std::size_t q = x; q < y; ++q) {
@@ -286,33 +265,6 @@ void toPanel(const Raw& r, strat::Data& d) {
     const std::size_t k = std::size_t(dAt[b.d]) * d.N + tAt[b.i];
     d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v;
   }
-}
-
-// IBKR's own bars (their open the opening auction's price) in place of the store's where it has them, each row
-// in the store's price unit (a London share can be quoted in pence or pounds: the nearest of 1, 1/100, 100).
-std::string overrideBars(strat::Data& d, const std::string& path) {
-  const Raw r = readBars(path);
-  std::unordered_map<std::string, std::size_t> dIx, tIx;
-  for (std::size_t t = 0; t < d.T; ++t) dIx[d.days[t]] = t;
-  for (std::size_t i = 0; i < d.N; ++i) tIx[d.tickers[i]] = i;
-  std::size_t n = 0, scaled = 0;
-  for (const auto& b : r.bars) {
-    const auto x = dIx.find(r.days[b.d]), y = tIx.find(r.tickers[b.i]);
-    if (x == dIx.end() || y == tIx.end()) continue;
-    const std::size_t k = x->second * d.N + y->second;
-    double s = 1.0;
-    if (d.C[k] > 0) {
-      const double q = d.C[k] / b.c;
-      for (double c : {1.0, 0.01, 100.0})
-        if (std::fabs(std::log(q / c)) < std::fabs(std::log(q / s))) s = c;
-      if (std::fabs(std::log(q / s)) > 0.2) continue;  // not the same share's price
-    } else {
-      continue;
-    }
-    scaled += s != 1.0;
-    d.O[k] = b.o * s, d.H[k] = b.h * s, d.L[k] = b.l * s, d.C[k] = b.c * s, ++n;
-  }
-  return std::to_string(n) + " share-days from IBKR in place of the store's (" + std::to_string(scaled) + " put in the store's price unit)";
 }
 
 // A stretch of a share's bars quoted in another unit (pence and pounds: a jump of about 100 times in a day,
@@ -400,7 +352,6 @@ struct Costs {
   }
   double commission(double value, const std::string& t, double price) const {
     if (!(value > 0)) return 0;
-    if (market == "FOREX") return std::max(2.0, 0.00002 * value);
     if (market == "US") {
       const double sh = price > 0 ? std::max(1.0, std::floor(value / price)) : 1.0;
       return tiered ? std::max(0.35, 0.0035 * sh) + 0.0005 * sh : std::min(0.01 * value, std::max(1.0, 0.005 * sh));
@@ -420,7 +371,7 @@ struct Costs {
   }
   double buyTax(const std::string& t) const {
     if (market == "UK") return stampFree.count(t) ? 0.0 : 0.005;
-    if (market == "US" || market == "FOREX") return 0.0;
+    if (market == "US") return 0.0;
     const auto* v = venueOf(t);
     return v ? (*v)[6] : 0.0;
   }
@@ -587,54 +538,8 @@ int main(int argc, char** argv) {
     return 0;
   }
   if (o.csv.empty()) usage("no --csv");
-  // --resample-runs: the same run on N synthetic markets first (each its own process, its record from its JSON)
-  struct Resampled { double annual = kNaN, sharpe = kNaN, dd = kNaN, annualNet = kNaN, sharpeNet = kNaN; };
-  std::vector<Resampled> resampled;
-#ifndef __EMSCRIPTEN__
-  if (o.resampleRuns > 0 && o.resample == 0) {
-    const auto quote = [](const std::string& x) {
-      std::string q = "'";
-      for (char c : x) q += c == '\'' ? std::string("'\\''") : std::string(1, c);
-      return q + "'";
-    };
-    const auto number = [](const std::string& js, const std::string& key, std::size_t from = 0) {
-      const auto at = js.find("\"" + key + "\":", from);
-      return at == std::string::npos ? kNaN : std::atof(js.c_str() + at + key.size() + 3);
-    };
-    std::string self = argv[0];  // the engine's own path (resolved: /proc/self/exe would name the shell's child)
-    {
-      char buf[4096];
-      const ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
-      if (n > 0) self.assign(buf, std::size_t(n));
-    }
-    for (unsigned sd = 1; sd <= o.resampleRuns; ++sd) {
-      const std::string tmp = (std::getenv("TMPDIR") ? std::string(std::getenv("TMPDIR")) : std::string("/tmp")) + "/ofm-resample-" + std::to_string(getpid()) + "-" + std::to_string(sd) + ".json";
-      std::string cmd = "env -u X_TRADELOG -u X_PROFILE " + quote(self);
-      for (int a = 1; a < argc; ++a) {
-        const std::string arg = argv[a];
-        if (arg == "--json" || arg == "--orders" || arg == "--trace" || arg == "--resample-runs") { ++a; continue; }
-        cmd += " " + quote(arg);
-      }
-      cmd += " --resample " + std::to_string(sd) + " --json " + quote(tmp) + " > /dev/null 2>&1";
-      Resampled r;
-      if (std::system(cmd.c_str()) == 0) {
-        const std::string js = slurp(tmp);
-        const auto bt = js.find("\"backtest\":");
-        r.annual = number(js, "annualReturn", bt), r.sharpe = number(js, "sharpe", bt), r.dd = number(js, "maxDrawdown", bt);
-        const auto net = js.find("\"afterRebuyCosts\":", bt);
-        if (net != std::string::npos) r.annualNet = number(js, "annualReturn", net), r.sharpeNet = number(js, "sharpe", net);
-        std::remove(tmp.c_str());
-      }
-      resampled.push_back(r);
-    }
-  }
-#endif
   const std::unique_ptr<strat::Strategy> strategy = std::make_unique<Model>();  // no strategy: the market itself
-#ifdef __EMSCRIPTEN__
-  const std::string backendName = o.backend.empty() ? "serial" : o.backend;
-#else
   const std::string backendName = o.backend.empty() ? "threads" : o.backend;
-#endif
   const auto bf = strat::backends().find(backendName);
   if (bf == strat::backends().end()) usage(("no back end '" + backendName + "' (see --list)").c_str());
   const auto backend = bf->second();
@@ -808,12 +713,11 @@ int main(int argc, char** argv) {
   }
 
   const std::string& M = o.market;
-  const bool uk = M == "UK", noVolume = M == "FOREX" || M == "INDEX";
+  const bool uk = M == "UK";
   const double unit = uk ? 100.0 : 1.0;  // London's prices in pence
   // No filters: every share with the data the model needs (real bars, a year of history, a volatility) and the trading
   // an order needs (minvalue) is in.
-  const double minPrice = 0, minValue = P["minvalue"];
-  const std::size_t top = 0;
+  const double minValue = P["minvalue"];
 
   strat::Data d;
   const auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
@@ -824,14 +728,8 @@ int main(int argc, char** argv) {
   raw = Raw();
   const double ld2 = now();
   std::string note;
-  if (!o.overrideCsv.empty()) note = overrideBars(d, o.overrideCsv);
   const std::size_t units = repairUnits(d);
   const std::size_t outliers = rollOutliers(d);
-  strat::ResampleInfo rsInfo;
-  if (o.resample > 0) {
-    rsInfo = strat::resampleMarket(d, o.resample, o.resampleBlock);
-    if (rsInfo.states == 0) usage("--resample: too few days for the blocks (need at least 3 blocks and 2 days), no synthetic market drawn");
-  }
   if (std::getenv("X_PROFILE")) std::fprintf(stderr, "profile: reading %.2fs, the panel %.2fs, repairs %.2fs\n", ld1 - ld0, ld2 - ld1, now() - ld2);
   const std::size_t T = d.T, N = d.N, k = o.slots;
   // intraday: 1 trades within the day: every share bought in the opening auction is sold in the closing auction the
@@ -847,7 +745,7 @@ int main(int argc, char** argv) {
   strat::PrepareSpec ps;
   ps.roll = o.roll, ps.unit = unit;
   strat::UniverseSpec us;
-  us.minPrice = minPrice, us.minValue = minValue, us.warmup = warm, us.needValue = !noVolume, us.top = noVolume ? 0 : top;
+  us.minValue = minValue, us.warmup = warm;
   std::vector<char> in;
   strat::prepare(d, ps, us, in, *backend);
 
@@ -1726,14 +1624,14 @@ int main(int argc, char** argv) {
   // A share's round trip at the broker for its order at day t, as a fraction of the order (the final orders' costs).
   const auto tripOf = [&](std::size_t t, std::size_t i) {
     const double v = d.value[t * N + i], c = d.Cf[t * N + i];
-    const double amount = noVolume || !(std::isfinite(v) && v > 0) ? o.capital : std::min(o.capital, o.advShare * v);
+    const double amount = !(std::isfinite(v) && v > 0) ? o.capital : std::min(o.capital, o.advShare * v);
     return c > 0 ? costs.roundTrip(amount, d.tickers[i], c / unit) : 0.0;
   };
   // The part of a slot a trade really fills: its order is at most advShare of the share's traded value (a share that
   // barely trades takes a small order), so its result and its costs count for that part of the slot only (netrec).
   const auto fracOf = [&](std::size_t t, std::size_t i) {
     const double v = d.value[t * N + i];
-    return noVolume || !(std::isfinite(v) && v > 0) || !(o.capital > 0) ? 1.0 : std::min(1.0, o.advShare * v / o.capital);
+    return !(std::isfinite(v) && v > 0) || !(o.capital > 0) ? 1.0 : std::min(1.0, o.advShare * v / o.capital);
   };
   std::vector<double> tripV;  // mccost: each share's round trip at the last reset (the Monte Carlo's)
   if (mcOn && P["mccost"] > 0) tripV.assign(N, 0.0), mc.trip = tripV.data();
@@ -3073,7 +2971,7 @@ int main(int argc, char** argv) {
     if (!book.count(i) && !mayBuy(L, i)) continue;  // stopped and not recovered: not bought back yet
     Order x{i, rank, d.Cf[L * N + i], 0, 0, learnt.expected(rank), 0, 0, 0, inAccount(i)};
     x.limit = tradeBr ? tradeLv(L, i)[4] : x.close * (1 + capOf(L, i));
-    x.value = noVolume ? o.capital : std::min(o.capital, o.advShare * d.value[L * N + i]);
+    x.value = std::min(o.capital, o.advShare * d.value[L * N + i]);
     if (sizeAdapt) x.value *= wOf(sizeR(), riskOf(L, i, stopOf(L, i)));  // sized by its stop
     if (!(x.value >= o.minOrder)) continue;
     double n = 0, f = 0;
@@ -3223,39 +3121,14 @@ int main(int argc, char** argv) {
   const std::string stopKind = psarVol ? "psar-vol" : psar ? "psar" : vstop ? "vol" : stopLoss > 0 ? "fixed" : "none";
 
   // ------------------------------------------------------------------ report
-  const std::string cur = uk ? "GBP" : M == "US" || M == "FOREX" ? "USD" : M == "APAC" ? "AUD" : "EUR";
+  const std::string cur = uk ? "GBP" : M == "US" ? "USD" : M == "APAC" ? "AUD" : "EUR";
   std::printf("strategy: %s (%s) on %s, back end %s; %zu shares, %s .. %s%s%s\n", "model", strategy->about().c_str(), M.c_str(), backend->about().c_str(), N,
               d.days.front().c_str(), d.days.back().c_str(), note.empty() ? "" : "; ", note.c_str());
   if (units) std::printf("strategy: %zu bars put in their share's latest price unit (pence and pounds)\n", units);
   if (outliers) std::printf("strategy: %zu bad bars dropped (an impossible low or high for the day), the last real close rolled over them\n", outliers);
-  if (top) std::printf("strategy: each day the %zu most traded shares as of that day (of %zu in the data), not today's list applied backwards\n", top, N);
   std::printf("strategy: the account (%s .. %s, %zu slots of %s %.0f, rebalanced every %zu sessions): %+.1f%% a year, Sharpe %.2f, max drawdown %.1f%%, %s\n",
               dailyDays.empty() ? "-" : dailyDays.front().c_str(), dailyDays.empty() ? "-" : dailyDays.back().c_str(), k, cur.c_str(), o.capital, reb, 100 * annual, sharpe, 100 * dd,
               netRec ? "after costs" : "before costs");
-  if (o.resample > 0)
-    std::printf("strategy: on a synthetic market (seed %u) drawn from the real one: blocks of %zu real days in the market's %zu states, each share on its real calendar and volume\n",
-                o.resample, rsInfo.block, rsInfo.states);
-  // --resample-runs: the same strategy on N synthetic markets drawn from the real one: the spread of its results
-  struct Spread { double mean = kNaN, lo = kNaN, mid = kNaN, hi = kNaN; std::size_t n = 0; };
-  const auto spreadOf = [&](double Resampled::*m) {
-    std::vector<double> v;
-    for (const auto& r : resampled)
-      if (std::isfinite(r.*m)) v.push_back(r.*m);
-    Spread sp;
-    if (v.empty()) return sp;
-    std::sort(v.begin(), v.end());
-    sp.n = v.size(), sp.mean = 0;
-    for (double x : v) sp.mean += x / double(v.size());
-    sp.lo = v.front(), sp.mid = v[v.size() / 2], sp.hi = v.back();
-    return sp;
-  };
-  const Spread rsA = spreadOf(&Resampled::annual), rsS = spreadOf(&Resampled::sharpe), rsD = spreadOf(&Resampled::dd), rsAN = spreadOf(&Resampled::annualNet),
-               rsSN = spreadOf(&Resampled::sharpeNet);
-  if (rsS.n)
-    std::printf("strategy: on %zu synthetic markets drawn from the real one (the nested Monte Carlo's draw, blocks of %u days in the market's states): "
-                "%+.1f%% a year on average (%+.1f%% .. %+.1f%%), Sharpe %.2f on average (%.2f .. %.2f, median %.2f), max drawdown %.1f%% on average%s\n",
-                rsS.n, o.resampleBlock, 100 * rsA.mean, 100 * rsA.lo, 100 * rsA.hi, rsS.mean, rsS.lo, rsS.hi, rsS.mid, 100 * rsD.mean,
-                rsSN.n ? (", after the buy-backs' round trips Sharpe " + jnum(rsSN.mean, "%.2f") + " on average (" + jnum(rsSN.lo, "%.2f") + " .. " + jnum(rsSN.hi, "%.2f") + ")").c_str() : "");
   if (stops)
     std::printf("strategy:   %s: %zu positions stopped; %s\n",
                 psarVol ? (std::string("a volatility-adjusted Parabolic SAR stop (") + (vAdapt ? "a multiple learnt for each share of" : jnum(P["psarvol"]) + " times") + " the daily volatility under the price paid, never closer than that under the close)").c_str()
@@ -3516,11 +3389,6 @@ int main(int argc, char** argv) {
       f << ",\"learnt\":{\"fine\":" << (fine ? "true" : "false") << ",\"tripCosts\":" << (P["mccost"] > 0 ? "true" : "false") << ",\"rebuyTrail\":" << (rbTrail ? "true" : "false")
         << ",\"band\":" << (vAdapt ? quant(vPicks, vChosen) : "null") << ",\"rebuy\":" << (rbAdapt ? quant(rbPicks, rbChosen) : "null") << "}";
     }
-    if (o.resample > 0) f << ",\"resample\":{\"seed\":" << o.resample << ",\"block\":" << rsInfo.block << ",\"states\":" << rsInfo.states << "}";
-    if (rsS.n)
-      f << ",\"resampled\":{\"markets\":" << rsS.n << ",\"block\":" << o.resampleBlock << ",\"annualReturn\":" << jnum(rsA.mean) << ",\"sharpe\":" << jnum(rsS.mean)
-        << ",\"sharpeMin\":" << jnum(rsS.lo) << ",\"sharpeMax\":" << jnum(rsS.hi) << ",\"maxDrawdown\":" << jnum(rsD.mean) << ",\"afterRebuyCosts\":{\"annualReturn\":"
-        << jnum(rsAN.mean) << ",\"sharpe\":" << jnum(rsSN.mean) << "}}";
     if (mcOn)
       f << ",\"mc\":{\"resets\":" << mcN << ",\"paths\":" << mc.paths << ",\"horizon\":" << mc.horizon << ",\"block\":" << mc.block << ",\"window\":" << mc.window
         << ",\"coverage\":" << jnum(mcN ? mcCover / mcN : kNaN) << ",\"pit\":" << jnum(mcN ? mcPit / mcN : kNaN) << ",\"simMean\":" << jnum(mcN ? mcSim / mcN : kNaN)
@@ -3623,7 +3491,7 @@ int main(int argc, char** argv) {
         << ",\"bracketTake\":" << (flatDaily && takeOf(L, x.i) > 0 ? jnum(takeOf(L, x.i)) : "null") << ",\"bracketStop\":" << (flatDaily && stopOf(L, x.i) > 0 ? jnum(stopOf(L, x.i)) : "null") << ",\"bracketRebuy\":" << (rebuyDay && mOf(L, x.i) > kNoRb + 1 && stopOf(L, x.i) > 0 && std::isfinite(d.sigma[L * N + x.i]) ? jnum(stopOf(L, x.i) * (1 + mOf(L, x.i) * d.sigma[L * N + x.i])) : "null")
         << ",\"stop\":null,\"stopKind\":" << jstr(stopKind) << ",\"stopPrice\":" << jnum(stopPrice(x.i, !x.held)) << ",\"rebuyStop\":" << (rbStop ? jnum(rbOf(x.i)) : "null") << ",\"rebuyTrail\":" << (rbTrail ? "true" : "false") << ",\"rebuyStopRel\":" << (rbStop ? jnum(rebuyStopRel(x.i)) : "null") << ",\"psarStep\":" << (psar ? jnum(sarOf(x.i).first) : "null") << ",\"psarMax\":" << (psar ? jnum(sarOf(x.i).second) : "null") << ",\"stopLoss\":" << (stopLoss > 0 && !psar ? jnum(stopLoss) : "null") << ",\"take\":null,\"exitAbove\":null,\"days\":" << (holding ? holdOf(L, x.i) : maxDays) << ",\"holdDays\":" << jnum(holdDays) << ",\"expected\":" << jnum(fill * x.net)
         << ",\"ifFilled\":" << jnum(x.net) << ",\"gross\":" << jnum(x.gross) << ",\"fill\":" << jnum(std::isfinite(x.fill) ? x.fill : 0.0) << ",\"capital\":" << jnum(x.value, "%.2f")
-        << ",\"maxCapital\":" << jnum(noVolume ? o.capital : o.advShare * d.value[L * N + x.i], "%.2f") << ",\"rebuy\":0,\"cost\":" << jnum(x.cost)
+        << ",\"maxCapital\":" << jnum(o.advShare * d.value[L * N + x.i], "%.2f") << ",\"rebuy\":0,\"cost\":" << jnum(x.cost)
         << ",\"costAmount\":" << jnum(x.cost * x.value, "%.4g") << ",\"stampFree\":" << (costs.stampFree.count(d.tickers[x.i]) ? "true" : "false") << ",\"rank\":" << x.rank + 1
         << ",\"reserve\":" << (x.rank >= nBook ? "true" : "false") << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << ",\"vstop\":" << (vstop ? jnum(vOf(x.i)) : "null") << ",\"psarVol\":" << (psarVol ? jnum(vOf(x.i)) : "null") << "}";
     }

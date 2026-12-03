@@ -606,23 +606,7 @@ int cmdRun(const std::vector<std::string>& args) {
     for (auto it = extra.begin(); it != extra.end(); ++it) e[it.key()] = it.value();
     return e;
   };
-  if (!mk.contains("budget")) {  // no budget (FOREX: research only): the live strategy once
-    std::vector<std::string> cmd = engine;
-    cmd.insert(cmd.end(), argsM.begin(), argsM.end());
-    cmd.push_back("--json"), cmd.push_back("report/ofm.json");
-    if (publish) {
-      fs::create_directories("data/eoddata/orders");
-      cmd.push_back("--orders"), cmd.push_back("data/eoddata/orders/" + market + ".json");
-    }
-    auto env = senv;
-    env["X_VERIFY"] = "1";
-    const int code = waitFor(spawn(cmd, env, "report/ofm.txt"));
-    std::cout << "strategies: " << market << " live " << s["name"].get<std::string>() << ": " << describe << "\n" << readFile("report/ofm.txt");
-    if (code) die("the live strategy " + s["name"].get<std::string>() + " failed (" + std::to_string(code) + ")");
-    index["strategies"].push_back(entry(ojson::object()));
-    writeFile("report/strategies.json", index.dump(1));
-    return 0;
-  }
+  if (!mk.contains("budget")) die(market + ": no budget in the config");
   // ------------------------------------------------------------------ the budget
   const ojson& b = mk["budget"];
   double total = b.value("total", 0.0);
@@ -669,7 +653,7 @@ int cmdRun(const std::vector<std::string>& args) {
       while (next < slots.size() && running.size() < width) {
         const int k = slots[next++];
         auto env = senv;
-        env["X_VERIFY"] = "1", env["X_NPICK"] = std::to_string(k), env["X_TRADELOG"] = "data/budget/trades-" + std::to_string(k) + ".csv";
+        env["X_NPICK"] = std::to_string(k), env["X_TRADELOG"] = "data/budget/trades-" + std::to_string(k) + ".csv";
         std::vector<std::string> cmd = engine;
         const auto wa = withCapital(argsM, total / k, std::to_string(k));
         cmd.insert(cmd.end(), wa.begin(), wa.end());
