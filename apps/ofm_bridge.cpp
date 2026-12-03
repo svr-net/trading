@@ -41,6 +41,7 @@
 #include "bridge/services.hpp"
 #include "bridge/steps.hpp"
 #include "bridge/store.hpp"
+#include "bridge/zoneinfo.hpp"
 #include "intraday/live.hpp"
 #include "intraday/session.hpp"
 #include "strategy/backend.hpp"
@@ -76,10 +77,14 @@ inline system_clock::time_point clockNow() {
   }();
   return system_clock::now() + offset;
 }
+// A log line's time: the market's own; UTC when its zone cannot be read (a failure's record must not fail itself)
 std::string stamp(const std::string& market = "") {
   const auto now = floor<minutes>(clockNow());
-  if (market.empty() || !marketOpen().count(market)) return std::format("{:%Y-%m-%d %H:%M} UTC", now);
-  return std::format("{:%Y-%m-%d %H:%M %Z}", zoned_time(sch::zoneOf(market), now));
+  if (!market.empty() && marketOpen().count(market)) try {
+      return std::format("{:%Y-%m-%d %H:%M %Z}", zoned_time(sch::zoneOf(market), now));
+    } catch (const std::exception&) {
+    }
+  return std::format("{:%Y-%m-%d %H:%M} UTC", now);
 }
 long long ago(steady_clock::time_point t) { return duration_cast<seconds>(steady_clock::now() - t).count(); }
 void err(const std::string& s) { std::cerr << "bridge: " << s << std::endl; }
@@ -1124,8 +1129,21 @@ class Bridge {
 
 }  // namespace
 
+// the time zones beside the program (bridge/zoneinfo.hpp)
+namespace __gnu_cxx {
+const char* zoneinfo_dir_override() { return bridge::zoneinfoDir(); }
+}  // namespace __gnu_cxx
+
 int main() {
   std::signal(SIGPIPE, SIG_IGN);
+  // every market's zone, or no start: the day's steps are times in them (a bridge that cannot read them would trade
+  // at the wrong times, or not at all)
+  for (const auto& [m, o] : marketOpen()) try {
+      sch::zoneOf(m);
+    } catch (const std::exception& e) {
+      err(std::string("the time zones cannot be read (") + bridge::zoneinfoDir() + "/tzdata.zi): " + e.what());
+      return 1;
+    }
   static Bridge b;
   b.start();
   const std::string socket = env("BRIDGE_SOCKET", (b.history / "bridge.sock").string());

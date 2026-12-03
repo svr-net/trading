@@ -90,6 +90,11 @@ jobs:
           ! docker exec ibkr-test sh -c 'test -e /app/bridge.jar || test -e /opt/bridge || test -e /app/tools' || { echo "an old bridge is still in the image"; exit 1; }
           u=$(docker exec ibkr-test /app/bridge/eod_git 2>&1 || true)  # its usage, exit 2 (pipefail: not in a pipe)
           grep -q usage <<<"$u" || { echo "eod_git does not run: $u"; exit 1; }
+          # the bridge's day reads every market's time zone (the scheduler: every 30 seconds): none unread, no crash
+          sleep 40
+          logs=$(docker logs ibkr-test 2>&1)
+          ! grep -E 'cannot locate zone|time zones cannot be read|terminate called' <<<"$logs" || { echo "the bridge cannot read its time zones, or crashed"; exit 1; }
+          [ "$(docker exec ibkr-test pgrep -x ofm_bridge | wc -l)" -ge 1 ] || { echo "the bridge is not running"; exit 1; }
           docker rm -f ibkr-test >/dev/null
       - name: IBKR's C++ client sources into the private store
         env:
