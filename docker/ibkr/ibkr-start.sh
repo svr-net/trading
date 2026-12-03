@@ -40,8 +40,11 @@ if [ -z "${IB_PORT:-}" ]; then
 fi
 export IB_PORT
 
-# The bridge: its endpoints on the socket beside its history (the runner mounts the folder; mode 600).
+# The bridge: its endpoints on the socket beside its history (the runner mounts the folder; mode 600); its working
+# copies of the store's files in a folder of its own (not /tmp, where another user's folder would stop its writes).
 export BRIDGE_SOCKET=${BRIDGE_SOCKET:-${HISTORY_DIR:-/data/history}/bridge.sock}
+export ORDERS_DIR=${ORDERS_DIR:-$HOME/ofm-orders}
+mkdir -p "$ORDERS_DIR"
 (
   cd /app || exit 1
   while true; do

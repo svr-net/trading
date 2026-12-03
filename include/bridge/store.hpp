@@ -52,6 +52,8 @@ inline void writeAtomic(const fs::path& p, const std::string& data) {
   {
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     f << data;
+    f.close();
+    if (!f) throw std::runtime_error("cannot write " + tmp.string() + " (the folder's owner or the disk)");
   }
   fs::rename(tmp, p);
 }
