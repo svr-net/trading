@@ -141,7 +141,7 @@ function renderConn() {
 function renderMarket() {
   const m = state.market;
   $('mkt-title').textContent = `${m} · ${SESSIONS[m][3]}`;
-  // the research page opens on this market: its Lab (the strategies run here, on the bridge's bars) and its picks
+  // the market's last run
   const lastRun = (state.runs || []).find((r) => r.market === m);
   $('mkt-note').textContent = lastRun ? `last run: ${lastRun.step} ${ago(lastRun.at)}${lastRun.ok ? '' : ' (failed)'}` : '';
   const t = state.trades[m];
@@ -232,7 +232,7 @@ async function refreshPlans() {
   renderPsar();
 }
 
-// ---- the sections: Today and History (the menu, as on the research page)
+// ---- the sections: Today and History (the menu)
 function menuOpen(on) { $('menu-list').hidden = !on; $('menu-toggle').setAttribute('aria-expanded', on ? 'true' : 'false'); }
 function showView(v) {
   if (!['today', 'history'].includes(v)) v = 'today';
@@ -266,7 +266,7 @@ async function refreshHistory() {
   renderHistory();
 }
 // The history by day and market, newest first: the bridge's on GitHub Actions (bridge/cloud/history.jsonl) after the
-// NAS bridge's (its state copy, bridge/state.json), a newer record of the same kind replacing an older one.
+// bridge's state (bridge/state.json), a newer record of the same kind replacing an older one.
 async function readHistory() {
   const lines = [];
   const nas = await eodJson('bridge/state.json').catch(() => null);

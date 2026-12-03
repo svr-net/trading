@@ -5,7 +5,7 @@
 // it. A reset archives the state in the store (bridge/archive/<time>.json) and the folder, then writes an empty state:
 // never undone by a restore, nothing lost. A failed restore holds every upload (the state here would be younger than
 // the store's copy and would overwrite it). All data goes to svr-net/eod: the data files that are not the state (the
-// shadow checks' days) go to their own store paths (file, uploadFiles); the NAS folder is only a working copy.
+// shadow checks' days) go to their own store paths (file, uploadFiles); the history folder is only a working copy.
 #pragma once
 
 #include <atomic>

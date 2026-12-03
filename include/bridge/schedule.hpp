@@ -85,7 +85,7 @@ struct World {
   bool gatewayUp = true;                      // IB Gateway's API answers (the watchdog; unknown: up)
   bool barsRunning = false;                   // a bars fetch (any market) running
   bool stepsPending = false;                  // a step of the day (any market) running or its report due
-  bool buysOn = true;                         // automatic buying on (config/nas-buys.json)
+  bool buysOn = true;                         // automatic buying on (config/buys.json)
   bool holdBook = false;                      // the market's orders are a multi-day book
   bool automatic = true;                      // the market is automatic (AUTO_MARKETS)
   bool psar = false;                          // the market trades the PSAR book

@@ -42,26 +42,6 @@ jobs:
           cache-to: type=gha,mode=max,scope=bridge-cpp
           push: false
 
-  anmc:
-    # The adaptive nested Monte Carlo against exact Black-Scholes answers (apps/ofm_anmc.cpp, docs/adaptive-nested-mc.md),
-    # its differential network proxy on a book of 10 assets, and the network's fused kernels against double precision.
-    # shell: bash runs with pipefail, so a failed check fails the step through the tee.
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build and check (VaR, ES, EPE; Hermite degrees 1, 2, 4)
-        shell: bash
-        run: |
-          cmake -S . -B build-anmc -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-anmc --target ofm_anmc -j
-          build-anmc/ofm_anmc --check | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: The differential network's fused kernels, their f32 reference against double precision
-        shell: bash
-        run: build-anmc/ofm_anmc --kernels --check | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: The differential network proxy on 10 assets (against Hermite and a values-only network, exact values)
-        shell: bash
-        run: build-anmc/ofm_anmc --basket 10 --check | tee -a "$GITHUB_STEP_SUMMARY"
-
   e2e:
     runs-on: ubuntu-24.04
     container: mcr.microsoft.com/playwright:v1.56.1-noble

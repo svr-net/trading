@@ -7,10 +7,8 @@ on:
   # Weekday evenings: UK at 19:00 UTC (after the London close), US at 22:30 UTC (after the New
   # York close): download the day, scan, publish the proposals and email the daily report.
   # APAC (ASX, SGX) at 10:00 UTC, after the Singapore close; EU at 18:30 UTC, after the European close,
-  # and UK and EU again at 21:30 UTC (EODData's European and London days came after the 18:30 and
-  # 19:00 scans on 5 Nov, which made the orders from the day before; the later run makes them from
-  # the day's close), and once more at 05:30 UTC before the next open (EODData's day may come later
-  # still; the bridge places UK and EU at 07:45 UTC, so the morning run's orders are the ones placed).
+  # and UK and EU again at 21:30 UTC and at 05:30 UTC before the next open (a day's IBKR bars can reach the store
+  # after the first scans; the bridge places UK and EU at 07:45 UTC, so the morning run's orders are the ones placed).
   schedule:
     - cron: '0 19 * * 1-5'
     - cron: '30 22 * * 1-5'
@@ -62,9 +60,8 @@ jobs:
           ofm ofm_eod sync --dir data/eoddata | tee -a "$GITHUB_STEP_SUMMARY" || { rm -rf data/eoddata; ofm ofm_eod sync --dir data/eoddata | tee -a "$GITHUB_STEP_SUMMARY"; }
       # The share bars: IBKR's own daily bars (the bridge fetches them into the store after each day's report:
       # ibkr/<MARKET>/daily/yyyy-mm.csv, two years, the open the opening auction's price), put together for the scan,
-      # only the market's exchanges (EXCHANGES). EODData is no longer read for the shares (1 Dec 2026: its key was
-      # refused with 401 and the UK, EU and APAC scans failed). INDEX and FOREX: their named series from the store as
-      # they are (--cached: no download).
+      # only the market's exchanges (EXCHANGES). INDEX and FOREX: their named series from the store as they are (no
+      # download; they are no longer updated).
       - name: The share bars from IBKR (svr-net/eod, ibkr/<MARKET>/daily)
         run: |
           set -o pipefail

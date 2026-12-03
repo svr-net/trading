@@ -1,0 +1,11 @@
+{
+  "buys": true,
+  "markets": {
+    "UK": true,
+    "EU": true,
+    "US": true,
+    "APAC": true,
+    "INDEX": true
+  },
+  "note": "The bridge's automatic buying (the day's orders placed by the multi-day book). \"buys\": false places no new buys anywhere; a market set to false places none there. Selling, the brackets' 5-minute checks and the closes keep running either way. The gateway workflow puts this file beside the bridge's history every round."
+}

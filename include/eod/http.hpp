@@ -1,4 +1,4 @@
-// HTTP through libcurl for the loaders (EODData's API, the AIM list) and SMTP for the daily report.
+// HTTP through libcurl for the AIM list and SMTP for the daily report.
 #pragma once
 
 #include <curl/curl.h>

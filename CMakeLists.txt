@@ -24,29 +24,20 @@ if(NOT MSVC)
 endif()
 # The engine's kernels for the CPUs that run it: on x86-64, x86-64-v3 (AVX2, FMA; every GitHub runner) by default
 # (OFM_ARCH= for the baseline). No fused multiply-add contraction and no reordered sums: the same numbers as the
-# serial back end and the WebAssembly Lab, bit for bit.
+# serial back end, bit for bit.
 set(OFM_ARCH "x86-64-v3" CACHE STRING "the engine's -march on x86-64 (empty: the compiler's default)")
-if(NOT MSVC AND NOT EMSCRIPTEN)
+if(NOT MSVC)
   target_compile_options(ofm_strategy PRIVATE -ffp-contract=off)
   if(OFM_ARCH AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     target_compile_options(ofm_strategy PRIVATE -march=${OFM_ARCH})
   endif()
 endif()
 
-# The adaptive nested Monte Carlo (include/strategy/adaptive_nested.hpp) checked against exact Black-Scholes answers
-# (docs/adaptive-nested-mc.md): ofm_anmc --check; its differential network proxy (differential_proxy.hpp) on a basket,
-# ofm_anmc --basket 10 --check; the network's fused kernels (diffnet_gpu.hpp, diffnet_wgsl.hpp), ofm_anmc --kernels --check.
-add_executable(ofm_anmc apps/ofm_anmc.cpp)
-target_include_directories(ofm_anmc PRIVATE include)
-target_link_libraries(ofm_anmc PRIVATE Threads::Threads)
-if(NOT MSVC)
-  target_compile_options(ofm_anmc PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Werror)
-endif()
 endif()
 
-# The loaders and the scan (apps/ofm_eod, apps/ofm_scan): the store svr-net/eod through libgit2, EODData's API and
+# The loaders and the scan (apps/ofm_eod, apps/ofm_scan): the store svr-net/eod through libgit2, the AIM list and
 # the report's mail through libcurl, JSON through nlohmann-json (Ubuntu: libgit2-dev libcurl4-openssl-dev
-# nlohmann-json3-dev zlib1g-dev). Not built where they are missing (the WebAssembly Lab needs only the engine).
+# nlohmann-json3-dev zlib1g-dev). Not built where they are missing.
 find_package(PkgConfig QUIET)
 find_package(nlohmann_json QUIET)
 if(PkgConfig_FOUND)

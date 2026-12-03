@@ -89,7 +89,7 @@ await step('the PSAR book in a market it does not trade (EU), and back', async (
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /AAA/.test(document.getElementById('psar').textContent), null, { timeout: 10000 });
 });
-await step('the history: the NAS bridge\'s and the cloud bridge\'s days', async () => {
+await step('the history: the bridge\'s state and its records', async () => {
   await page.click('#menu-toggle');
   await page.click('.views button[data-view="history"]');
   await page.waitForFunction(() => document.querySelectorAll('#hist-days details').length === 2 && /2 trading days/.test(document.getElementById('hist-summary').textContent), null, { timeout: 15000 }).catch(async (e) => { throw new Error(`${e.message.split('\n')[0]}: ${await page.$eval('#hist-summary', (x) => x.textContent)}`); });

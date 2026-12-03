@@ -1,4 +1,4 @@
-# IB Gateway and the bridge on GitHub Actions, with no NAS: the same container the NAS ran (ghcr.io/svr-net/
+# IB Gateway and the bridge on GitHub Actions in one container (ghcr.io/svr-net/
 # trading-ibkr: IB Gateway, IBC's login, the bridge's day), run in two jobs a weekday that cover the trading window
 # (London 06:45 to 22:00: UK, EU, INDEX and US, and after their reports the day's daily and 5-minute bars; and a night
 # window, 22:15 to 06:00 UTC, for APAC; WINDOW_START/WINDOW_END repository variables to change the day's). The 5-minute checks run inside the
@@ -204,8 +204,8 @@ jobs:
             jq -n --arg m "$since" --argjson n "${mins:-0}" --arg at "$(date -u +%FT%TZ)" '{at: $at, since: $m, minutes: $n}' > usage.json && put bridge/cloud/usage.json usage.json
           }
           now() { date -u +%FT%TZ; }
-          # the automatic buying's switch (config/nas-buys.json) beside the history, where the bridge reads it
-          buys() { curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/nas-buys.json -o nas-buys.json 2>/dev/null && sudo install -m 644 -o 1000 -g 1000 nas-buys.json history/nas-buys.json; }
+          # the automatic buying's switch (config/buys.json) beside the history, where the bridge reads it
+          buys() { curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/buys.json -o buys.json 2>/dev/null && sudo install -m 644 -o 1000 -g 1000 buys.json history/buys.json; }
           k=0
           while [ "$(date +%s)" -lt "${{ steps.t.outputs.stop }}" ]; do
             buys || true

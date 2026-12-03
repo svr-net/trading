@@ -4,19 +4,12 @@ body.desk { background: var(--bg); }
 .desk-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .desk-brand { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .desk-brand h1 { font-size: clamp(24px, 3.4vw, 32px); }
-.desk-nav { display: flex; align-items: center; gap: 10px; }
-.desk-nav a { color: var(--accent); font-weight: 600; text-decoration: none; }
+
 .small { font-size: 12.5px; }
 
 .pill { font: 500 12px var(--mono); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--rule); background: var(--surface); color: var(--muted); }
 .pill[data-state="ok"] { color: var(--good); border-color: var(--good); background: var(--good-bg); }
 .pill[data-state="bad"] { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
-
-button.ghost, .desk .actions button { font: 600 13px var(--body); padding: 7px 12px; border-radius: 8px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); cursor: pointer; }
-.desk .actions button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.desk .actions button.danger { color: var(--bad); border-color: var(--bad); }
-.desk .actions button:disabled { opacity: .5; cursor: progress; }
-.desk .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
 .desk-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
 .desk-tiles .v.pos { color: var(--good); }
@@ -43,9 +36,7 @@ button.ghost, .desk .actions button { font: 600 13px var(--body); padding: 7px 1
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
 .card table .pos { color: var(--good); }
 .card table .neg { color: var(--bad); }
-.badge { font: 500 11px var(--mono); padding: 1px 6px; border-radius: 6px; border: 1px solid var(--rule); color: var(--muted); }
-.badge.open { color: var(--good); border-color: var(--good); }
-.badge.warn { color: var(--bad); border-color: var(--bad); }
+
 .prob { display: inline-grid; grid-template-columns: 46px 36px; align-items: center; gap: 6px; }
 .prob .bar { height: 6px; border-radius: 3px; background: var(--rule); overflow: hidden; }
 .prob .bar i { display: block; height: 100%; background: var(--accent); }
@@ -55,14 +46,13 @@ button.ghost, .desk .actions button { font: 600 13px var(--body); padding: 7px 1
 .log li.ok { border-left-color: var(--good); }
 .log li.bad { border-left-color: var(--bad); }
 
-
 @media (max-width: 860px) {
   .desk-grid { grid-template-columns: minmax(0, 1fr); }
   .markets { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(170px, 72%); overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 4px; }
   .mkt { scroll-snap-align: start; }
 }
 
-/* the menu (as on the research page) and the history's market buttons */
+/* the menu and the history's market buttons */
 .desk-top .menu { position: relative; }
 .seg { display: inline-flex; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; margin: 4px 0 8px; }
 .seg button { font: 600 13px var(--body); padding: 6px 14px; border: 0; border-right: 1px solid var(--rule); background: var(--surface); color: var(--ink); cursor: pointer; }
@@ -86,21 +76,11 @@ button.ghost, .desk .actions button { font: 600 13px var(--body); padding: 7px 1
   .desk-tiles .tile .v { font-size: 20px; }
   .card { padding: 12px; }
   .pill { font-size: 11px; }
-  .desk .actions button { flex: 1 1 calc(50% - 8px); }
+
 }
 @media (max-width: 520px) {
   .desk-top { flex-wrap: nowrap; align-items: flex-start; }
   .desk-top .menu { flex: none; }
 }
-/* the Lab's choices: a strategy (one) and its options (any), each with a line under it */
-.choices { display: grid; gap: 6px; }
-.choice { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; cursor: pointer; }
-.choice:has(input:checked) { border-color: var(--accent); background: var(--bg); }
-.choice input { margin-top: 3px; }
-.choice span { display: grid; gap: 1px; }
-.choice b { font: 600 14px var(--body); }
-.choice small { font-size: 12px; color: var(--muted); }
-.choice:has(input:disabled) { opacity: .55; cursor: default; }
-.lab-intro { margin: -4px 0 0; max-width: 90ch; }
-h2.inline { display: inline; }
+
 details > summary { cursor: pointer; }

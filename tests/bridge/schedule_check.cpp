@@ -99,7 +99,7 @@ int main() {
   sch::World off = auto0;
   off.buysOn = false;
   const Day bo = walk("UK", "2026-12-02", off);
-  expect(bo.count("place") == 0 && bo.count("hold-place") == 0 && bo.count("close") == 1, "buying off (config/nas-buys.json): nothing placed, the close still run");
+  expect(bo.count("place") == 0 && bo.count("hold-place") == 0 && bo.count("close") == 1, "buying off (config/buys.json): nothing placed, the close still run");
   // a PSAR market that is not automatic: its session, and its 5-minute bars after the close
   sch::World notAuto;
   notAuto.automatic = false, notAuto.psar = true;

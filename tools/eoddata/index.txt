@@ -1,6 +1,6 @@
 # The INDEX market: UCITS equity index ETFs on Xetra, in euros (IBKR: IBIS; each traded in Xetra's opening and
 # closing auctions). An EU account may buy no US-listed ETF (no key information document: IBKR 201, 13 Nov 2026),
-# so these replace the New York list. A line: the ETF's Xetra code, then the EODData exchanges to try in turn (the
+# so these replace the New York list. A line: the ETF's Xetra code, then the store's exchanges to try in turn (the
 # first with bars is kept; a code with none is left out and named in the run's summary).
 # World and regions
 EUNL FRA

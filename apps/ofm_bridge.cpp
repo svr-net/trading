@@ -144,7 +144,7 @@ class Bridge {
   } gateway;
   bool buys = true;
   std::set<std::string> buysOff;
-  std::string buysNote = "on (config/nas-buys.json not read yet)";
+  std::string buysNote = "on (config/buys.json not read yet)";
 
   void log(const std::string& market, const std::string& action, bool ok, const std::string& summary) {
     std::lock_guard<std::mutex> l(m_);
@@ -249,10 +249,10 @@ class Bridge {
     }
   }
 
-  // --- automatic buying (config/nas-buys.json, written beside the history by the gateway workflow every round)
+  // --- automatic buying (config/buys.json, written beside the history by the gateway workflow every round)
   void readBuys() {
     try {
-      const ojson j = ojson::parse(std::ifstream(history / "nas-buys.json"));
+      const ojson j = ojson::parse(std::ifstream(history / "buys.json"));
       std::set<std::string> off;
       if (j.contains("markets") && j["markets"].is_object())
         for (const auto& [k, v] : j["markets"].items())
@@ -262,7 +262,7 @@ class Bridge {
       buysOff = off;
       std::string o;
       for (const auto& x : off) o += (o.empty() ? "" : ", ") + x;
-      buysNote = std::string(buys ? "on" : "off") + (off.empty() ? "" : ", no new buys in " + o) + " (config/nas-buys.json, read " + stamp() + ")";
+      buysNote = std::string(buys ? "on" : "off") + (off.empty() ? "" : ", no new buys in " + o) + " (config/buys.json, read " + stamp() + ")";
     } catch (...) {
     }
   }
