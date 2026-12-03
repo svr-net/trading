@@ -866,6 +866,42 @@ int cmdRun(const std::vector<std::string>& args) {
   // Each order's amount: the market's share over the orders actually made (at most the book's trades), so a day with
   // fewer signals than trades does not leave the rest of the share in cash.
   ojson book = readOJson("data/budget/orders-" + K + ".json");
+  // the pool: every share in the market's data, whose daily bars the bridge fetches from IBKR after each day's report.
+  // Without it the bridge fetched only the last orders' shares, and each scan saw fewer: the UK fell from about 450
+  // shares to 1 between 12 November and 1 December 2026.
+  if (const auto cv = std::find(model.begin(), model.end(), "--csv"); cv != model.end() && cv + 1 != model.end()) {
+    std::set<std::string> tickers;
+    std::map<std::string, int> perDay;  // the shares with a bar on each day
+    std::ifstream in(*(cv + 1));
+    std::string l;
+    std::getline(in, l);
+    while (std::getline(in, l)) {
+      const auto a = l.find(','), z = a == std::string::npos ? a : l.find(',', a + 1);
+      if (z == std::string::npos) continue;
+      tickers.insert(l.substr(a + 1, z - a - 1));
+      ++perDay[l.substr(0, a)];
+    }
+    book["pool"] = ojson::array();
+    for (const auto& t : tickers) book["pool"].push_back(t);
+    // the data's last day against its usual coverage (the median of the 60 days before): under half of it, the market
+    // is decided on a fraction of its shares: no orders until the bars are complete again
+    if (perDay.size() > 61) {
+      std::vector<int> before;
+      auto it = perDay.rbegin();
+      const int last = it->second;
+      const std::string lastDay = it->first;
+      for (++it; it != perDay.rend() && before.size() < 60; ++it) before.push_back(it->second);
+      std::nth_element(before.begin(), before.begin() + long(before.size() / 2), before.end());
+      const int usual = before[before.size() / 2];
+      if (last * 2 < usual && book.contains("orders") && !book["orders"].empty()) {
+        book["orders"] = ojson::array();
+        const std::string why = "data: " + std::to_string(last) + " shares with bars on " + lastDay + " against " + std::to_string(usual) +
+                                " usually: the daily bars are incomplete, no orders";
+        writeFile("report/ofm.txt", readFile("report/ofm.txt") + why + "\n");
+        std::cout << why << "\n";
+      }
+    }
+  }
   const int made = book.contains("orders") ? int(book["orders"].size()) : 0;
   const int split = std::max(1, std::min(nxt, made));
   if (book.contains("orders"))
