@@ -88,7 +88,8 @@ jobs:
           [ $ibc = 1 ] || { echo "IBC not running"; docker exec ibkr-test ps -ef; exit 1; }
           [ "$(docker exec ibkr-test sh -c 'ps -o user= -p $(pgrep -x ofm_bridge | head -1)')" != root ] || { echo "the bridge runs as root"; exit 1; }
           ! docker exec ibkr-test sh -c 'test -e /app/bridge.jar || test -e /opt/bridge || test -e /app/tools' || { echo "an old bridge is still in the image"; exit 1; }
-          docker exec ibkr-test /app/bridge/eod_git 2>&1 | grep -q usage || { echo "eod_git does not run"; exit 1; }
+          u=$(docker exec ibkr-test /app/bridge/eod_git 2>&1 || true)  # its usage, exit 2 (pipefail: not in a pipe)
+          grep -q usage <<<"$u" || { echo "eod_git does not run: $u"; exit 1; }
           docker rm -f ibkr-test >/dev/null
       - name: IBKR's C++ client sources into the private store
         env:
