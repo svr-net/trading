@@ -1100,8 +1100,29 @@ class Bridge {
       return reply(202, {{"ok", true}, {"log", m + ": placing the multi-day book again (a minute or two; buys already working are kept)"}});
     }
     if (r.path == "/bars") {
-      job(m, "bars", [this, m] { return fetchBars(m, false); }, true);
-      return reply(202, {{"ok", true}, {"log", m + ": fetching the pool's daily bars from IBKR (about an hour)"}});
+      // the pool's daily bars now: {"markets": [...]} one after another (each waits its turn), a month back for a share
+      // the store has ("daily": true), else two years
+      std::vector<std::string> ms;
+      if (body.contains("markets") && body["markets"].is_array())
+        for (const auto& x : body["markets"])
+          if (x.is_string() && std::find(book::MARKETS.begin(), book::MARKETS.end(), x.get<std::string>()) != book::MARKETS.end()) ms.push_back(x.get<std::string>());
+      if (ms.empty()) ms.push_back(m);
+      const bool daily = body.value("daily", false);
+      std::thread([this, ms, daily] {
+        for (const auto& mk : ms) {
+          Done d{false, ""};
+          for (int i = 0; i < 240; ++i) {
+            d = fetchBars(mk, daily);
+            if (d.summary.rfind("waiting", 0) != 0) break;
+            rec::sleepFor(30);
+          }
+          if (d.ok) markDone(mk, "bars");
+          log(mk, "bars", d.ok, d.summary);
+        }
+      }).detach();
+      std::string names;
+      for (const auto& x : ms) names += (names.empty() ? "" : ",") + x;
+      return reply(202, {{"ok", true}, {"log", names + ": fetching the pools' daily bars from IBKR, one market after another (" + std::string(daily ? "a month back" : "two years") + ")"}});
     }
     if (r.path == "/intraday") {
       const int nDays = body.contains("days") && body["days"].is_number() ? std::max(1, std::min(800, body["days"].get<int>())) : 60;

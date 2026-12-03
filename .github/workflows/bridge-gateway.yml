@@ -21,6 +21,9 @@ on:
       sell:
         description: "Sell these whole positions at the next price, any market (symbols, comma separated, e.g. ALK,STZ): a short run at any time, no automatic trading"
         default: ''
+      bars:
+        description: "Fetch these markets' daily bars now, for each market's whole share list (e.g. UK,EU,US,APAC,INDEX): a month back, one market after another, in a normal run"
+        default: ''
       backfill:
         description: "Backfill these markets' 5-minute bars now (e.g. UK; config/intraday-backfill.json): a full run at any time, no automatic trading"
         default: ''
@@ -50,6 +53,7 @@ jobs:
       SELL: ${{ inputs.sell }}
       PLACE: ${{ inputs.place }}
       BACKFILL: ${{ inputs.backfill }}
+      BARS: ${{ inputs.bars }}
     steps:
       - name: Inside the window?
         id: t
@@ -142,6 +146,11 @@ jobs:
               syms=$(printf '%s' "$SELL" | tr -d ' ' | jq -R -c 'split(",") | map(select(length > 0))')
               echo "sell: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 300 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/flatten -d "{\"symbols\": $syms}" | jq -r '.log // .error' | sed -E 's/[0-9]+\.[0-9]+/#/g')"
               exit 0
+            fi
+            # bars: the named markets' daily bars now (their pools, a month back), before the day's own fetches
+            if [ -n "$BARS" ]; then
+              ms=$(printf '%s' "$BARS" | tr 'a-z ' 'A-Z,' | jq -R -c 'split(",") | map(select(. != ""))')
+              echo "daily bars $BARS: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/bars -d "{\"market\": $(echo "$ms" | jq '.[0]'), \"markets\": $ms, \"daily\": true}" | jq -r '.log // .error')"
             fi
             # The 5-minute backfill (config/intraday-backfill.json): each market's shares, into svr-net/eod in the background;
             # months the store already holds are skipped, so the day's sessions share the work within IBKR's pacing.
