@@ -52,7 +52,9 @@
      "rebuyday": 0,
      "mcnnstep": 5,
      "mcreuse": 0.1,
-     "mcesl": 0.5
+     "mcesl": 0.5,
+     "minvalue": 100000,
+     "hold": 2
     }
    }
   ],
