@@ -1,6 +1,7 @@
 #!/bin/bash
 # One container (docker/ibkr/Dockerfile.ibkr): IB Gateway, logged in by IBC (the image's own run.sh), and the bridge
-# (/app/bridge/ofm_bridge, C++: the automatic day, the PSAR book, IBKR's bars into the store, its endpoints on 8765).
+# (/app/bridge/ofm_bridge, C++: the automatic day, the PSAR book, IBKR's bars into the store, its endpoints on a Unix
+# socket, /data/history/bridge.sock: no network port).
 # Each is started again when it stops: IB Gateway when IBC exits (its nightly restart, a failed login, or a restart IBC
 # did not do itself), the bridge when it exits. docker stop ends them all.
 set -u
@@ -39,11 +40,12 @@ if [ -z "${IB_PORT:-}" ]; then
 fi
 export IB_PORT
 
-# The bridge: plain HTTP on 8765 (the container publishes it to the runner's localhost only).
+# The bridge: its endpoints on the socket beside its history (the runner mounts the folder; mode 600).
+export BRIDGE_SOCKET=${BRIDGE_SOCKET:-${HISTORY_DIR:-/data/history}/bridge.sock}
 (
   cd /app || exit 1
   while true; do
-    BRIDGE_PORT=8765 /app/bridge/ofm_bridge
+    /app/bridge/ofm_bridge
     echo "ibkr-start: the bridge stopped (exit $?); starting it again in 5 seconds"
     sleep 5
   done
@@ -54,13 +56,13 @@ BRIDGE_LOOP=$!
 # stopped turning (GET /live answers 503), is ended after 3 failed checks a minute apart; the loop above starts it
 # again. Its steps are marked done in the history, so the new one catches up and never repeats a step.
 (
-  url=http://127.0.0.1:8765/live
+  url=http://bridge/live
   sleep 180
   fails=0
   while true; do
-    if curl -sf --max-time 20 "$url" >/dev/null 2>&1; then fails=0; else fails=$((fails + 1)); fi
+    if curl -sf --max-time 20 --unix-socket "$BRIDGE_SOCKET" "$url" >/dev/null 2>&1; then fails=0; else fails=$((fails + 1)); fi
     if [ "$fails" -ge 3 ]; then
-      echo "ibkr-start: the bridge failed 3 liveness checks ($(curl -s --max-time 10 "$url" 2>&1 | head -c 200)); restarting it"
+      echo "ibkr-start: the bridge failed 3 liveness checks ($(curl -s --max-time 10 --unix-socket "$BRIDGE_SOCKET" "$url" 2>&1 | head -c 200)); restarting it"
       pkill -TERM -x ofm_bridge 2>/dev/null; sleep 20; pkill -KILL -x ofm_bridge 2>/dev/null
       fails=0
       sleep 120

@@ -67,17 +67,22 @@ jobs:
           set -euo pipefail
           img=ghcr.io/svr-net/trading-ibkr:${{ steps.v.outputs.sha }}
           docker pull -q --platform linux/amd64 "$img"
-          docker run -d --name ibkr-test -e TWS_USERID=nobody -e TWS_PASSWORD=x -e TRADING_MODE=paper -e BRIDGE_KEY=k -e STATE_MIRROR=0 -p 18765:8765 "$img"
-          for i in $(seq 1 45); do curl -sf http://127.0.0.1:18765/status -o status.json && break; sleep 2; done
-          curl -sf -H 'X-Bridge-Key: k' http://127.0.0.1:18765/version -o version.json || true
-          curl -sf -H 'X-Bridge-Key: k' http://127.0.0.1:18765/diag -o diag.json || true
+          mkdir -p history
+          docker run -d --name ibkr-test -e TWS_USERID=nobody -e TWS_PASSWORD=x -e TRADING_MODE=paper -e BRIDGE_KEY=k -e STATE_MIRROR=0 -v "$PWD/history:/data/history" "$img"
+          b() { sudo curl -s --unix-socket "$PWD/history/bridge.sock" "$@"; }
+          for i in $(seq 1 45); do b -f http://bridge/status -o status.json && break; sleep 2; done
+          b -f -H 'X-Bridge-Key: k' http://bridge/version -o version.json || true
+          b -f -H 'X-Bridge-Key: k' http://bridge/diag -o diag.json || true
           docker logs ibkr-test 2>&1 | tail -30
           echo "status: $(head -c 200 status.json)"; echo "version: $(cat version.json)"; echo "diag: $(jq -c '[.checks[] | {check, ok}]' diag.json)"
           jq -e '.bridge == true and .implementation == "c++" and .version == "${{ steps.v.outputs.sha }}"' status.json
           jq -e '.bridge == "c++" and .version == "${{ steps.v.outputs.sha }}"' version.json
           jq -e '[.checks[].check] | index("IB Gateway port") != null' diag.json
-          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/live)" = 200 ] || { echo "/live is not 200"; exit 1; }
-          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/version)" = 401 ] || { echo "/version answered without the key"; exit 1; }
+          [ "$(b -o /dev/null -w '%{http_code}' http://bridge/live)" = 200 ] || { echo "/live is not 200"; exit 1; }
+          [ "$(b -o /dev/null -w '%{http_code}' http://bridge/version)" = 401 ] || { echo "/version answered without the key"; exit 1; }
+          [ "$(sudo stat -c %a history/bridge.sock)" = 600 ] || { echo "the bridge's socket is not 600"; exit 1; }
+          ! curl -s --max-time 5 --unix-socket "$PWD/history/bridge.sock" http://bridge/live > /dev/null 2>&1 || { echo "the runner's own user reached the bridge"; exit 1; }
+          [ -z "$(docker port ibkr-test)" ] || { echo "the container publishes a port"; exit 1; }
           docker exec ibkr-test pgrep -f ibcstart.sh >/dev/null || docker exec ibkr-test pgrep -f ibcalpha >/dev/null || { echo "IBC not running"; exit 1; }
           [ "$(docker exec ibkr-test sh -c 'ps -o user= -p $(pgrep -x ofm_bridge | head -1)')" != root ] || { echo "the bridge runs as root"; exit 1; }
           ! docker exec ibkr-test sh -c 'test -e /app/bridge.jar || test -e /opt/bridge || test -e /app/tools' || { echo "an old bridge is still in the image"; exit 1; }

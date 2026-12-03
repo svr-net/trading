@@ -63,7 +63,7 @@ RUN mkdir -p strategies && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Relea
 # --- The container --------------------------------------------------------------------------------------------
 # IB Gateway and IBC come from this image; only what the container runs is kept (slim-rootfs.sh): the image is the
 # last stage, FROM scratch: IB Gateway (its own Java runtime), IBC, the bridge (/app/bridge: ofm_bridge, eod_git and
-# their libraries), bash, busybox, Xvfb, openssl, curl,
+# their libraries; its endpoints on a Unix socket, no network port), bash, busybox, Xvfb, openssl, curl,
 # procps and the exact shared libraries and data they load. No OpenGL stack (Xvfb without GLX, JavaFX drawing in
 # software), no VNC, socat, ssh, Python, package manager or systemd.
 FROM ghcr.io/gnzsnz/ib-gateway:stable AS gateway
@@ -124,7 +124,6 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     TWOFA_TIMEOUT_ACTION=restart \
     AUTO_RESTART_TIME="11:59 PM"
 WORKDIR /home/ibgateway
-EXPOSE 8765
 HEALTHCHECK --interval=60s --timeout=20s --start-period=180s --retries=3 \
-  CMD curl -sf --max-time 15 http://127.0.0.1:8765/live >/dev/null || exit 1
+  CMD curl -sf --max-time 15 --unix-socket /data/history/bridge.sock http://bridge/live >/dev/null || exit 1
 CMD ["/app/ibkr-start.sh"]

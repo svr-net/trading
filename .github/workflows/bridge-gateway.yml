@@ -102,17 +102,17 @@ jobs:
           echo "the store's clone: $([ -d eodgit/eod.git ] && echo "restored ($(du -sh eodgit | cut -f1)), fetched for what is new" || echo "none kept: cloned at the bridge's first read")"
           docker run -d --name ibkr -e TWS_USERID -e TWS_PASSWORD -e TRADING_MODE=paper -e BRIDGE_KEY="$key" -e EOD_TOKEN \
             -e AUTO_MARKETS="$AUTO" -e TZ=Europe/London \
-            -v "$PWD/history:/data/history" -v "$PWD/eodgit:/data/eodgit" -e EOD_CLONE=/data/eodgit/eod.git -p 127.0.0.1:8765:8765 ghcr.io/svr-net/trading-ibkr:latest > /dev/null
+            -v "$PWD/history:/data/history" -v "$PWD/eodgit:/data/eodgit" -e EOD_CLONE=/data/eodgit/eod.git ghcr.io/svr-net/trading-ibkr:latest > /dev/null
           # logged in: IBKR itself answers with the account's values (the gateway's port opens before the login ends)
           for i in $(seq 1 48); do
-            n=$(curl -sk --max-time 30 -H "X-Bridge-Key: $key" http://127.0.0.1:8765/portfolio | jq '(.account // {}) | length' 2>/dev/null || echo 0)
+            n=$(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 30 -H "X-Bridge-Key: $key" http://bridge/portfolio | jq '(.account // {}) | length' 2>/dev/null || echo 0)
             [ "${n:-0}" -gt 0 ] && { echo "IB Gateway logged in: IBKR answered with $n account values"; break; }
             docker inspect -f '{{.State.Running}}' ibkr | grep -q true || break
             sleep 10
           done
           if [ "${n:-0}" -gt 0 ]; then
             if [ -n "${TEST:-}" ]; then  # what tomorrow does, without trading: the placing as a dry run, and IBKR's answer to an order
-              post() { curl -sk --max-time 200 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' "http://127.0.0.1:8765$1" -d "$2"; }
+              post() { sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 200 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' "http://bridge$1" -d "$2"; }
               for m in $(echo "$MARKETS" | tr ',' ' '); do
                 echo "$m placing (dry run): $(post /place "{\"market\": \"$m\", \"dryRun\": true}" | jq -r '.log // .error' | tail -1)"
               done
@@ -122,12 +122,12 @@ jobs:
             if [ -n "$PLACE" ]; then  # the named markets' orders placed now (the day's placing again)
               for m in $(printf '%s' "$PLACE" | tr ',a-z' ' A-Z'); do
                 case "$m" in UK|EU|US|APAC|INDEX) ;; *) echo "unknown market $m"; continue;; esac
-                echo "place $m: $(curl -sk --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://127.0.0.1:8765/place -d "{\"market\": \"$m\"}" | jq -r '.log // .error')"
+                echo "place $m: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/place -d "{\"market\": \"$m\"}" | jq -r '.log // .error')"
               done
             fi
             if [ -n "$SELL" ]; then  # the named positions sold at the next price (an exchange that is shut: at its open)
               syms=$(printf '%s' "$SELL" | tr -d ' ' | jq -R -c 'split(",") | map(select(length > 0))')
-              echo "sell: $(curl -sk --max-time 300 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://127.0.0.1:8765/flatten -d "{\"symbols\": $syms}" | jq -r '.log // .error' | sed -E 's/[0-9]+\.[0-9]+/#/g')"
+              echo "sell: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 300 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/flatten -d "{\"symbols\": $syms}" | jq -r '.log // .error' | sed -E 's/[0-9]+\.[0-9]+/#/g')"
               exit 0
             fi
             # The 5-minute backfill (config/intraday-backfill.json): each market's shares, into svr-net/eod in the background;
@@ -135,7 +135,7 @@ jobs:
             curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/intraday-backfill.json -o backfill.json 2>/dev/null &&
               jq -c --arg only "$(printf '%s' "$BACKFILL" | tr 'a-z ' 'A-Z,')" '.markets // {} | to_entries[] | select($only == "" or ([.key] | inside($only | split(","))))
                 | {market: .key, days: .value.days, tickers: .value.tickers}' backfill.json | while read -r job; do
-                echo "5-minute backfill $(echo "$job" | jq -r '.market') ($(echo "$job" | jq '.tickers | length') shares, $(echo "$job" | jq '.days') days): $(curl -sk --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://127.0.0.1:8765/intraday -d "$job" | jq -r '.log // .error')"
+                echo "5-minute backfill $(echo "$job" | jq -r '.market') ($(echo "$job" | jq '.tickers | length') shares, $(echo "$job" | jq '.days') days): $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/intraday -d "$job" | jq -r '.log // .error')"
               done
             exit 0
           fi
@@ -147,7 +147,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          get() { curl -sk --max-time 60 -H "X-Bridge-Key: $KEY" "http://127.0.0.1:8765$1"; }
+          get() { sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -H "X-Bridge-Key: $KEY" "http://bridge$1"; }
           # The round's changed files (the "at" and "age" fields aside) in one commit to svr-net/eod, through the bridge's
           # own libgit2 clone (eod_git in the container, as the bridge's user): no file through GitHub's API. A failed
           # write never ends the day: the next round, 10 minutes on, writes it again.

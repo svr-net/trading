@@ -8,13 +8,13 @@
 //   bridge/psar_venue.hpp  the PSAR session on IBKR (include/intraday/session.hpp: the engine's fused kernels)
 //   bridge/store.hpp       svr-net/eod through libgit2 (a bare clone; a write one commit)
 //   bridge/mirror.hpp      the bridge's state into the store (restored at the start)
-//   bridge/http.hpp        the endpoints (plain HTTP on the runner's localhost)
+//   bridge/http.hpp        the endpoints (HTTP on a Unix socket beside the history: no network port)
 // Loops: the scheduler (30 s), the watchdog (60 s: IB Gateway restarted through IBC when its API stays silent), the
 // background reads (20 s: today's trades, the account, the IBKR check). A loop's failure is logged and it starts again.
 // GET /live answers 503 when a loop is late (the container then restarts the bridge).
 //
 // Environment: AUTO_MARKETS (automatic markets), PSAR (the PSAR book's markets, UK,US), BRIDGE_KEY (the endpoints' key),
-// BRIDGE_PORT (8765), HISTORY_DIR, ORDERS_DIR, EOD_TOKEN, EOD_CLONE, IB_HOST, IB_PORT, CAPITAL, BRIDGE_VERSION.
+// BRIDGE_SOCKET (the endpoints' Unix socket: HISTORY_DIR/bridge.sock), HISTORY_DIR, ORDERS_DIR, EOD_TOKEN, EOD_CLONE, IB_HOST, IB_PORT, CAPITAL, BRIDGE_VERSION.
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -1128,10 +1128,10 @@ int main() {
   std::signal(SIGPIPE, SIG_IGN);
   static Bridge b;
   b.start();
-  const int port = std::stoi(env("BRIDGE_PORT", "8765"));
+  const std::string socket = env("BRIDGE_SOCKET", (b.history / "bridge.sock").string());
   try {
-    http::Server server(port, [](const http::Request& r) { return b.handle(r); });
-    err("listening on port " + std::to_string(server.port()) + " (version " + b.version + ")");
+    http::Server server(socket, [](const http::Request& r) { return b.handle(r); });
+    err("listening on " + server.path() + " (version " + b.version + ")");
     server.run();
   } catch (const std::exception& e) {
     err(e.what());

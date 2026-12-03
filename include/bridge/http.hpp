@@ -1,11 +1,12 @@
-// The bridge's HTTP endpoints (apps/ofm_bridge): plain HTTP/1.1 on a port the container publishes to the runner's
-// localhost only (the gateway workflow is the one caller), a thread a connection, one request a connection. No TLS:
-// nothing outside the runner reaches it. The handler gets the method, the path, the query, the headers and the body.
+// The bridge's HTTP endpoints (apps/ofm_bridge): HTTP/1.1 on a Unix socket (a file beside the bridge's history,
+// mode 600: only the bridge's user, or root, connects; no network port at all), a thread a connection, one request a
+// connection. The gateway workflow calls it with curl --unix-socket. The handler gets the method, the path, the
+// query, the headers and the body.
 #pragma once
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -125,23 +126,25 @@ inline void writeResponse(int fd, const Response& r) {
 
 class Server {
  public:
-  Server(int port, Handler h, const std::string& host = "0.0.0.0") : handler_(std::move(h)) {
-    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    int one = 1;
-    ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    sockaddr_in a{};
-    a.sin_family = AF_INET, a.sin_port = htons(uint16_t(port));
-    ::inet_pton(AF_INET, host.c_str(), &a.sin_addr);
-    if (::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || ::listen(fd_, 64) != 0) {
+  // Listens on the socket file at `path` (one left by an earlier bridge removed first; mode 600).
+  Server(const std::string& path, Handler h) : handler_(std::move(h)), path_(path) {
+    sockaddr_un a{};
+    if (path.size() >= sizeof a.sun_path) throw std::runtime_error("the socket's path is too long: " + path);
+    a.sun_family = AF_UNIX;
+    std::copy(path.begin(), path.end(), a.sun_path);
+    ::unlink(path.c_str());
+    fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    const mode_t was = ::umask(0177);  // created 600
+    const bool ok = ::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0 && ::listen(fd_, 64) == 0;
+    ::umask(was);
+    if (!ok) {
       ::close(fd_);
-      throw std::runtime_error("the bridge's port " + std::to_string(port) + " is taken");
+      throw std::runtime_error("the bridge's socket " + path + " cannot be made");
     }
-    socklen_t len = sizeof a;
-    ::getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &len);
-    port_ = ntohs(a.sin_port);
+    ::chmod(path.c_str(), 0600);
   }
   ~Server() { stop(); }
-  int port() const { return port_; }
+  const std::string& path() const { return path_; }
 
   // Serves until stop(): each connection on its own thread.
   void run() {
@@ -173,11 +176,13 @@ class Server {
     if (stopped_.exchange(true)) return;
     ::shutdown(fd_, SHUT_RDWR);
     ::close(fd_);
+    ::unlink(path_.c_str());
   }
 
  private:
   Handler handler_;
-  int fd_ = -1, port_ = 0;
+  std::string path_;
+  int fd_ = -1;
   std::atomic<bool> stopped_{false};
 };
 
