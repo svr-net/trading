@@ -346,7 +346,7 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
   if (t + h >= d.T) return false;
   const double a = d.Cf[t * N + i], b = d.Cf[(t + h) * N + i];
   if (!(a > 0 && b > 0)) return false;
-  const std::size_t hi = t > s.skip + 1 ? t - s.skip : 1, lo = hi > s.window ? hi - s.window : 1;
+  const std::size_t hi = t > 1 ? t : 1, lo = hi > s.window ? hi - s.window : 1;
   double si = 0, ni = 0, sm = 0;
   for (std::size_t q = lo; q <= hi; ++q) {
     const double r = d.ret[q * N + i];
