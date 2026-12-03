@@ -406,7 +406,7 @@ struct Row {  // an order of the backtest
 
 // A position: its row, the price it is marked at, and its stop: a fixed level, or the Parabolic SAR (Wilder 1978)
 // from the day it was bought: the level, the highest high since (ep) and the step (af).
-// step, mx: its SAR's step and largest step (psaradapt: chosen for the share by the simulation at the reset)
+// step, mx: its SAR's step and largest step 
 // vstop (the volatility stop): sar the catastrophic level, ep the close's level, af the distance, hic the highest
 // close, exitNext a close under ep (sold at the next open).
 // band: psarvol, the SAR's volatility band (a fraction of the price, set at the buy).
@@ -556,28 +556,19 @@ int main(int argc, char** argv) {
   // volatility (60 sessions, at the buy) under the price paid, then under the highest close since (a chandelier,
   // never lowered); a close under it sells at the next open, and the price touching 1.5 times that distance under the
   // price sells at once (the catastrophic stop at the broker, good till cancelled); bought back, while the strategy
-  // still wants it, once a close is rebuy over the level it left at. vstopadapt: 1 learns each share's vstop at every
-  // reset (2, 3, 4 or 6), the one with the most expected log growth on its futures in the nested Monte Carlo.
+  // still wants it, once a close is rebuy over the level it left at.
   // refill: 1 gives a slot freed by a stop (or an order not filled) to the next share on the list (the simulation's
   // next choices, as many as the slots), so the money stays invested; the reserves are bought only into free slots.
-  P.emplace("vstop", 0.0), P.emplace("vstopadapt", 0.0), P.emplace("refill", 0.0);
+  P.emplace("vstop", 0.0), P.emplace("refill", 0.0);
   // psarvol: the volatility-adjusted SAR (with psar): it starts psarvol times the share's daily volatility (60
   // sessions, at the buy) under the price paid, instead of the lows before it, and rises as the SAR does but never
   // closer than that under the close: a calm share's stop close, a volatile one's further, and a rising share not sold
-  // because the SAR sped up. psarvoladapt: 1 learns each share's multiple at every reset (2, 3, 4 or 6), the one with
-  // the most expected log growth on its futures in the nested Monte Carlo (the stop and the buy-back included).
-  P.emplace("psarvol", 0.0), P.emplace("psarvoladapt", 0.0);
-  // psaradapt: 1 makes the SAR's step and largest step each share's own, learnt at every reset: the nested Monte Carlo
-  // (with the network's shapes, mcnn) runs the share's futures under each pair of a grid (steps 0.005-0.03, largest
-  // 0.1 or 0.2) with the stop and its buy-back, and the pair with the most expected log growth is the share's until
-  // the next reset (a position keeps the pair it was bought with).
-  P.emplace("psaradapt", 0.0);
+  // because the SAR sped up.
+  P.emplace("psarvol", 0.0);
   // rebuystop: the buy-back as an order at the broker attached to the stop (psar or a fixed stop): once the stop sells at
   // L, a buy stop at L * (1 + rebuystop) works while the strategy still wants the share; bought back the day the price
   // comes back through it (the stop's own day only when the close is at or over it), at that level or the open through
-  // a gap, its own stop at once. It replaces rebuy's buy-back on the SAR's turn. 0: none. rebuystopadapt: 1 learns each
-  // share's distance at every reset (0.5%, 1%, 2%, 3% or 5%), the one with the most expected log growth on its futures
-  // in the nested Monte Carlo (its stop's own setting included).
+  // a gap, its own stop at once. It replaces rebuy's buy-back on the SAR's turn. 0: none.
   // rebuytrail: 1 makes the buy-back trail the price down from the stop: a buy stop that follows the lowest low since the
   // stop at rebuystop over it (IBKR's trailing buy order), so it buys at the turn, under the level sold at once the share
   // has fallen further, recovering the stop's loss when the share comes back; 0 the buy stop stays over the level sold at.
@@ -585,7 +576,7 @@ int main(int argc, char** argv) {
   // book's list and its reserves), in the backtest and in the orders alike: the threshold is the day's own, nothing
   // fixed; a far stop is left out, not just ranked last.
   P.emplace("stopmedian", 0.0);
-  P.emplace("rebuystop", 0.0), P.emplace("rebuytrail", 0.0), P.emplace("rebuystopadapt", 0.0), P.emplace("stopjoint", 0.0), P.emplace("mcprob", 0.0);
+  P.emplace("rebuystop", 0.0), P.emplace("rebuytrail", 0.0);
   // mc: 1 models with the nested Monte Carlo (include/strategy/montecarlo.hpp): resets on the real market at each
   // rebalance, mcpaths futures of mchorizon sessions (0: the rebalance's) from blocks of mcblock real days of the
   // mcwindow sessions before; each order's expected return, chance of a loss and of a stop from those futures.
@@ -634,41 +625,13 @@ int main(int argc, char** argv) {
   // netrec: 1 charges every filled trade its round trip at the broker (tiered commissions, scaled to the order, with
   // their minimums; taxes and fees) in the backtest's record, so the record, the scan's choice of trades and its split
   // of the money are all after costs. 0: the record before costs (as before 1 Dec 2026).
-  P.emplace("mccost", 1.0), P.emplace("adaptfine", 0.0), P.emplace("netrec", 1.0);
-  // mcrace: z > 0 learns each share's stop and buy-back adaptively (the adaptive nested Monte Carlo's rule, include/
-  // strategy/adaptive_nested.hpp, applied to the choice of a setting): after the first `paths` futures, a setting is
-  // dropped once the leader beats it by more than z standard errors of their paired difference (the same futures for
-  // both), and the futures saved go to the settings still in the race, in rounds of half `paths`, until one is left or
-  // each has had (1 + mcraceextra) x `paths`. A dropped setting's mean is moved by the leader's own change since (its
-  // futures' luck, paired), so a fine grid's curve stays on one footing. The choice is then as if the close contenders
-  // had had several times the futures, at a fraction of the cost. 0: every setting on the same `paths` futures.
-  // With mcprob (the most probable best, by votes) the race is off: votes need every setting on every future.
-  P.emplace("mcrace", 0.0), P.emplace("mcraceextra", 3.0);
-  // mcprune: z > 0 stops a position that is not viable as early as possible. At each reset every share of the target and
-  // its reserves gets a sequential pilot on its simulated futures (its stop as set, rounds of 32, 64, 128 ... futures up
-  // to mcpaths): it is not viable once its expected log growth over the horizon is below 0 by more than z standard
-  // errors, viable once above 0 by as much; undecided at mcprunepaths futures (0: mcpaths) it stays. A share not viable is dropped from the target
-  // and the reserves before its stop is learnt (no more futures spent on it): a candidate is not bought, and a held
-  // position is sold at the next open (its slot taken by the next viable reserve). 0: none.
-  // mcreuse: tol > 0 learns a share's stop and buy-back again only when what the simulation observes of it has moved:
-  // its daily volatility by more than tol (relative), its network scale by more than tol (in log), its daily drift by
-  // more than tol daily volatilities, or the setting is mcnnstep sessions old (else mcreuseage); otherwise the last
-  // learnt setting stands. 0: learnt afresh at every reset.
-  P.emplace("mcprune", 0.0), P.emplace("mcprunepaths", 0.0), P.emplace("mcreuse", 0.0), P.emplace("mcreuseage", 5.0);
+  P.emplace("mccost", 1.0), P.emplace("netrec", 1.0);
   // stopmin, stopmax: a volatility stop (psarvol, vstop) at least and at most that far under the price (fractions;
   // the multiple learnt or set, times the share's daily volatility, is clamped to them), in the backtest, the live
   // orders and the nested Monte Carlo alike. stopslip: a stop sells that many daily volatilities under its level (or
   // the open, through a gap), as a stop order at the broker fills in a falling market: every stop and every whipsaw
   // costs it, so the stops are learnt against fills that happen, not at their exact level. 0: at the level.
   P.emplace("stopmin", 0.02), P.emplace("stopmax", 0.5), P.emplace("stopslip", 0.0);
-  // stopmultlo, stopmulthi: adaptfine's grid of the stop's multiple (of the daily volatility) learnt for each share.
-  P.emplace("stopmultlo", 1.0), P.emplace("stopmulthi", 10.0), P.emplace("stopprob", 0.0);
-  // stopmae: q in (0, 1) learns each share's stop band from its maximum adverse excursion (MAE) on its simulated futures:
-  // of the futures that end the horizon ahead of the price paid (net of its round trip), the deepest the price went
-  // under the price paid first, and the band at its q quantile: the stop a winning trade most probably never touches
-  // (q of them do not), in multiples of the share's daily volatility, kept to the grid's range (adaptfine: any value,
-  // else the nearest of 2, 3, 4, 6). Fewer than 20 winners: the most expected log growth. 0: off.
-  P.emplace("stopmae", 0.0);
   // entryday: 1 makes each buy a day limit order at its limit (the bridge places it so: it joins the opening auction
   // and works the whole session; the close cancels what is left): bought at the open under the limit, else at the
   // limit once the day's low reaches it, in the backtest, the nested Monte Carlo and the orders' chance to fill
@@ -780,11 +743,7 @@ int main(int argc, char** argv) {
   const bool psar = P["psar"] > 0, vstop = !psar && P["vstop"] > 0, stops = psar || stopLoss > 0 || vstop;
   const bool psarVol = psar && P["psarvol"] > 0;
   const bool refill = stops && P["refill"] > 0;
-  std::map<std::size_t, double> vPick;  // vstopadapt: each share's multiple
-  const auto vOf = [&](std::size_t i) {
-    const auto it = vPick.find(i);
-    return it != vPick.end() ? it->second : psarVol ? P["psarvol"] : P["vstop"];
-  };
+  const double vMult = psarVol ? P["psarvol"] : P["vstop"];  // the volatility stop's multiple
   strat::RegimeFits fits;  // mcregime: the market's states fitted at each reset
   std::size_t regK = 0;  // mcregime: the states (SIZE_MAX: learnt by BIC)
   bool regStop = false;
@@ -818,7 +777,7 @@ int main(int argc, char** argv) {
   if (!(stopMin > 0 && stopMin <= stopMax)) usage("stopmin must be above 0 and at most stopmax");
   const auto vDist = [&](std::size_t t, std::size_t i) {  // the stop's distance under the price (a fraction)
     const double sg = sigmaAt(t, i);
-    return std::clamp(vOf(i) * (std::isfinite(sg) ? sg : 0.02), stopMin, stopMax);
+    return std::clamp(vMult * (std::isfinite(sg) ? sg : 0.02), stopMin, stopMax);
   };
   const auto slipAt = [&](std::size_t u, std::size_t i) {  // stopslip: the fraction of a stop's level it sells at
     if (!(stopSlip > 0)) return 1.0;
@@ -826,17 +785,8 @@ int main(int argc, char** argv) {
     return 1 - stopSlip * (std::isfinite(sg) ? sg : 0.02);
   };
   const double afStep = P["psarstep"], afMax = P["psarmax"];
-  std::map<std::size_t, std::pair<double, double>> sarPick;  // psaradapt: each share's SAR step and largest step
-  const auto sarOf = [&](std::size_t i) {
-    const auto it = sarPick.find(i);
-    return it != sarPick.end() ? it->second : std::make_pair(afStep, afMax);
-  };
   const bool rbStop = stops && !vstop && P["rebuystop"] > 0, rbTrail = rbStop && P["rebuytrail"] > 0;
-  std::map<std::size_t, double> rbPick;  // rebuystopadapt: each share's buy-back distance over its stop
-  const auto rbOf = [&](std::size_t i) {
-    const auto it = rbPick.find(i);
-    return it != rbPick.end() ? it->second : P["rebuystop"];
-  };
+  const double rbDist = P["rebuystop"];  // the buy-back's distance over its stop
   std::map<std::size_t, Stopped> stoppedAt;  // share -> its stop (until bought back or dropped by the strategy)
   std::size_t nStops = 0, nRebuys = 0;
   const auto lowOf = [&](std::size_t a, std::size_t b, std::size_t i) {  // the lowest low of days a..b (real bars)
@@ -853,7 +803,7 @@ int main(int argc, char** argv) {
     }
     if (psar) {
       const double lo = lowOf(u >= 5 ? u - 5 : 0, u - 1, i);
-      const auto sp = sarOf(i);
+      const auto sp = std::make_pair(afStep, afMax);
       p.step = sp.first, p.mx = sp.second;
       p.sar = std::isfinite(lo) && lo < entry ? lo : entry * 0.95, p.ep = entry, p.af = p.step;
       if (psarVol) p.band = vDist(u - 1, i), p.sar = entry * (1 - p.band);  // the volatility-adjusted SAR: its band under the price paid
@@ -893,10 +843,10 @@ int main(int argc, char** argv) {
     return false;
   };
   // A stopped share's state: with psar, its SAR on the way down from the highest high it reached while held.
-  const auto stoppedFrom = [&](const Pos& p, double level, std::size_t i, std::size_t u) {
+  const auto stoppedFrom = [&](const Pos& p, double level, std::size_t u) {
     Stopped x;
-    x.at = u, x.trigger = rbStop ? level * (1 + rbOf(i)) : 0.0;  // rebuystop: its buy-back order's level
-    x.low = level, x.dist = rbOf(i);  // rebuytrail: the lowest price since the stop, and the distance the order trails it
+    x.at = u, x.trigger = rbStop ? level * (1 + rbDist) : 0.0;  // rebuystop: its buy-back order's level
+    x.low = level, x.dist = rbDist;  // rebuytrail: the lowest price since the stop, and the distance the order trails it
     x.level = vstop ? p.ep : level;  // vstop: the buy-back measured from the close's level
     if (psar) x.sar = std::max(p.ep, level), x.ep = level, x.af = p.step, x.step = p.step, x.mx = p.mx;
     return x;
@@ -1639,74 +1589,6 @@ int main(int argc, char** argv) {
   regStop = regK && P["mcregimestop"] > 0;
   stateHorizon = mc.horizon;
   if (regK) mc.regime = &fits;
-  const bool sarAdapt = psar && mcOn && P["psaradapt"] > 0;
-  // stopjoint: 1 learns each share's stop band (psarvol: 2, 3, 4 or 6) and its buy-back order's distance together, as one
-  // coupled setting (instead of psarvoladapt and rebuystopadapt each alone); mcprob: 1 picks the setting best on the
-  // most simulated paths (the most probable best) instead of the most expected log growth.
-  const bool joint = rbStop && psarVol && mcOn && P["stopjoint"] > 0, probable = P["mcprob"] > 0;
-  // stopprob: 1 learns each share's stop band as the most probable best: every simulated future votes for the band that
-  // does best on it (a future where several do equally well shares its vote, one no band changes favours none), the band
-  // with the most votes (adaptfine: the peak of the smoothed vote curve between the grid's points); 0: the most
-  // expected log growth (the mean over the futures, which a few extreme futures move).
-  const bool stopProb = P["stopprob"] > 0;
-  const double stopMae = P["stopmae"];
-  if (!(stopMae >= 0 && stopMae < 1)) usage("stopmae must be in [0, 1)");
-  const bool rbAdapt = rbStop && mcOn && (P["rebuystopadapt"] > 0 || joint);
-  const std::vector<double> rbGrid{0.005, 0.01, 0.02, 0.03, 0.05};
-  std::map<double, std::size_t> rbChosen;
-  const bool vAdapt = mcOn && ((vstop && P["vstopadapt"] > 0) || (psarVol && P["psarvoladapt"] > 0));
-  const std::vector<double> vGrid{2, 3, 4, 6};
-  std::map<double, std::size_t> vChosen;
-  // adaptfine: 1 learns the stop's multiple and the buy-back's distance as any value (fractional), not from the short
-  // lists: each share's futures on a fine grid evenly spaced in log (the multiple 1 to 10 times the daily volatility,
-  // the distance 0.25% to 10%), and the peak between the best point and its neighbours (fineArgmax).
-  const bool fine = P["adaptfine"] > 0;
-  const double raceZ = P["mcrace"], raceExtra = P["mcraceextra"];
-  const double pruneZ = P["mcprune"], reuseTol = P["mcreuse"];
-  std::size_t pruneTested = 0, prunePaths = 0, pruneFull = 0, pruneHeld = 0, pruneNew = 0, pruneReserve = 0;
-  std::size_t reuseKept = 0, reuseLearnt = 0;
-  // mcreuse: what the simulation observed of each share when its stop was last learnt (the day, its daily volatility,
-  // the network's scale, the log of its daily drift multiplier).
-  struct Observed { std::size_t t; double sig, scale, ladj; };
-  std::map<std::size_t, Observed> observed;
-  std::map<std::size_t, bool> staleNow;  // the reset's verdicts (once a share a reset)
-  std::size_t staleDay = SIZE_MAX;
-  const std::size_t reuseAge = std::size_t(std::max(1.0, P["mcnnstep"] > 0 ? P["mcnnstep"] : P["mcreuseage"]));
-  // Whether share i's stop must be learnt again at t: no setting yet, or what is observed of it has moved enough to
-  // change the setting (the tolerances above), or the setting is reuseAge sessions old. A share found stale is recorded
-  // as observed now.
-  const auto stale = [&](std::size_t t, std::size_t i, double adj, double scale) {
-    if (!(reuseTol > 0)) return true;
-    if (staleDay != t) staleNow.clear(), staleDay = t;
-    const auto memo = staleNow.find(i);
-    if (memo != staleNow.end()) return memo->second;
-    const double sig = d.sigma[t * N + i], la = std::log(adj > 0 ? adj : 1.0);
-    const auto it = observed.find(i);
-    bool st = it == observed.end() || t >= it->second.t + reuseAge || !(sig > 0) || !(it->second.sig > 0);
-    if (!st) {
-      const Observed& o2 = it->second;
-      st = std::fabs(sig / o2.sig - 1) > reuseTol || std::fabs(std::log(scale / o2.scale)) > reuseTol || std::fabs(la - o2.ladj) > reuseTol * sig;
-    }
-    if (st) observed[i] = {t, sig, scale, la}, ++reuseLearnt;
-    else ++reuseKept;
-    staleNow[i] = st;
-    return st;
-  };
-  const std::size_t raceRef = std::getenv("X_MCRACE_REF") ? std::size_t(std::atol(std::getenv("X_MCRACE_REF"))) : 0;
-  std::size_t raceFutures = 0, raceRuns = 0, raceSettingsTotal = 0, raceChoices = 0, raceLeft = 0, refChoices = 0, refAgree = 0;
-  double refRegret = 0;
-  const auto logGrid = [](double lo, double hi, std::size_t n) {
-    std::vector<double> g(n);
-    for (std::size_t q = 0; q < n; ++q) g[q] = lo * std::pow(hi / lo, double(q) / double(n - 1));
-    return g;
-  };
-  if (!(P["stopmultlo"] > 0 && P["stopmultlo"] < P["stopmulthi"])) usage("stopmultlo must be above 0 and under stopmulthi");
-  const std::vector<double> vFine = logGrid(P["stopmultlo"], P["stopmulthi"], 13), rbFine = logGrid(0.0025, 0.10, 13);
-  // bracketadapt's grids, in daily volatilities: the take-profit 0.25 to 5, the stop 0.25 to 8 (each also none)
-  const std::vector<double> bGridA = logGrid(0.25, 5.0, 15), bGridB = logGrid(0.25, 8.0, 16);
-  std::vector<double> vPicks, rbPicks;  // adaptfine: every value learnt (the report's spread)
-  const std::vector<std::pair<double, double>> sarGrid{{0.005, 0.1}, {0.01, 0.1}, {0.02, 0.1}, {0.03, 0.1}, {0.005, 0.2}, {0.01, 0.2}, {0.02, 0.2}, {0.03, 0.2}};
-  std::map<std::pair<double, double>, std::size_t> sarChosen;
   const std::size_t nCand = P["mccand"] > 0 ? std::size_t(P["mccand"]) : std::max<std::size_t>(k + 1, std::size_t(std::max(1.0, P["mccandk"]) * double(k)));
   std::size_t mcChosen = 0, mcFromTop = 0;  // the simulation's picks, and how many of them the strategy's own top k held too
   const bool nnOn = P["mcnn"] > 0;
@@ -2003,446 +1885,8 @@ int main(int argc, char** argv) {
     if (refill)
       for (std::size_t i : simReserve)
         if (std::find(target.begin(), target.end(), i) == target.end()) reserve.push_back(i);
-    if (pruneZ > 0 && mcOn && !target.empty()) {  // mcprune: the shares not viable dropped, as early as their futures show it
-      const double cp = clock();
-      std::vector<std::size_t> all(target);
-      all.insert(all.end(), reserve.begin(), reserve.end());
-      std::vector<double> mu2, sc2;
-      shapesFor(t, all, mu2, sc2);
-      std::vector<char> ok(all.size(), 1);
-      for (std::size_t j = 0; j < all.size(); ++j) {
-        const std::size_t i = all[j];
-        const double adj = strat::mcAdjust(d, t, i, mc) * std::exp(mu2[j]), cap = capOf(t, i), scale = sc2[j];
-        strat::McSpec sv = mc;
-        if (psarVol) sv.psarVol = vOf(i);
-        if (rbStop) sv.rebuyStop = rbOf(i);
-        strat::McTable tab;
-        strat::mcTable(d, t, i, scale, mc, tab);
-        const std::size_t pMax = P["mcprunepaths"] > 0 ? std::min(mc.paths, std::size_t(P["mcprunepaths"])) : mc.paths;
-        std::vector<double> g(pMax, 0.0);
-        std::size_t used = 0, n = std::min<std::size_t>(32, pMax);
-        for (;;) {
-          backend->parallelFor(n - used, [&](std::size_t a, std::size_t e) {
-            std::vector<std::size_t> days;
-            std::vector<double> pre;
-            strat::McPath path;
-            for (std::size_t q = used + a; q < used + e; ++q) {
-              strat::mcDays(t, d.T, mc, strat::mcMix(mc.seed ^ strat::mcMix(t * 1000003ULL + q)), false, days);
-              strat::mcRatios(d, i, days, scale, pre, &tab);
-              strat::mcPath(d, t, i, days, mc, adj, scale, pre.data(), path);
-              g[q] = std::log(std::max(1e-6, 1 + strat::mcSlotPath(path, i, cap, sv, strat::McHeld{}).ret));
-            }
-          });
-          prunePaths += n - used, used = n;
-          double m = 0, m2 = 0;
-          for (std::size_t q = 0; q < used; ++q) m += g[q], m2 += g[q] * g[q];
-          m /= double(used);
-          const double se = std::sqrt(std::max(0.0, m2 / double(used) - m * m) / double(used > 1 ? used - 1 : 1));
-          if (m + pruneZ * se < 0) { ok[j] = 0; break; }      // not viable: stopped here
-          if (m - pruneZ * se > 0 || used >= pMax) break;  // viable, or undecided at the pilot's most: kept
-          n = std::min(pMax, 2 * used);
-        }
-        ++pruneTested, pruneFull += mc.paths;
-      }
-      std::vector<std::size_t> keepT, keepR;
-      for (std::size_t j = 0; j < all.size(); ++j)
-        if (ok[j]) (j < target.size() ? keepT : keepR).push_back(all[j]);
-        else (j < target.size() ? (book.count(all[j]) ? pruneHeld : pruneNew) : pruneReserve) += 1;
-      while (keepT.size() < target.size() && !keepR.empty()) keepT.push_back(keepR.front()), keepR.erase(keepR.begin());
-      target = keepT, reserve = keepR;
-      prof.prune += clock() - cp;
-    }
     resets.emplace_back(t, target);
     shapesFor(t, target, mu, sc);
-    const double ca = clock();
-    // mcrace: the race between the settings (see the parameter). Every setting on futures [0, paths), then rounds of
-    // half `paths` new futures for those still in it; each future's path built once and every setting still racing
-    // run on it (the fused kernel, as below). On the CPU: the rounds depend on the results so far.
-    // z < 0 with maxP = Pn: no race, every setting on futures [base, base + Pn) (X_MCRACE_REF's reference).
-    const auto raceSetting = [&](std::size_t i, double adj, double cap, double scale, const std::vector<strat::McSpec>& specs,
-                                 std::vector<double>* meansOut, double z, std::size_t Pn, std::size_t maxP, std::uint64_t base) {
-      const std::size_t G = specs.size(), step = std::max<std::size_t>(1, Pn / 2);
-      std::vector<std::vector<double>> g(G);  // each setting's log growth on futures 0, 1, ...
-      std::vector<std::size_t> dropAt(G, 0);  // futures a dropped setting had (0: still racing)
-      std::vector<char> alive(G, 1);
-      strat::McTable tab;
-      strat::mcTable(d, t, i, scale, mc, tab);
-      const auto run = [&](std::size_t q0, std::size_t q1) {
-        std::vector<std::size_t> live;
-        for (std::size_t s2 = 0; s2 < G; ++s2)
-          if (alive[s2]) live.push_back(s2), g[s2].resize(q1);
-        backend->parallelFor(q1 - q0, [&](std::size_t a, std::size_t e) {
-          std::vector<std::size_t> days;
-          std::vector<double> pre;
-          strat::McPath path;
-          for (std::size_t q = q0 + a; q < q0 + e; ++q) {
-            strat::mcDays(t, d.T, mc, strat::mcMix(mc.seed ^ strat::mcMix(t * 1000003ULL + base + q)), false, days);
-            strat::mcRatios(d, i, days, scale, pre, &tab);
-            strat::mcPath(d, t, i, days, mc, adj, scale, pre.data(), path);
-            for (std::size_t s2 : live) g[s2][q] = std::log(std::max(1e-6, 1 + strat::mcSlotPath(path, i, cap, specs[s2], strat::McHeld{}).ret));
-          }
-        });
-        if (z >= 0) raceFutures += (q1 - q0), raceRuns += (q1 - q0) * live.size();
-      };
-      const auto meanOf = [&](std::size_t s2, std::size_t n) {
-        double m = 0;
-        for (std::size_t q = 0; q < n; ++q) m += g[s2][q];
-        return m / double(n);
-      };
-      std::size_t used = Pn;
-      run(0, Pn);
-      for (;;) {
-        std::size_t lead = G, left = 0;
-        double best = -1e300;
-        for (std::size_t s2 = 0; s2 < G; ++s2)
-          if (alive[s2]) {
-            const double m = meanOf(s2, used);
-            if (m > best + 1e-12) best = m, lead = s2;  // the first of equals
-          }
-        for (std::size_t s2 = 0; s2 < G && z >= 0; ++s2) {
-          if (!alive[s2] || s2 == lead) continue;
-          double m = 0, m2 = 0;
-          for (std::size_t q = 0; q < used; ++q) {
-            const double x = g[lead][q] - g[s2][q];
-            m += x, m2 += x * x;
-          }
-          m /= double(used);
-          const double var = std::max(0.0, m2 / double(used) - m * m) / double(used > 1 ? used - 1 : 1);
-          // beaten beyond z standard errors, or the same on every future (an equal later in the list never wins)
-          if (m > z * std::sqrt(var) + 1e-12 || (var <= 0 && std::fabs(m) <= 1e-12 && s2 > lead)) alive[s2] = 0, dropAt[s2] = used;
-        }
-        for (std::size_t s2 = 0; s2 < G; ++s2) left += alive[s2];
-        if (left <= 1 || used >= maxP) {
-          std::vector<double> mean(G);
-          for (std::size_t s2 = 0; s2 < G; ++s2)
-            mean[s2] = alive[s2] ? meanOf(s2, used) : meanOf(s2, dropAt[s2]) + (meanOf(lead, used) - meanOf(lead, dropAt[s2]));
-          std::size_t pick = 0;
-          for (std::size_t s2 = 1; s2 < G; ++s2)
-            if (mean[s2] > mean[pick] + 1e-12) pick = s2;
-          if (z >= 0) ++raceChoices, raceLeft += left;
-          if (meansOut) *meansOut = std::move(mean);
-          return pick;
-        }
-        const std::size_t next = std::min(maxP, used + step);
-        run(used, next);
-        used = next;
-      }
-    };
-    // A share's best stop setting of `specs`: every setting on the same futures in one pass a path (its days drawn and
-    // its bars scaled once), in parallel over the paths; the setting with the most expected log growth (the first of
-    // equals), from each setting's sum over the paths in their order.
-    // probable: the setting that is best on the most paths instead (the most probable best; a path where several are best
-    // shares its vote among them, so a path no setting changes favours none), the most expected log growth among equals.
-    const auto bestSetting = [&](std::size_t i, double adj, double cap, double scale, const std::vector<strat::McSpec>& specs, bool byVotes = false,
-                                 std::vector<double>* meansOut = nullptr, std::vector<double>* votesOut = nullptr) {
-      const std::size_t G = specs.size(), Pn = mc.paths;
-      std::vector<double> g(G * Pn, 0.0);
-      std::vector<double> gpu;
-      const bool check = strat::mcGpuCheck().on;
-      const bool race = raceZ > 0 && !byVotes && G > 1;
-      if (race) raceSettingsTotal += G * Pn;
-      std::size_t chosen = G;
-      std::vector<double> chosenMeans;
-      if (race) chosen = raceSetting(i, adj, cap, scale, specs, &chosenMeans, raceZ, Pn, Pn + std::size_t(std::max(0.0, raceExtra) * double(Pn)), 0);
-      // X_MCRACE_REF=N: the choice also scored against N independent futures (none of the run's): how often it is the
-      // setting those make best, and the log growth it loses there (the regret); a measurement, not used.
-      const auto scoreRef = [&](std::size_t pick) {
-        if (!raceRef) return;
-        std::vector<double> ref;
-        const std::size_t b = raceSetting(i, adj, cap, scale, specs, &ref, -1, raceRef, raceRef, 1ULL << 40);
-        ++refChoices, refAgree += b == pick, refRegret += ref[b] - ref[pick];
-      };
-      if (race) {
-        scoreRef(chosen);
-        if (meansOut) *meansOut = chosenMeans;
-        return chosen;
-      }
-      if (!check && strat::mcSettingsAny(d, t, i, adj, cap, scale, mc, specs, gpu)) {  // a GPU back end: the whole search as one batch
-        for (std::size_t x = 0; x < G * Pn; ++x) g[x] = std::log(std::max(1e-6, 1 + gpu[x]));
-      } else {
-      std::vector<double> rawRet(check ? G * Pn : 0);
-      std::vector<char> rawStop(rawRet.size(), 0);
-      strat::McTable tab;  // the fused kernel: the share's scaled bars once for every path and setting
-      strat::mcTable(d, t, i, scale, mc, tab);
-      backend->parallelFor(Pn, [&](std::size_t a, std::size_t e) {
-        std::vector<std::size_t> days;
-        std::vector<double> pre;
-        strat::McPath path;
-        for (std::size_t q = a; q < e; ++q) {
-          strat::mcDays(t, d.T, mc, strat::mcMix(mc.seed ^ strat::mcMix(t * 1000003ULL + q)), false, days);
-          strat::mcRatios(d, i, days, scale, pre, &tab);
-          strat::mcPath(d, t, i, days, mc, adj, scale, pre.data(), path);  // the fused kernel: the path once, every setting on it
-          for (std::size_t s2 = 0; s2 < G; ++s2) {
-            const strat::McTrade x = strat::mcSlotPath(path, i, cap, specs[s2], strat::McHeld{});
-            g[s2 * Pn + q] = std::log(std::max(1e-6, 1 + x.ret));
-            if (check) rawRet[s2 * Pn + q] = x.ret, rawStop[s2 * Pn + q] = x.stopped;
-          }
-        }
-      });
-      if (check) strat::mcSettingsAny(d, t, i, adj, cap, scale, mc, specs, gpu, &rawRet, &rawStop);  // compared, not used
-      }
-      std::vector<double> votes(G, 0.0), mean(G, 0.0);
-      for (std::size_t s2 = 0; s2 < G; ++s2)
-        for (std::size_t q = 0; q < Pn; ++q) mean[s2] += g[s2 * Pn + q];
-      if (byVotes)
-        for (std::size_t q = 0; q < Pn; ++q) {
-          double hiQ = -1e300;
-          for (std::size_t s2 = 0; s2 < G; ++s2) hiQ = std::max(hiQ, g[s2 * Pn + q]);
-          std::size_t ties = 0;
-          for (std::size_t s2 = 0; s2 < G; ++s2) ties += g[s2 * Pn + q] >= hiQ - 1e-12;
-          for (std::size_t s2 = 0; s2 < G; ++s2)
-            if (g[s2 * Pn + q] >= hiQ - 1e-12) votes[s2] += 1.0 / double(ties);
-        }
-      std::size_t pick = 0;
-      for (std::size_t s2 = 1; s2 < G; ++s2)
-        if (votes[s2] > votes[pick] + 1e-9 || (std::fabs(votes[s2] - votes[pick]) <= 1e-9 && mean[s2] > mean[pick] + 1e-12)) pick = s2;
-      if (meansOut) *meansOut = mean;
-      if (votesOut) *votesOut = votes;
-      if (!byVotes) scoreRef(pick);
-      return pick;
-    };
-    // adaptfine: the value with the most expected log growth between the fine grid's points: a parabola through the best
-    // point and its two neighbours (in log of the value), its peak (inside them); the best point itself at an end.
-    // The curve is smoothed first (each point with its neighbours, 1-2-1), so a single noisy setting is not taken for a peak.
-    const auto fineArgmax = [](const std::vector<double>& grid, const std::vector<double>& curve) {
-      std::vector<double> mean(curve.size());
-      for (std::size_t q = 0; q < curve.size(); ++q) {
-        const double l = curve[q > 0 ? q - 1 : q], r = curve[q + 1 < curve.size() ? q + 1 : q];
-        mean[q] = (l + 2 * curve[q] + r) / 4;
-      }
-      const std::size_t b = std::size_t(std::max_element(mean.begin(), mean.end()) - mean.begin());
-      if (b == 0 || b + 1 >= grid.size()) return grid[b];
-      const double x0 = std::log(grid[b - 1]), x1 = std::log(grid[b]), x2 = std::log(grid[b + 1]);
-      const double y0 = mean[b - 1], y1 = mean[b], y2 = mean[b + 1];
-      const double den = (x0 - x1) * (x0 - x2) * (x1 - x2);
-      const double A = (x2 * (y1 - y0) + x1 * (y0 - y2) + x0 * (y2 - y1)) / den, B = (x2 * x2 * (y0 - y1) + x1 * x1 * (y2 - y0) + x0 * x0 * (y1 - y2)) / den;
-      if (!(A < 0)) return grid[b];
-      return std::exp(std::clamp(-B / (2 * A), x0, x2));
-    };
-    if (sarAdapt) {  // each target share's SAR from its simulated futures: the pair with the most expected log growth
-      std::vector<strat::McSpec> specs;
-      for (const auto& [st, mx] : sarGrid) {
-        strat::McSpec sv = mc;
-        sv.afStep = st, sv.afMax = mx;
-        specs.push_back(sv);
-      }
-      for (std::size_t j = 0; j < target.size(); ++j) {
-        const std::size_t i = target[j];
-        const double adj = strat::mcAdjust(d, t, i, mc) * std::exp(mu[j]), cap = capOf(t, i);
-        const auto pick = sarGrid[bestSetting(i, adj, cap, sc[j], specs)];
-        sarPick[i] = pick;
-        ++sarChosen[pick];
-      }
-    }
-    // stopmae: share i's stop band (a multiple of its daily volatility) from the maximum adverse excursion of its winning
-    // futures (see the parameter); 0 when off or too few winners. The same futures as the settings' (mcDays, mcPath).
-    const auto maeBand = [&](std::size_t i, double adj, double scale, const std::vector<double>& vg) {
-      if (!(stopMae > 0)) return 0.0;
-      const std::size_t Pn = mc.paths;
-      std::vector<double> dd(Pn, -1.0);  // a winning future's adverse excursion (a fraction of the price paid); -1: not a winner
-      double sig = 0.02;
-      strat::McTable tab;
-      strat::mcTable(d, t, i, scale, mc, tab);
-      const double trip = mc.trip ? mc.trip[i] : 0.0;
-      backend->parallelFor(Pn, [&](std::size_t a, std::size_t e) {
-        std::vector<std::size_t> days;
-        std::vector<double> pre;
-        strat::McPath path;
-        for (std::size_t q = a; q < e; ++q) {
-          strat::mcDays(t, d.T, mc, strat::mcMix(mc.seed ^ strat::mcMix(t * 1000003ULL + q)), false, days);
-          strat::mcRatios(d, i, days, scale, pre, &tab);
-          strat::mcPath(d, t, i, days, mc, adj, scale, pre.data(), path);
-          if (q == 0) sig = path.sig0;
-          if (path.b.size() < 16) continue;
-          const double entry = path.b[1];  // bought at the first open
-          double lo = entry;
-          for (std::size_t z = 0; z < path.b.size(); z += 8) lo = std::min(lo, path.b[z + 3]);
-          if (path.b[path.b.size() - 4] / entry - 1 > trip) dd[q] = 1 - lo / entry;
-        }
-      });
-      std::vector<double> w;
-      for (double x : dd)
-        if (x >= 0) w.push_back(x);
-      if (w.size() < 20 || !(sig > 0)) return 0.0;
-      std::sort(w.begin(), w.end());
-      const double pos = stopMae * double(w.size() - 1);
-      const std::size_t at = std::size_t(pos);
-      const double dist = w[at] + (at + 1 < w.size() ? (pos - double(at)) * (w[at + 1] - w[at]) : 0.0);
-      const double m = std::clamp(dist / sig, vg.front(), vg.back());
-      if (fine) return m;
-      double best = vg.front();  // the nearest of the short list (in log)
-      for (double v : vg)
-        if (std::fabs(std::log(v / m)) < std::fabs(std::log(best / m))) best = v;
-      return best;
-    };
-    if (vAdapt && !joint) {  // each share's volatility stop from its simulated futures: the multiple with the most expected log growth
-      std::vector<std::size_t> all(target);
-      all.insert(all.end(), reserve.begin(), reserve.end());
-      std::vector<double> mu2, sc2;
-      shapesFor(t, all, mu2, sc2);
-      std::vector<strat::McSpec> specs;
-      const auto& vg = fine ? vFine : vGrid;
-      for (double m : vg) {
-        strat::McSpec sv = mc;
-        (psarVol ? sv.psarVol : sv.vstop) = m;
-        specs.push_back(sv);
-      }
-      for (std::size_t j = 0; j < all.size(); ++j) {
-        const std::size_t i = all[j];
-        const double adj = strat::mcAdjust(d, t, i, mc) * std::exp(mu2[j]), cap = capOf(t, i);
-        if (vPick.count(i) && !stale(t, i, adj, sc2[j])) continue;  // mcreuse: nothing observed has moved, the last setting stands
-        double pick = maeBand(i, adj, sc2[j], vg);
-        if (!(pick > 0)) {
-          std::vector<double> means, votes;
-          const std::size_t b = bestSetting(i, adj, cap, sc2[j], specs, stopProb, &means, &votes);
-          pick = fine ? fineArgmax(vg, stopProb ? votes : means) : vg[b];  // stopprob: the peak of the votes
-        }
-        vPick[i] = pick;
-        if (fine) vPicks.push_back(pick);
-        else ++vChosen[pick];
-      }
-    }
-    if (rbAdapt) {  // each share's buy-back distance from its simulated futures (with its own stop): the most expected log growth
-      std::vector<std::size_t> all(target);
-      all.insert(all.end(), reserve.begin(), reserve.end());
-      std::vector<double> mu2, sc2;
-      shapesFor(t, all, mu2, sc2);
-      for (std::size_t j = 0; j < all.size(); ++j) {
-        const std::size_t i = all[j];
-        std::vector<strat::McSpec> specs;
-        std::vector<std::pair<double, double>> pairs;  // (the stop's band, the buy-back's distance)
-        const auto& rg = fine && !joint ? rbFine : rbGrid;
-        for (double v : joint ? vGrid : std::vector<double>{psarVol ? vOf(i) : 0.0})
-          for (double m : rg) {
-            strat::McSpec sv = mc;
-            sv.rebuyStop = m, sv.afStep = sarOf(i).first, sv.afMax = sarOf(i).second;
-            if (psarVol) sv.psarVol = v;
-            specs.push_back(sv), pairs.emplace_back(v, m);
-          }
-        const double adj = strat::mcAdjust(d, t, i, mc) * std::exp(mu2[j]), cap = capOf(t, i);
-        if (rbPick.count(i) && !stale(t, i, adj, sc2[j])) continue;  // mcreuse: the last setting stands
-        std::vector<double> means;
-        const auto pick = pairs[bestSetting(i, adj, cap, sc2[j], specs, probable, &means)];
-        if (joint) vPick[i] = pick.first, ++vChosen[pick.first];
-        if (fine && !joint && !probable) {
-          rbPick[i] = fineArgmax(rg, means);
-          rbPicks.push_back(rbPick[i]);
-        } else {
-          rbPick[i] = pick.second;
-          ++rbChosen[pick.second];
-        }
-      }
-    }
-    if (bracketAdapt && mcOn) {  // bracketadapt: each trade's take-profit and stop learnt on its own simulated futures
-      const std::size_t A = bGridA.size() + 1, B = bGridB.size() + 1, Pn = mc.paths;  // the last of each: none
-      for (std::size_t j = 0; j < target.size(); ++j) {
-        const std::size_t i = target[j];
-        const double sg = d.sigma[t * N + i], cap = capOf(t, i);
-        if (!(sg > 0)) continue;
-        const double adj = strat::mcAdjust(d, t, i, mc) * std::exp(mu[j]), scale = sc[j];
-        if (takeMult.count(i) && !stale(t, i, adj, scale)) continue;  // mcreuse: nothing observed has moved
-        std::vector<double> g(A * B * Pn, 0.0);
-        strat::McTable tab;
-        strat::mcTable(d, t, i, scale, mc, tab);
-        const double slip = stopSlip > 0 ? 1 - stopSlip * sg : 1.0;
-        backend->parallelFor(Pn, [&](std::size_t a0, std::size_t e0) {
-          std::vector<std::size_t> days;
-          std::vector<double> pre;
-          strat::McPath path;
-          for (std::size_t q = a0; q < e0; ++q) {
-            strat::mcDays(t, d.T, mc, strat::mcMix(mc.seed ^ strat::mcMix(t * 1000003ULL + q)), false, days);
-            strat::mcRatios(d, i, days, scale, pre, &tab);
-            strat::mcPath(d, t, i, days, mc, adj, scale, pre.data(), path);
-            if (path.b.size() < 8) continue;  // no bar the first day: no trade (0)
-            const double c0 = path.b[0], O = path.b[1], H = path.b[2], Lw = path.b[3], C = path.b[4], lim = c0 * (1 + cap);
-            if (!(c0 > 0 && O > 0 && O <= lim && C > 0)) continue;  // not bought under its limit: no trade (0)
-            for (std::size_t a = 0; a < A; ++a) {
-              const double tk = a + 1 < A ? std::max(lim, c0 * (1 + bGridA[a] * sg)) : 1e300;
-              for (std::size_t b = 0; b < B; ++b) {
-                const double sl = b + 1 < B ? c0 * std::max(0.0, 1 - bGridB[b] * sg) : 0.0;
-                const double X = sl > 0 && Lw <= sl ? std::min(sl, O) * slip : H >= tk ? std::max(tk, O) : C;
-                g[(a * B + b) * Pn + q] = std::log(std::max(1e-6, X / O));
-              }
-            }
-          }
-        });
-        // Three objectives scored on the trade's futures: 0 the expected log growth; 1 the Sortino ratio (the mean over
-        // the downside deviation); 2 the mean over the expected shortfall (the mean loss of the worst twentieth). Each
-        // gives its own bracket; with bracketobj 3 the one placed is the objective whose brackets did best on the real
-        // days so far (all three scored on every trade's real day, walk-forward), else bracketobj's own.
-        std::array<std::vector<double>, 3> objScore;
-        for (auto& v : objScore) v.assign(A * B, -1e300);
-        {
-          const std::size_t nT = std::max<std::size_t>(1, Pn / 20);
-          std::vector<double> v(Pn);
-          for (std::size_t x = 0; x < A * B; ++x) {
-            double m = 0, dn = 0;
-            bool barred = false;
-            for (std::size_t q = 0; q < Pn && !barred; ++q) barred = std::isnan(g[x * Pn + q]);
-            if (barred) continue;
-            for (std::size_t q = 0; q < Pn; ++q) {
-              const double y = g[x * Pn + q];
-              m += y, dn += y < 0 ? y * y : 0.0, v[q] = y;
-            }
-            m /= double(Pn), dn = std::sqrt(dn / double(Pn));
-            std::partial_sort(v.begin(), v.begin() + long(nT), v.end());
-            double es = 0;
-            for (std::size_t q = 0; q < nT; ++q) es -= v[q];
-            es /= double(nT);
-            objScore[0][x] = m;
-            objScore[1][x] = dn > 0 ? m / dn : (m > 0 ? 1e6 * m : m);
-            objScore[2][x] = es > 0 ? m / es : (m > 0 ? 1e6 * m : m);
-          }
-        }
-        // Each objective's best pair, refined along each axis (fractional) at the other's best.
-        const auto pickBracket = [&](const std::vector<double>& mean, std::size_t& best) {
-          best = 0;
-          for (std::size_t x = 1; x < A * B; ++x)
-            if (mean[x] > mean[best] + 1e-15) best = x;
-          const std::size_t ba = best / B, bb = best % B;
-          double ta = 0, tb = 0;
-          if (ba + 1 < A) {
-            std::vector<double> curve(A - 1);
-            for (std::size_t a = 0; a + 1 < A; ++a) curve[a] = mean[a * B + bb];
-            ta = fineArgmax(bGridA, curve);
-          }
-          if (bb + 1 < B) {
-            std::size_t lo = 0;
-            while (lo < bb && mean[ba * B + lo] <= -1e299) ++lo;
-            std::size_t hi = bb;
-            while (hi + 2 < B && mean[ba * B + hi + 1] > -1e299) ++hi;
-            std::vector<double> grid(bGridB.begin() + long(lo), bGridB.begin() + long(hi) + 1), curve;
-            for (std::size_t b = lo; b <= hi; ++b) curve.push_back(mean[ba * B + b]);
-            tb = grid.size() >= 3 ? fineArgmax(grid, curve) : bGridB[bb];
-          }
-          return std::pair<double, double>(ta, tb);
-        };
-        std::array<std::pair<double, double>, 3> cands;
-        std::array<std::size_t, 3> bests{};
-        for (int ob = 0; ob < 3; ++ob) cands[ob] = pickBracket(objScore[ob], bests[ob]);
-        int use = std::clamp(bracketObj, 0, 2);
-        if (bracketObj == 3) {  // the objective with the best real record so far (the Sortino of its real trades)
-          double topRec = -1e300;
-          for (int ob = 0; ob < 3; ++ob) {
-            const auto& rc = objRec[ob];
-            const double rec = rc.n > 0 ? (rc.dn > 0 ? (rc.m / rc.n) / std::sqrt(rc.dn / rc.n) : rc.m / rc.n * 1e6) : -1e299;
-            if (rec > topRec) topRec = rec, use = ob;
-          }
-          if (objRec[0].n == 0) use = 1;
-          ++objUsed[use];
-        }
-        objCand[i] = cands;
-        const double ta = cands[use].first, tb = cands[use].second;
-        const std::size_t best = bests[use];
-        takeMult[i] = ta, stopMult[i] = tb;
-        bracketTakes.push_back(ta), bracketStops.push_back(tb);
-        std::vector<double> r(Pn);
-        double m = 0, loss = 0;
-        for (std::size_t q = 0; q < Pn; ++q) r[q] = std::exp(g[best * Pn + q]) - 1, m += r[q], loss += r[q] < 0;
-        bracketStat[i] = {m / double(Pn), strat::mcQuantile(r, 0.05), strat::mcQuantile(r, 0.95), loss / double(Pn)};
-      }
-    }
-    prof.adapt += clock() - ca;
     resetMu.push_back(mu), resetSc.push_back(sc);
   };
   // stopmedian: the distance a new position's stop would start under the last close of t (as openStop), and the
@@ -2524,7 +1968,7 @@ int main(int argc, char** argv) {
         if (intraday) sp = level;
         day += sp / px - 1;
         r.exit = sp, r.ret = sp / px - 1, r.closed = true, r.stopped = true, r.days = 0;
-        stoppedAt[i] = stoppedFrom(p, sp, i, u), ++nStops;  // its next buy-back order (from the next day)
+        stoppedAt[i] = stoppedFrom(p, sp, u), ++nStops;  // its next buy-back order (from the next day)
         done.push_back(rows.size());
       } else {
         day += p.mark / px - 1;
@@ -2541,7 +1985,7 @@ int main(int argc, char** argv) {
         const double X = O * slipAt(u, i);
         day += X / it->second.mark - 1;
         r.exit = X, r.ret = X / r.entry - 1, r.closed = true, r.stopped = true, r.days = u - r.since;
-        stoppedAt[i] = stoppedFrom(it->second, X, i, u), ++nStops;
+        stoppedAt[i] = stoppedFrom(it->second, X, u), ++nStops;
         done.push_back(it->second.row);
         it = book.erase(it);
         continue;
@@ -2557,7 +2001,7 @@ int main(int argc, char** argv) {
       if (stopDay(it->second, u, i, px)) {  // the stop-loss: sold at its level (or the open, through a gap)
         day += px / it->second.mark - 1;
         r.exit = px, r.ret = px / r.entry - 1, r.closed = true, r.stopped = true, r.days = u - r.since;
-        stoppedAt[i] = stoppedFrom(it->second, px, i, u), ++nStops;
+        stoppedAt[i] = stoppedFrom(it->second, px, u), ++nStops;
         done.push_back(it->second.row);
         it = book.erase(it);
         if (rbStop && C >= stoppedAt[i].trigger) buyBack(i, stoppedAt[i].trigger, true);  // back through its buy stop after the stop
@@ -2588,7 +2032,7 @@ int main(int argc, char** argv) {
     if (rbTrail)  // the trailing buy-backs still working follow the day's low down (the stop's own day included: its low came after the stop)
       for (auto& [i, x] : stoppedAt) {
         const double lo = d.L[u * N + i];
-        x.dist = rbOf(i);  // the distance learnt at the latest reset, as the bridge re-places the order each morning
+        x.dist = rbDist;  // the distance learnt at the latest reset, as the bridge re-places the order each morning
         if (x.trigger > 0 && lo > 0 && lo < x.low) x.low = lo, x.trigger = std::min(x.trigger, x.low * (1 + x.dist));
       }
     // hold: the trades held from earlier sessions under the bracket fixed at their buy, through day u: an open through
@@ -2669,7 +2113,7 @@ int main(int argc, char** argv) {
         if (stopDay(p, u, i, px, E < O)) {  // stopped the day it was bought
           day += (px / E - 1) * r.frac, dayCost += r.trip;
           r.exit = px, r.ret = px / E - 1, r.closed = true, r.stopped = true, r.days = 0;
-          stoppedAt[i] = stoppedFrom(p, px, i, u), ++nStops;
+          stoppedAt[i] = stoppedFrom(p, px, u), ++nStops;
           done.push_back(rows.size());
           if (rbStop && C >= stoppedAt[i].trigger) sameDayBack.push_back(i);  // after this row is in
         } else if (flatDaily) {  // sold in the day's closing auction: flat overnight
@@ -3086,7 +2530,7 @@ int main(int argc, char** argv) {
     Pos p{};
     if (b != book.end()) p = b->second;
     else openStop(p, L + 1, i, d.Cf[L * N + i]);
-    if (rbStop) return p.sar * (1 + rbOf(i));  // the buy-back order's level, over the stop's
+    if (rbStop) return p.sar * (1 + rbDist);  // the buy-back order's level, over the stop's
     if (psar) return std::max(p.ep, p.sar);
     return (vstop ? p.ep : p.sar) * (1 + rebuy);
   };
@@ -3131,9 +2575,9 @@ int main(int argc, char** argv) {
               netRec ? "after costs" : "before costs");
   if (stops)
     std::printf("strategy:   %s: %zu positions stopped; %s\n",
-                psarVol ? (std::string("a volatility-adjusted Parabolic SAR stop (") + (vAdapt ? "a multiple learnt for each share of" : jnum(P["psarvol"]) + " times") + " the daily volatility under the price paid, never closer than that under the close)").c_str()
+                psarVol ? (std::string("a volatility-adjusted Parabolic SAR stop (") + jnum(P["psarvol"]) + " times" + " the daily volatility under the price paid, never closer than that under the close)").c_str()
                 : psar ? "a Parabolic SAR stop (trailing, from the lows before the buy)"
-                : vstop ? (std::string("a volatility stop (") + (vAdapt ? "a multiple learnt for each share of" : jnum(P["vstop"]) + " times") + " the daily volatility under the price paid, then under the highest close; a close under it sells at the next open)").c_str()
+                : vstop ? (std::string("a volatility stop (") + jnum(P["vstop"]) + " times" + " the daily volatility under the price paid, then under the highest close; a close under it sells at the next open)").c_str()
                         : ("a stop-loss " + std::to_string(int(std::lround(100 * stopLoss))) + "% under the price paid").c_str(), nStops,
                 rbStop ? (std::string(rbTrail ? "bought back by the buy stop trailing the lowest price since the stop: " : "bought back by the buy stop over the level it sold at: ") + std::to_string(nRebuys) + " times").c_str()
                 : rebuy < 0 ? "never bought back"
@@ -3282,54 +2726,13 @@ int main(int argc, char** argv) {
       std::printf("strategy: autonomous: at each reset the book held is the one (the simulation's or a strategy's own top %zu) with the best real record over "
                   "the last %zu resets known by then; held: %s (of %zu resets)\n", k, gateN, used.c_str(), resets.size());
     }
-    // adaptfine: the learnt values' spread (10%, 25%, median, 75%, 90%)
-    const auto spread = [](std::vector<double> v, double scale, const char* fmt) {
-      if (v.empty()) return std::string("none");
-      std::sort(v.begin(), v.end());
-      std::string out;
-      const double qs[5] = {0.1, 0.25, 0.5, 0.75, 0.9};
-      const char* names[5] = {"10%", "25%", "median", "75%", "90%"};
-      for (int q = 0; q < 5; ++q) out += (q ? ", " : "") + std::string(names[q]) + " " + jnum(scale * v[std::size_t(qs[q] * double(v.size() - 1))], fmt);
-      return out + " (of " + std::to_string(v.size()) + ")";
-    };
-    if (vAdapt) {
-      std::string used;
-      for (const auto& [m, n] : vChosen) used += (used.empty() ? "" : ", ") + jnum(m) + " " + std::to_string(n);
-      if (fine) used = "learnt as any value from " + jnum(P["stopmultlo"]) + " to " + jnum(P["stopmulthi"]) + ": " + spread(vPicks, 1.0, "%.2f");
-      std::printf(psarVol ? "strategy: the SAR's volatility band learnt for each share at each reset (the multiple with the most expected log growth on its simulated "
-                  "futures, the stop and the buy-back included): chosen (multiple, times): %s\n" : "strategy: the volatility stop learnt for each share at each reset (the multiple with the most expected log growth on its simulated "
-                  "futures, the stop and the buy-back included): chosen (multiple, times): %s\n", used.c_str());
-    }
-    if (pruneTested)
-      std::printf("strategy: the viability pilots (mcprune %g): %zu shares tested, %.0f%% of the futures a full simulation would take; not viable: "
-                  "%zu held positions sold early, %zu candidates not bought, %zu reserves dropped\n",
-                  pruneZ, pruneTested, 100.0 * double(prunePaths) / double(std::max<std::size_t>(1, pruneFull)), pruneHeld, pruneNew, pruneReserve);
-    if (reuseTol > 0)
-      std::printf("strategy: the stops learnt again only where the observed moved (mcreuse %g, at most %zu sessions old): learnt %zu times, kept %zu times (%.0f%%)\n",
-                  reuseTol, reuseAge, reuseLearnt, reuseKept, 100.0 * double(reuseKept) / double(std::max<std::size_t>(1, reuseKept + reuseLearnt)));
-    if (raceChoices)
-      std::printf("strategy: the settings learnt by a race (mcrace %g, at most %g x the futures more): %zu choices, %.1f settings left at the end on "
-                  "average, %.2f futures and %.2f setting runs per choice in units of `paths` x settings (1.00: the plain choice's)\n",
-                  raceZ, raceExtra, raceChoices, double(raceLeft) / double(raceChoices), double(raceFutures) / double(raceChoices * mc.paths),
-                  double(raceRuns) / double(std::max<std::size_t>(1, raceSettingsTotal)));
-    if (refChoices)
-      std::printf("strategy: X_MCRACE_REF %zu: the settings learnt are the best on %zu independent futures in %.1f%% of %zu choices; log growth lost "
-                  "there %.3g per choice\n", raceRef, raceRef, 100.0 * double(refAgree) / double(refChoices), refChoices, refRegret / double(refChoices));
     if (rbStop) {
       std::string used;
-      for (const auto& [m, n] : rbChosen) used += (used.empty() ? "" : ", ") + jnum(m) + " " + std::to_string(n);
-      if (fine && !rbPicks.empty()) used = "learnt as any value from 0.25% to 10% (in %): " + spread(rbPicks, 100.0, "%.2f");
       std::printf("strategy: the buy-back an order attached to the stop (%s): %s; %zu buy-backs\n",
                   rbTrail ? "a buy stop trailing the lowest price since the stop" : "a buy stop over the level it sold at",
-                  rbAdapt ? ("its distance learnt for each share at each reset, chosen (distance, times): " + used).c_str() : ("at " + jnum(P["rebuystop"]) + " over it").c_str(), nRebuys);
+                  ("at " + jnum(P["rebuystop"]) + " over it").c_str(), nRebuys);
     }
     if (refill) std::printf("strategy: a slot freed by a stop goes to the next share the simulation chose (%zu reserves at the last reset)\n", reserve.size());
-    if (sarAdapt) {
-      std::string used;
-      for (const auto& [k2, n] : sarChosen) used += (used.empty() ? "" : ", ") + std::to_string(k2.first).substr(0, 5) + "/" + std::to_string(k2.second).substr(0, 3) + " " + std::to_string(n);
-      std::printf("strategy: the SAR learnt for each share at each reset (its step and largest step with the most expected log growth on its simulated futures, "
-                  "the stop and the buy-back included): chosen (step/largest, times): %s\n", used.c_str());
-    }
     if (mcSelect)
       std::printf("strategy: the book chosen by the simulation at every reset: of the strategy's %zu best, the %zu with the most expected log growth together on "
                   "the same futures (the days drawn from the %zu sessions up to %zu before, %s); %.0f%% of its picks were in the strategy's own top %zu\n",
@@ -3377,18 +2780,6 @@ int main(int argc, char** argv) {
       << ",\"holdDays\":" << jnum(holdDays) << ",\"stopKind\":" << jstr(stopKind) << ",\"stopLoss\":" << (stopLoss > 0 && !psar ? jnum(stopLoss) : "null") << ",\"stops\":" << nStops
       << ",\"rebuy\":" << (stops && (rebuy >= 0 || rbStop) ? "true" : "false") << ",\"rebuyStop\":" << (rbStop ? "true" : "false") << ",\"rebuys\":" << nRebuys
       << ",\"afterRebuyCosts\":{\"annualReturn\":" << jnum(annualNet) << ",\"sharpe\":" << jnum(sharpeNet) << "}";
-    {  // what the stops learnt over the backtest: the volatility band's and the buy-back's spread (10%, 25%, median, 75%, 90%)
-      const auto quant = [](std::vector<double> v, const std::map<double, std::size_t>& chosen) {
-        for (const auto& [m, n] : chosen) v.insert(v.end(), n, m);
-        if (v.empty()) return std::string("null");
-        std::sort(v.begin(), v.end());
-        std::string a = "[";
-        for (double q : {0.1, 0.25, 0.5, 0.75, 0.9}) a += (a.size() > 1 ? "," : "") + jnum(v[std::size_t(q * double(v.size() - 1))]);
-        return a + "]";
-      };
-      f << ",\"learnt\":{\"fine\":" << (fine ? "true" : "false") << ",\"tripCosts\":" << (P["mccost"] > 0 ? "true" : "false") << ",\"rebuyTrail\":" << (rbTrail ? "true" : "false")
-        << ",\"band\":" << (vAdapt ? quant(vPicks, vChosen) : "null") << ",\"rebuy\":" << (rbAdapt ? quant(rbPicks, rbChosen) : "null") << "}";
-    }
     if (mcOn)
       f << ",\"mc\":{\"resets\":" << mcN << ",\"paths\":" << mc.paths << ",\"horizon\":" << mc.horizon << ",\"block\":" << mc.block << ",\"window\":" << mc.window
         << ",\"coverage\":" << jnum(mcN ? mcCover / mcN : kNaN) << ",\"pit\":" << jnum(mcN ? mcPit / mcN : kNaN) << ",\"simMean\":" << jnum(mcN ? mcSim / mcN : kNaN)
@@ -3423,7 +2814,7 @@ int main(int argc, char** argv) {
       f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"rank\":" << x.rank + 1 << ",\"of\":" << of << ",\"entry\":\"open\",\"entryDay\":" << ((tradeBr ? tradeLv(L, x.i)[5] > 0 : entryDay) ? "true" : "false") << ",\"limit\":" << jnum(x.limit / x.close - 1)
         << ",\"stop\":" << (stops ? jnum(stopPrice(x.i, !x.held) / x.close - 1) : "null") << ",\"stopKind\":" << jstr(stopKind) << ",\"rebuy\":" << (stops && (rebuy >= 0 || rbStop) ? "true" : "false")
         << ",\"rebuyAt\":" << (stops && (rebuy >= 0 || rbStop) ? jnum(rebuyPrice(x.i) / x.close - 1) : "null")
-        << ",\"rebuyStop\":" << (rbStop ? jnum(rbOf(x.i)) : "null") << ",\"rebuyTrail\":" << (rbTrail ? "true" : "false")
+        << ",\"rebuyStop\":" << (rbStop ? jnum(rbDist) : "null") << ",\"rebuyTrail\":" << (rbTrail ? "true" : "false")
         << ",\"take\":null,\"exitAbove\":null,\"days\":" << (holding ? holdOf(L, x.i) : maxDays) << ",\"holdDays\":" << jnum(holdDays)
         // intraday: the bracket as fractions of the last close (the page publishes no prices) and the same-day sale
         << ",\"intraday\":" << (flatDaily ? "true" : "false")
@@ -3489,11 +2880,11 @@ int main(int argc, char** argv) {
       const double fill = std::isfinite(x.fill) ? x.fill : 1.0;
       f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"close\":" << jnum(x.close) << ",\"entry\":\"open\",\"entryDay\":" << ((tradeBr ? tradeLv(L, x.i)[5] > 0 : entryDay) ? "true" : "false") << ",\"open\":true,\"limit\":" << jnum(x.limit)
         << ",\"bracketTake\":" << (flatDaily && takeOf(L, x.i) > 0 ? jnum(takeOf(L, x.i)) : "null") << ",\"bracketStop\":" << (flatDaily && stopOf(L, x.i) > 0 ? jnum(stopOf(L, x.i)) : "null") << ",\"bracketRebuy\":" << (rebuyDay && mOf(L, x.i) > kNoRb + 1 && stopOf(L, x.i) > 0 && std::isfinite(d.sigma[L * N + x.i]) ? jnum(stopOf(L, x.i) * (1 + mOf(L, x.i) * d.sigma[L * N + x.i])) : "null")
-        << ",\"stop\":null,\"stopKind\":" << jstr(stopKind) << ",\"stopPrice\":" << jnum(stopPrice(x.i, !x.held)) << ",\"rebuyStop\":" << (rbStop ? jnum(rbOf(x.i)) : "null") << ",\"rebuyTrail\":" << (rbTrail ? "true" : "false") << ",\"rebuyStopRel\":" << (rbStop ? jnum(rebuyStopRel(x.i)) : "null") << ",\"psarStep\":" << (psar ? jnum(sarOf(x.i).first) : "null") << ",\"psarMax\":" << (psar ? jnum(sarOf(x.i).second) : "null") << ",\"stopLoss\":" << (stopLoss > 0 && !psar ? jnum(stopLoss) : "null") << ",\"take\":null,\"exitAbove\":null,\"days\":" << (holding ? holdOf(L, x.i) : maxDays) << ",\"holdDays\":" << jnum(holdDays) << ",\"expected\":" << jnum(fill * x.net)
+        << ",\"stop\":null,\"stopKind\":" << jstr(stopKind) << ",\"stopPrice\":" << jnum(stopPrice(x.i, !x.held)) << ",\"rebuyStop\":" << (rbStop ? jnum(rbDist) : "null") << ",\"rebuyTrail\":" << (rbTrail ? "true" : "false") << ",\"rebuyStopRel\":" << (rbStop ? jnum(rebuyStopRel(x.i)) : "null") << ",\"psarStep\":" << (psar ? jnum(afStep) : "null") << ",\"psarMax\":" << (psar ? jnum(afMax) : "null") << ",\"stopLoss\":" << (stopLoss > 0 && !psar ? jnum(stopLoss) : "null") << ",\"take\":null,\"exitAbove\":null,\"days\":" << (holding ? holdOf(L, x.i) : maxDays) << ",\"holdDays\":" << jnum(holdDays) << ",\"expected\":" << jnum(fill * x.net)
         << ",\"ifFilled\":" << jnum(x.net) << ",\"gross\":" << jnum(x.gross) << ",\"fill\":" << jnum(std::isfinite(x.fill) ? x.fill : 0.0) << ",\"capital\":" << jnum(x.value, "%.2f")
         << ",\"maxCapital\":" << jnum(o.advShare * d.value[L * N + x.i], "%.2f") << ",\"rebuy\":0,\"cost\":" << jnum(x.cost)
         << ",\"costAmount\":" << jnum(x.cost * x.value, "%.4g") << ",\"stampFree\":" << (costs.stampFree.count(d.tickers[x.i]) ? "true" : "false") << ",\"rank\":" << x.rank + 1
-        << ",\"reserve\":" << (x.rank >= nBook ? "true" : "false") << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << ",\"vstop\":" << (vstop ? jnum(vOf(x.i)) : "null") << ",\"psarVol\":" << (psarVol ? jnum(vOf(x.i)) : "null") << "}";
+        << ",\"reserve\":" << (x.rank >= nBook ? "true" : "false") << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << ",\"vstop\":" << (vstop ? jnum(vMult) : "null") << ",\"psarVol\":" << (psarVol ? jnum(vMult) : "null") << "}";
     }
     f << "],\"technical\":" << techJson;
     // The day's top-ranked shares (the bridge's 5-minute bars and recordings follow them): the orders' rivals by score.
@@ -3514,7 +2905,7 @@ int main(int argc, char** argv) {
     for (std::size_t i : targetAll) named.insert(i);
     for (const auto& [i, day] : lastHeld)
       if (L - std::min(L, day) <= 260) named.insert(i);
-    for (std::size_t i : named) f << (q++ ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"keep\":" << (inTarget(i) && !(book.count(i) && book.at(i).exitNext) ? "true" : "false") << ",\"exitAbove\":null,\"stopPrice\":" << (book.count(i) ? jnum(stopPrice(i)) : "null") << ",\"rebuyStop\":" << (rbStop ? jnum(rbOf(i)) : "null") << ",\"rebuyTrail\":" << (rbTrail ? "true" : "false") << ",\"rebuyStopRel\":" << (rbStop ? jnum(rebuyStopRel(i)) : "null") << "}";
+    for (std::size_t i : named) f << (q++ ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"keep\":" << (inTarget(i) && !(book.count(i) && book.at(i).exitNext) ? "true" : "false") << ",\"exitAbove\":null,\"stopPrice\":" << (book.count(i) ? jnum(stopPrice(i)) : "null") << ",\"rebuyStop\":" << (rbStop ? jnum(rbDist) : "null") << ",\"rebuyTrail\":" << (rbTrail ? "true" : "false") << ",\"rebuyStopRel\":" << (rbStop ? jnum(rebuyStopRel(i)) : "null") << "}";
     f << "]}\n";
   }
   return 0;
