@@ -8,6 +8,8 @@ name: Pages
 #   bridge/state.json        only the order history, the hold books (holds-<MARKET>.json: the positions held
 #                            under their bracket) and the PSAR books (holds-<MARKET>P.json)
 #   psar/<MARKET>.json       only the plan's periods, steps, slots and shares (not the shares' recent closes)
+#   charts/<MARKET>.json     the shares on the desk (positions, held, the PSAR book, today's, the next session's
+#                            orders): their last 90 daily bars as moves from the last close (no prices)
 on:
   push:
     branches: [main]
@@ -61,6 +63,32 @@ jobs:
             eod/bridge/state.json > site/store/bridge/state.json
           for f in eod/psar/*.json; do
             jq '{market, day, slots, capital, steps, periods, shares: ((.shares // {}) | map_values({}))}' "$f" > "site/store/psar/$(basename "$f")"
+          done
+          # the desk's charts: from the last five months of each market's IBKR daily bars
+          months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)
+          git -C eod sparse-checkout add --no-cone $(for mo in $months; do printf '/ibkr/*/daily/%s.csv ' "$mo"; done)
+          mkdir -p site/store/charts
+          for M in UK EU US APAC INDEX; do
+            m=$(echo "$M" | tr 'A-Z' 'a-z')
+            {
+              jq -r '.orders[]?.ticker' "site/data/$m.json" 2>/dev/null || true
+              jq -r --arg f "holds-$M.json" '.files[$f] // "{}" | fromjson | (.positions // {}) | keys[]' site/store/bridge/state.json
+              jq -r --arg f "holds-${M}P.json" '.files[$f] // "{}" | fromjson | ((.positions // {}) + (.pending // {})) | keys[]' site/store/bridge/state.json
+              jq -r '.shares[]?.ticker' "site/store/bridge/cloud/$M/state.json" 2>/dev/null || true
+              case "$M" in UK) cur=GBP;; US) cur=USD;; APAC) cur='AUD|SGD';; *) cur=EUR;; esac
+              jq -r --arg c "^($cur)$" '.positions[]? | select(.currency | test($c)) | .symbol' site/store/bridge/cloud/account.json 2>/dev/null || true
+            } | sed 's/.*://; s/ /./g' | sort -u > want.txt
+            files=$(ls eod/ibkr/$M/daily/????-??.csv 2>/dev/null | sort)
+            if [ -z "$files" ] || [ ! -s want.txt ]; then echo '{}' > "site/store/charts/$M.json"; continue; fi
+            awk -F, -v N=90 'NR == FNR { want[$1] = 1; next }
+              FNR > 1 { s = $2; sub(/.*:/, "", s); gsub(/ /, ".", s); if (s in want) { k = $2; i = ++n[k]; d[k, i] = $1; o[k, i] = $3; h[k, i] = $4; l[k, i] = $5; c[k, i] = $6 } }
+              END { printf "{"; f = 1
+                for (k in n) { last = c[k, n[k]]; if (!(last > 0)) continue; a = n[k] > N ? n[k] - N + 1 : 1
+                  printf "%s\"%s\":[", (f ? "" : ","), k; f = 0
+                  for (i = a; i <= n[k]; i++) printf "%s[\"%s\",%.5f,%.5f,%.5f,%.5f]", (i > a ? "," : ""), substr(d[k, i], 1, 10), o[k, i] / last - 1, h[k, i] / last - 1, l[k, i] / last - 1, c[k, i] / last - 1
+                  printf "]" }
+                print "}" }' want.txt $files > "site/store/charts/$M.json"
+            echo "charts $M: $(jq 'length' "site/store/charts/$M.json") of $(wc -l < want.txt) desk shares"
           done
           find site/store -type f | sort
       # Every deploy names its scripts by the commit, so browsers fetch them again instead of

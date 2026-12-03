@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <link rel="stylesheet" href="style.css?v=84">
-<link rel="stylesheet" href="desk.css?v=4">
+<link rel="stylesheet" href="desk.css?v=5">
 </head>
 <body class="desk">
 <div class="desk-wrap">
@@ -62,6 +62,12 @@
       <div class="table-scroll"><table id="psar-plan"></table></div>
     </section>
 
+    <section class="card wide" id="chart-card" hidden aria-labelledby="chart-title">
+      <div class="card-head"><h2 id="chart-title">Chart</h2><button type="button" class="ghost" id="chart-close">Close</button></div>
+      <canvas id="chart" height="320"></canvas>
+      <p class="muted small" id="chart-note"></p>
+    </section>
+
     <section class="card wide" aria-labelledby="log-title">
       <div class="card-head"><h2 id="log-title">Activity</h2></div>
       <ol class="log" id="log"></ol>
@@ -79,6 +85,6 @@
 </div>
 
 
-<script src="desk.js?v=11" type="module"></script>
+<script src="desk.js?v=12" type="module"></script>
 </body>
 </html>

@@ -18,7 +18,7 @@ const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } cat
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
 const marketDay = (m) => new Intl.DateTimeFormat('en-CA', { timeZone: SESSIONS[m][0] }).format(new Date());
 
-const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, psar: {}, plans: {}, holds: {} };
+const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, psar: {}, plans: {}, holds: {}, charts: {}, chart: null };
 const PSAR = ['UK', 'US'];  // the markets the PSAR book trades (the bridge's PSAR setting)
 if (!MARKETS.includes(state.market)) state.market = 'UK';
 
@@ -36,10 +36,11 @@ function table(t, head, rows, empty) {
   if (!rows.length) { const r = tb.insertRow(); const c = r.insertCell(); c.colSpan = head.length; c.className = 'muted'; c.textContent = empty; return; }
   for (const row of rows) {
     const r = tb.insertRow();
-    for (const [v, c] of row) {
+    for (const [v, c, onClick] of row) {
       const td = r.insertCell();
       if (v instanceof Node) td.append(v); else td.textContent = v;
       if (c) td.className = c;
+      if (onClick) { td.classList.add('link'); td.addEventListener('click', onClick); }
     }
   }
 }
@@ -121,7 +122,7 @@ function renderPositions() {
   table($('positions'), [['Share'], ['Exch.'], ['Shares', 'num'], ['Avg cost', 'num'], ['Price', 'num'], ['Value', 'num'], ['Open P&L', 'num']],
     rows.map((r) => {
       const cost = r.avgCost * r.qty, ret = cost ? r.unrealized / Math.abs(cost) : null;
-      return [[r.symbol], [r.exchange || ''], [num(r.qty, 0), 'num'], [num(r.avgCost, 3), 'num'], [num(r.price, 3), 'num'],
+      return [[r.symbol, '', () => openChart(marketOfPosition(r), r.symbol, null)], [r.exchange || ''], [num(r.qty, 0), 'num'], [num(r.avgCost, 3), 'num'], [num(r.price, 3), 'num'],
         [`${num(r.value)} ${r.currency}`, 'num'], [`${signed(r.unrealized)} (${pct(ret)})`, `num ${tone(r.unrealized)}`]];
     }), p ? 'No positions: everything is in cash.' : 'Reading the account…');
   $('pos-note').textContent = p ? `${rows.length} position${rows.length === 1 ? '' : 's'} in all markets${p.age != null && !Number.isNaN(p.age) ? ` · read ${p.age < 120 ? `${p.age} s` : `${Math.round(p.age / 60)} min`} ago` : ''}` : '';
@@ -148,7 +149,7 @@ function renderMarket() {
   table($('today'), [['Share'], ['State'], ['Bought', 'num'], ['Sold', 'num'], ['Held', 'num'], ['P&L', 'num']],
     (t?.shares || []).map((r) => {
       const pnl = (r.pnl || 0) + (r.open || 0);
-      return [[r.ticker], [r.state || ''], [r.bought ? `${num(r.bought, 0)} @ ${num(r.buy, 3)}` : '–', 'num'],
+      return [[r.ticker, '', () => openChart([m], r.ticker, null)], [r.state || ''], [r.bought ? `${num(r.bought, 0)} @ ${num(r.buy, 3)}` : '–', 'num'],
         [r.sold ? `${num(r.sold, 0)} @ ${num(r.sell, 3)}` : '–', 'num'], [r.held ? num(r.held, 0) : '–', 'num'], [r.bought || r.held ? `${signed(pnl)} ${r.currency || ''}` : '–', `num ${tone(pnl)}`]];
     }), t ? (t.error || 'Nothing traded today.') : 'Reading today…');
   const nx = state.next[m];
@@ -156,7 +157,7 @@ function renderMarket() {
   renderHeld();
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
   table($('next'), [['Share'], ['Buy', 'num'], ['Take-profit', 'num'], ['Stop-loss', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
-    (nx?.orders || []).map((o) => [[o.ticker],
+    (nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)],
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'auction'}`, 'num'], [o.takeRel == null ? 'none' : pct(o.takeRel, 1), 'num pos'],
       [o.stopRel == null ? 'none' : pct(o.stopRel, 1), 'num neg'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     nx ? 'No trade for the next session: none expected to gain after its costs.' : 'Loading…');
@@ -171,7 +172,8 @@ function renderHeld() {
   const rows = Object.entries(hb?.positions || {}).map(([t, p]) => {
     const h = held[t], px = h ? h.price : null, ret = px && p.entry ? px / p.entry - 1 : null;
     const days = p.days || 1, closes = p.closes || 0;
-    return [[t], [num(p.qty, 0), 'num'], [p.since || '', ''], [num(p.entry, 3), 'num'], [px == null ? '–' : num(px, 3), 'num'],
+    const lv = px ? { takeRel: p.bracketTake ? p.bracketTake / px - 1 : null, stopRel: p.bracketStop ? p.bracketStop / px - 1 : null } : null;
+    return [[t, '', () => openChart([m], t, lv)], [num(p.qty, 0), 'num'], [p.since || '', ''], [num(p.entry, 3), 'num'], [px == null ? '–' : num(px, 3), 'num'],
       [p.bracketTake ? num(p.bracketTake, 3) : '–', 'num pos'], [p.bracketStop ? num(p.bracketStop, 3) : '–', 'num neg'],
       [`${Math.min(closes + 1, days)} of ${days}`, 'num'], [h ? `${signed(h.unrealized)} (${pct(ret)})` : '–', `num ${h ? tone(h.unrealized) : ''}`]];
   });
@@ -192,7 +194,7 @@ function renderPsar() {
   const row = (t, p, what) => {
     const h = held[t];
     const ret = h && h.avgCost ? h.price / h.avgCost - 1 : null;
-    rows.push([[t], [what], [num(p.qty, 0), 'num'], [p.bought || '', ''], [h ? num(h.avgCost, 3) : '–', 'num'], [h ? num(h.price, 3) : '–', 'num'],
+    rows.push([[t, '', () => openChart([m], t, p.stop && h ? { stopRel: p.stop / h.price - 1 } : null)], [what], [num(p.qty, 0), 'num'], [p.bought || '', ''], [h ? num(h.avgCost, 3) : '–', 'num'], [h ? num(h.price, 3) : '–', 'num'],
       [p.stop == null ? '–' : num(p.stop, 3), 'num neg'], [h && p.stop ? pct(p.stop / h.price - 1, 2) : '–', 'num'], [p.step == null ? '–' : String(p.step), 'num'],
       [p.off ? `${p.off > 0 ? '+' : ''}${p.off} σ` : 'SAR', 'num'], [h ? `${signed(h.unrealized)} (${pct(ret)})` : '–', `num ${h ? tone(h.unrealized) : ''}`]]);
   };
@@ -231,6 +233,82 @@ async function refreshPlans() {
   await Promise.all(PSAR.map(async (m) => { try { state.plans[m] = await eodJson(`psar/${m}.json`); } catch { state.plans[m] = null; } }));
   renderPsar();
 }
+
+// ---- the chart: a desk share's last 90 daily bars as moves from its last close (store/charts/<MARKET>.json: the
+// page publishes no prices), its order's or position's levels on it the same way
+function marketOfPosition(p) {
+  if (p.currency === 'GBP') return ['UK'];
+  if (p.currency === 'USD') return ['US'];
+  if (p.currency === 'AUD' || p.currency === 'SGD') return ['APAC'];
+  return ['EU', 'INDEX'];
+}
+async function chartsOf(m) {
+  if (!(m in state.charts)) { try { state.charts[m] = (await eodJson(`charts/${m}.json`)) || {}; } catch { state.charts[m] = {}; } }
+  return state.charts[m];
+}
+async function openChart(markets, ticker, levels) {
+  $('chart-card').hidden = false;
+  $('chart-title').textContent = ticker;
+  $('chart-note').textContent = 'Loading…';
+  const code = (x) => x.split(':').pop().replace(' ', '.');
+  for (const m of markets) {
+    const all = await chartsOf(m);
+    const key = Object.keys(all).find((k) => k === ticker || code(k) === code(ticker));
+    if (!key) continue;
+    state.chart = { bars: all[key].map(([d, o, h, l, c]) => ({ d, o, h, l, c })), levels, ticker, m };
+    drawChart();
+    $('chart-note').textContent = `${m} · ${state.chart.bars.length} daily bars from IBKR, as moves from the last close (no prices published)${levels ? ' · the levels the same way' : ''}`;
+    $('chart-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+  state.chart = null;
+  $('chart-note').textContent = 'No chart: the page publishes the bars of the shares on the desk, and this one has none yet.';
+}
+function drawChart() {
+  const c = $('chart'), ch = state.chart;
+  if (!ch || $('chart-card').hidden) return;
+  const css = getComputedStyle(document.documentElement);
+  const col = (v, d) => css.getPropertyValue(v).trim() || d;
+  const dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = 320;
+  c.width = W * dpr, c.height = H * dpr;
+  const g = c.getContext('2d');
+  g.scale(dpr, dpr);
+  g.clearRect(0, 0, W, H);
+  const bars = ch.bars, lv = ch.levels || {};
+  const levels = [];
+  if (lv.limit != null) levels.push(['buy', lv.limit, col('--accent', '#1f5f8b')]);
+  if (lv.takeRel != null) levels.push(['take-profit', lv.takeRel, col('--good', '#1d7a4f')]);
+  if (lv.stopRel != null) levels.push(['stop', lv.stopRel, col('--bad', '#b3362f')]);
+  let lo = Math.min(...bars.map((b) => b.l), ...levels.map((x) => x[1])), hi = Math.max(...bars.map((b) => b.h), ...levels.map((x) => x[1]));
+  const pad = (hi - lo) * 0.06 || 0.01; lo -= pad; hi += pad;
+  const L = 8, R = 64, T = 8, B = 22, w = (W - L - R) / bars.length;
+  const y = (p) => T + (H - T - B) * (1 - (p - lo) / (hi - lo));
+  g.font = '11px "IBM Plex Mono", monospace';
+  g.fillStyle = col('--muted', '#5a6575');
+  g.strokeStyle = col('--rule', '#d8dde5');
+  for (let k = 0; k <= 4; k++) {
+    const p = lo + (hi - lo) * k / 4, yy = y(p);
+    g.beginPath(); g.moveTo(L, yy); g.lineTo(W - R, yy); g.stroke();
+    g.fillText(pct(p, 1), W - R + 6, yy + 4);
+  }
+  bars.forEach((b, k) => {
+    const x = L + k * w + w / 2, up = b.c >= b.o;
+    g.strokeStyle = g.fillStyle = up ? col('--good', '#1d7a4f') : col('--bad', '#b3362f');
+    g.beginPath(); g.moveTo(x, y(b.h)); g.lineTo(x, y(b.l)); g.stroke();
+    const top = y(Math.max(b.o, b.c)), bot = y(Math.min(b.o, b.c));
+    g.fillRect(x - Math.max(1, w * 0.35), top, Math.max(2, w * 0.7), Math.max(1, bot - top));
+  });
+  g.fillStyle = col('--muted', '#5a6575');
+  g.fillText(bars[0]?.d || '', L, H - 6);
+  g.fillText(bars[bars.length - 1]?.d || '', W - R - 70, H - 6);
+  for (const [name, p, c2] of levels) {
+    g.strokeStyle = g.fillStyle = c2; g.setLineDash([5, 4]);
+    g.beginPath(); g.moveTo(L, y(p)); g.lineTo(W - R, y(p)); g.stroke(); g.setLineDash([]);
+    g.fillText(name, L + 4, y(p) - 4);
+  }
+}
+$('chart-close').addEventListener('click', () => { $('chart-card').hidden = true; });
+window.addEventListener('resize', drawChart);
 
 // ---- the sections: Today and History (the menu)
 function menuOpen(on) { $('menu-list').hidden = !on; $('menu-toggle').setAttribute('aria-expanded', on ? 'true' : 'false'); }

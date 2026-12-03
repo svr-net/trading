@@ -84,3 +84,7 @@ body.desk { background: var(--bg); }
 }
 
 details > summary { cursor: pointer; }
+/* the share chart (tap a share) */
+.card table td.link { color: var(--accent); cursor: pointer; text-decoration: underline dotted; }
+#chart { width: 100%; display: block; }
+button.ghost { font: 600 13px var(--body); padding: 7px 12px; border-radius: 8px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); cursor: pointer; }

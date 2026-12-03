@@ -33,6 +33,7 @@ const files = {
     'holds-UKP.json': JSON.stringify({ day: today, positions: { AAA: { qty: 10, bought: today, stop: 344.5, step: 0.001, off: -0.5 } }, pending: { CCC: { qty: 40, bought: today, stop: 78, step: 0.002, off: 0 } }, sold: { DDD: today } }),
     'holds-UK.json': JSON.stringify({ positions: { AAA: { conId: 1, qty: 10, entry: 349.5, since: '2026-12-02', closes: 1, days: 2, bracketTake: 372.1, bracketStop: 302.4 } } }) } }),
   'psar/UK.json': JSON.stringify({ market: 'UK', day: '2026-12-01', slots: 5, capital: 5000, steps: [0.02, 0.01, 0.005, 0.002, 0.001, 0.0005], periods: [4, 1, 0, 4, 5, 3, 3, 4, 5, 2, 3, 3], shares: { AAA: {}, CCC: {} } }),
+  'charts/UK.json': JSON.stringify({ AAA: [['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01], ['2026-12-01', -0.01, 0.01, -0.012, 0.0]] }),
   'bridge/cloud/history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-27', market: 'UK', trades: [{ ticker: 'AAA', bought: 10, buy: 349.5, ret: -0.01, pnl: -35, currency: 'GBP', commission: 3 }] })}\n`,
 };
 const outside = [];
@@ -77,6 +78,11 @@ await step('the PSAR book: its positions, stops and buys, the day\'s stop sales,
 await step('held under their bracket: bought, the take-profit and stop working, its second session', async () => {
   await page.waitForFunction(() => { const t = document.getElementById('held').textContent;
     return /AAA/.test(t) && /372\.100/.test(t) && /302\.400/.test(t) && /2 of 2/.test(t) && /\+15\.00/.test(t); }, null, { timeout: 15000 });
+});
+await step("a chart: a held share's bars as moves from its last close, its take-profit and stop on it", async () => {
+  await page.click('#held tbody td.link');
+  await page.waitForFunction(() => /3 daily bars from IBKR, as moves from the last close \(no prices published\) · the levels the same way/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.click('#chart-close');
 });
 await step('the next session: how long each order may be held', async () => {
   await page.waitForFunction(() => /Held up to/.test(document.getElementById('next').textContent), null, { timeout: 15000 });
