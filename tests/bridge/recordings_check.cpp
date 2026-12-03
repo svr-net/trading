@@ -1,5 +1,4 @@
-// The recordings' pure parts (bridge/recordings.hpp): numbers and dates as the Java bridge wrote them (the store's
-// files unchanged by the port); the daily bars' merge (a fetch's share-days replace the kept ones, sorted); a month of
+// The recordings' pure parts (bridge/recordings.hpp): numbers and dates as the store's files have them; the daily bars' merge (a fetch's share-days replace the kept ones, sorted); a month of
 // 5-minute bars merged with the store's (a day answered again replaces the kept one); IBKR's bars by day; the workers:
 // every item once, nothing new while paused, the pause acknowledged once none is busy, a failure stopping the rest.
 #include <atomic>
@@ -20,7 +19,7 @@ static void expect(bool ok, const std::string& what) {
 int main() {
   expect(rec::py(1.0) == "1.0" && rec::py(182.52) == "182.52" && rec::py(34918.0) == "34918.0" && rec::py(0.1 + 0.2) == "0.30000000000000004" && rec::py(NAN) == "" &&
              rec::py(12345678.25) == "12345678.25" && rec::py(0.00005) == "0.00005",
-         "numbers as the Java bridge wrote them (whole: .0; else the shortest that reads back)");
+         "numbers as the store's files have them (whole: .0; else the shortest that reads back)");
   expect(rec::isoDay("20261201") == "2026-12-01" && rec::isoDay(" 20261201  ") == "2026-12-01" && rec::isoDay("2026-12-01") == "2026-12-01" &&
              rec::csvField("B,B") == "\"B,B\"" && rec::csvField("A\"x") == "\"A\"\"x\"" && rec::csvField("AAA") == "AAA",
          "IBKR's dates as yyyy-mm-dd; a ticker with a comma or a quote quoted");

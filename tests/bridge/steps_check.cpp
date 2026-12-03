@@ -1,5 +1,5 @@
-// The day's other steps (bridge::steps) on the stand-in IBKR, as the Java bridge's StepsCheck (its leftovers, close
-// and report cases; the state mirror, the charts and IBKR's reader are checked with their own ports).
+// The day's other steps (bridge::steps) on the stand-in IBKR: the leftovers, close and
+// report cases (the state mirror, the charts and IBKR's reader have their own checks).
 #include <cstdlib>
 #include <iostream>
 

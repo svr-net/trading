@@ -1,4 +1,4 @@
-// IBKR's bars into the store (the Java bridge's Recordings, ported): each market's daily bars (the orders file's pool,
+// IBKR's bars into the store: each market's daily bars (the orders file's pool,
 // kept a file a month at ibkr/<MARKET>/daily/), and the 5-minute bars (intraday/<EXCHANGE>/<SYMBOL>/<yyyy-MM>.json: a
 // share's months in one commit), with IBKR's pacing shared by every fetch: BARS_PARALLEL requests at once, BARS_GAP
 // seconds between two requests' starts (a pacing error doubles it, at most 12; clean answers bring it back), the 5-minute
@@ -41,7 +41,7 @@ inline int clientId(const std::string& market) {
   return 17 + 10 * int(std::find(ms.begin(), ms.end(), market) - ms.begin());
 }
 
-// A number as the Java bridge wrote it (Python's csv module's floats): a whole number with ".0", else the shortest
+// A number as the store's files have it (Python's csv module's floats): a whole number with ".0", else the shortest
 // form that reads back the same ("" for none).
 inline std::string py(double x) {
   if (!std::isfinite(x)) return "";

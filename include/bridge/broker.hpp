@@ -1,5 +1,4 @@
-// The C++ bridge's view of IBKR (the Java bridge's Broker, tools/ibkr/java/.../Broker.java, field for field): what the
-// order steps need, as plain values. The only class that talks to IBKR's API implements it (bridge/ib.hpp, on IBKR's
+// The bridge's view of IBKR: what the order steps need, as plain values. The only class that talks to IBKR's API implements it (bridge/ib.hpp, on IBKR's
 // C++ client); the checks use a stand-in (tests/bridge/fake_broker.hpp). Prices are IBKR's (LSE shares in its own scale).
 #pragma once
 

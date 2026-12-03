@@ -1,4 +1,4 @@
-// The bridge's two small services (the Java bridge's TestOrder and Ibc, ported): IBKR's answer to an order without
+// The bridge's two small services: IBKR's answer to an order without
 // trading (one share far below the market, cancelled at once), and IBC's command server (IB Gateway restarted or its
 // sessions reconnected by IBC itself).
 #pragma once

@@ -1,7 +1,6 @@
-// The day's other order steps, the C++ bridge's port of the Java bridge's Steps (tools/ibkr/java/.../Steps.java,
-// itself submit.py's): the leftovers (the model's shares held from earlier days: listed, or sold at the next price),
+// The day's other order steps: the leftovers (the model's shares held from earlier days: listed, or sold at the next price),
 // the close (today's orders cancelled, what they bought sold at the close), the report (today's fills by share) and
-// the state (the desk's "Today at IBKR"). Each returns submit.py's output: its lines, its last line and its code.
+// the state (the desk's "Today at IBKR"). Each returns its output: its lines, its last line and its code.
 #pragma once
 
 #include <algorithm>
@@ -19,7 +18,7 @@
 
 namespace bridge::steps {
 
-// A step's result as submit.py printed it.
+// A step's result: its lines, its last line and its code.
 struct Result {
   int code = 0;
   std::vector<std::string> lines;
@@ -61,7 +60,7 @@ inline std::string join(const std::vector<std::string>& v, const std::string& se
   return s;
 }
 
-// submit.py --leftovers [--check]: the model's shares still held from an earlier day (never the hold book's).
+// The leftovers (or only listed): the model's shares still held from an earlier day (never the hold book's).
 inline Result leftovers(Broker& ib, const std::string& market, const std::string& tickers, bool check, const std::string& today) {
   const auto my = mine(tickers, market);
   const auto& cur = currencies(market);
@@ -106,7 +105,7 @@ inline Result leftovers(Broker& ib, const std::string& market, const std::string
   return r;
 }
 
-// submit.py --close: today's orders cancelled (confirmed), what they bought sold at the close (never twice).
+// The close: today's orders cancelled (confirmed), what they bought sold at the close (never twice).
 inline Result close(Broker& ib, const std::string& market, const std::string& today) {
   const std::string ref = "ofm-" + market + "-" + today;
   for (const auto& t : ib.openOrders())
@@ -171,7 +170,7 @@ inline std::string soldBy(const std::string& ref, const std::string& type) {
 
 inline ojson fin(double x) { return std::isfinite(x) && std::fabs(x) < 1e300 ? ojson(x) : ojson(); }
 
-// submit.py --report: today's fills of the model's orders (the day's and the hold book's), a share at a time.
+// The report: today's fills of the model's orders (the day's and the hold book's), a share at a time.
 inline ojson report(Broker& ib, const std::string& market, const std::string& today) {
   const std::string ref = "ofm-" + market + "-" + today;
   std::map<long long, std::string> kinds;
@@ -209,7 +208,7 @@ inline ojson report(Broker& ib, const std::string& market, const std::string& to
   return {{"date", today}, {"market", market}, {"trades", out}};
 }
 
-// Now in the bridge's own zone, as Java's ISO_OFFSET_DATE_TIME without fractions ("Z" for UTC).
+// Now in the bridge's own zone, as ISO 8601 with its offset, without fractions ("Z" for UTC).
 inline std::string isoNow() {
   using namespace std::chrono;
   const auto now = clock()();
@@ -226,7 +225,7 @@ inline std::string isoNow() {
   return std::format("{:%FT%T}{}{:02}:{:02}", local, off < 0 ? '-' : '+', std::llabs(off) / 60, std::llabs(off) % 60);
 }
 
-// submit.py --state: the live state of the day's trades and the model's holdings (the desk's "Today at IBKR").
+// The state: the live state of the day's trades and the model's holdings (the desk's "Today at IBKR").
 inline ojson state(Broker& ib, const std::string& market, const std::string& tickers, double capital, const std::string& today) {
   const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today;
   const auto my = mine(tickers, market);

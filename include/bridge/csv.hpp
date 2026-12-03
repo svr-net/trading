@@ -1,4 +1,4 @@
-// CSV as Python's csv module reads and writes it (quotes where needed, rows ended by CRLF): the Java bridge's Csv.
+// CSV as Python's csv module reads and writes it (quotes where needed, rows ended by CRLF).
 #pragma once
 
 #include <cstdlib>
@@ -12,7 +12,7 @@ namespace bridge {
 
 using Row = std::vector<std::string>;
 
-// An environment variable, or the fallback when it is not set or empty (the Java bridge's Bridge.env).
+// An environment variable, or the fallback when it is not set or empty.
 inline std::string env(const char* name, const std::string& fallback = "") {
   const char* v = std::getenv(name);
   return v && *v ? std::string(v) : fallback;

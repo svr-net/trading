@@ -1,4 +1,4 @@
-// ofm_bridge: the broker bridge beside IB Gateway (the one Java program left is IB Gateway itself), in C++ on IBKR's
+// ofm_bridge: the broker bridge beside IB Gateway, in C++ on IBKR's
 // C++ client. Every market's automatic day, the live PSAR book, IBKR's bars into the store, and the endpoints the
 // gateway workflow calls. Its parts (each checked on its own: tests/bridge, tests/psar, tests/eod):
 //   bridge/schedule.hpp    which steps start now (a pure function of the time, the day's marks, what runs)

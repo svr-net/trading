@@ -1,5 +1,4 @@
-// IBKR as the checks' stand-in (the Java bridge's FakeBroker, tools/ibkr/java-test/.../FakeBroker.java, behaviour for
-// behaviour): the same shares, closes and refusals, orders kept between runs, positions from the fills.
+// IBKR as the checks' stand-in: the shares, closes and refusals, orders kept between runs, positions from the fills.
 #pragma once
 
 #include <functional>

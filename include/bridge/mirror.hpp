@@ -1,5 +1,5 @@
-// The bridge's state kept in the private store too (svr-net/eod: bridge/state.json), so the NAS folder is disposable:
-// the Java bridge's Mirror. The order history (history.jsonl), each multi-day book's positions and stops
+// The bridge's state kept in the private store too (svr-net/eod: bridge/state.json), so the history folder is
+// disposable. The order history (history.jsonl), each multi-day book's positions and stops
 // (holds-<MARKET>.json), the buying switch (buys-on, buys-off-markets), the model checks (model-*) and the step marks of
 // the last 7 days (state/). Uploaded within a minute of any change; at start an empty history folder is restored from
 // it. A reset archives the state in the store (bridge/archive/<time>.json) and the folder, then writes an empty state:

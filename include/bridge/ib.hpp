@@ -1,4 +1,4 @@
-// The one class that talks to IBKR (the C++ bridge's port of the Java bridge's Ib, tools/ibkr/java/.../Ib.java): IBKR's
+// The one class that talks to IBKR: IBKR's
 // own C++ client (TWS API, vendor/twsapi-cpp in the private store, with protobuf 3.12 and Intel's decimal library)
 // behind the Broker interface, every request answered synchronously. Each step connects with its own client id,
 // retrying a client id still held, and every request answers within a minute or fails (a gateway that no longer

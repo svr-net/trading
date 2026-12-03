@@ -1,6 +1,5 @@
 // The bridge's day (apps/ofm_bridge): which steps start now in a market, as a pure function of the time, the day's
-// done marks, the attempts so far, what is running and whether IB Gateway answers (the Java bridge's Auto.tick and
-// psarTick, ported). The bridge's scheduler asks it every 30 seconds and starts what it names; the checks walk whole
+// done marks, the attempts so far, what is running and whether IB Gateway answers. The bridge's scheduler asks it every 30 seconds and starts what it names; the checks walk whole
 // days through it (tests/bridge/schedule_check.cpp). Times are the market's own (summer and winter), overridable as
 // AUTO_<MARKET>_PLACE / _CLOSE / _REPORT.
 //

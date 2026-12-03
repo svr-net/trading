@@ -87,9 +87,9 @@ GitHub's layer cache (`.github/actions/ofm-tools`) and run each tool in it with 
 Locally: `docker buildx build -f docker/native/Dockerfile --target tools -t ofm-tools --load .`, then
 `sh tools/ofm.sh ofm_scan test`.
 
-## The bridge (`tools/ibkr`)
+## The bridge (`apps/ofm_bridge`)
 
-The bridge runs with IB Gateway in one container on GitHub Actions (`.github/workflows/bridge-gateway.yml`, the image
+The bridge (C++, on IBKR's C++ client) runs with IB Gateway in one container on GitHub Actions (`.github/workflows/bridge-gateway.yml`, the image
 from `bridge-image.yml`). It places each market's book at IBKR: buys in the opening auction, and each
 morning sells at the open what the strategy dropped (the orders file's `updates`). A position with no exit
 level (`exitAbove: null`) is held until the strategy drops it. See [docs/ibkr.md](docs/ibkr.md).

@@ -4,7 +4,7 @@
 // another push first: the write made again on top of it, both kept; parallel writers and readers sharing the clone:
 // every write kept; the remote gone: the clone's copy read, said stale (exit 10); a write naming a missing file refused.
 //   eod_git_check EOD_GIT_BINARY [OFM_EOD]  the checks (with OFM_EOD: the nightly scan's sync and push too)
-//   eod_git_check --seed DIR                only the stand-in remote at DIR/origin.git (the bridge's Java check uses it)
+//   eod_git_check --seed DIR                only the stand-in remote at DIR/origin.git (tests/bridge/e2e.sh uses it)
 #include <git2.h>
 
 #include <cstdio>

@@ -1,5 +1,4 @@
-// The hold book (bridge::Holds) through the Java bridge's HoldsCheck scenarios (tools/ibkr/java-test/.../HoldsCheck.java,
-// itself tools/ibkr/test/levels.py's), against the same stand-in IBKR, with the same checks.
+// The hold book (bridge::Holds) through its scenarios, against the stand-in IBKR (tests/bridge/fake_broker.hpp).
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>

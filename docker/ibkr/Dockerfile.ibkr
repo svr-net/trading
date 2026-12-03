@@ -1,7 +1,7 @@
 # One container: IB Gateway logged in by IBC (the community image ghcr.io/gnzsnz/ib-gateway: IBKR's own Java program,
 # the one Java left) and the broker bridge beside it, in C++ (apps/ofm_bridge: IBKR's C++ client, the engine's fused
 # kernels for the PSAR book, svr-net/eod through libgit2, IBC's command server, the automatic day). It replaced the
-# four containers the setup had before (ib-gateway, bridge, restarter, caddy), and the Java bridge (3 Dec 2026).
+# four containers the setup had before (ib-gateway, bridge, restarter, caddy) and the earlier bridge.
 # Built by GitHub (bridge-image.yml); run by the IBKR gateway workflow (bridge-gateway.yml). No keys or settings in the
 # image: the workflow passes them at run time.
 

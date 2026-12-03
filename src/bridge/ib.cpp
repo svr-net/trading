@@ -1,4 +1,4 @@
-// The C++ bridge's IBKR connection (bridge/ib.hpp) on IBKR's C++ client: the Java bridge's Ib, method for method.
+// The C++ bridge's IBKR connection (bridge/ib.hpp) on IBKR's C++ client.
 #include "bridge/ib.hpp"
 
 #include <algorithm>

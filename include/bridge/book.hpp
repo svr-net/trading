@@ -1,4 +1,4 @@
-// The bridge's records that do not depend on the running scheduler: the Java bridge's Book. GET /orders (the day's
+// The bridge's records that do not depend on the running scheduler. GET /orders (the day's
 // orders file from svr-net/eod, each order's share count at the trade's amount) and GET /history (the orders placed,
 // the model's results and IBKR's fills, by day and market, from HISTORY_DIR/history.jsonl).
 #pragma once

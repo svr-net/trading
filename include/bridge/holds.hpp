@@ -1,5 +1,4 @@
-// The multi-day book, the C++ bridge's port of the Java bridge's Holds (tools/ibkr/java/.../Holds.java, itself
-// submit.py --holds ported line by line): its own orders (orderRef ofm-<MARKET>H-<date>) and its positions kept in the
+// The multi-day book: its own orders (orderRef ofm-<MARKET>H-<date>) and its positions kept in the
 // hold-state file (the bridge's history folder).
 //   place    the positions no longer held are dropped (sold); the daily update sells what the model no longer holds
 //            and moves the others' stops; each order for a share not held is placed (a limit buy at its limit, or in
@@ -71,7 +70,7 @@ inline std::function<std::chrono::sys_seconds()>& clock() {
   return c;
 }
 
-// --- submit.py's helpers ------------------------------------------------------------------------------------------
+// --- the helpers ----------------------------------------------------------------------------------------------------
 inline std::string ibSymbol(std::string ticker, const std::string& market) {
   if (market == "US") std::replace(ticker.begin(), ticker.end(), '.', ' ');
   return ticker;
@@ -252,7 +251,7 @@ class Holds {
       if (!st_.contains(k) || !st_[k].is_object()) st_[k] = ojson::object();
   }
 
-  // Runs the step; returns submit.py's last line (the step's summary).
+  // Runs the step; returns its last line (the step's summary).
   std::string run(const ojson& book) {
     held_.clear();
     for (const auto& p : ib_.positions())

@@ -1,4 +1,4 @@
-// IBKR's daily bars in the store by month (bridge::store::byMonth, join), as the Java bridge's StoreCheck: split and put
+// IBKR's daily bars in the store by month (bridge::store::byMonth, join): split and put
 // back together, the same file byte for byte; the CSV read back.
 #include <cstdio>
 #include <filesystem>
