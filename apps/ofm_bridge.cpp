@@ -126,7 +126,8 @@ class Bridge {
   std::mutex m_;  // the maps below
   std::map<std::string, sch::Attempt> attempts;  // "<MARKET> <step> <day>"
   std::set<std::string> running;                // "<MARKET> <step>"
-  std::set<std::string> barsRunning;            // markets fetching bars
+  std::set<std::string> barsRunning;            // markets fetching the day's bars (the schedule's bars and intraday)
+  std::set<std::string> backfilling;            // a market's 5-minute backfill (one at a time; never holds back the day's)
   std::deque<Action> last;
   std::map<std::string, steady_clock::time_point> beats;
   std::map<std::string, std::pair<steady_clock::time_point, ojson>> trades;
@@ -278,7 +279,7 @@ class Bridge {
     bool fetching;
     {
       std::lock_guard<std::mutex> l(m_);
-      fetching = !barsRunning.empty();
+      fetching = !barsRunning.empty() || !backfilling.empty();
     }
     if (fetching)
       for (int i = 0; i < 150 && !p.acked(); ++i) rec::sleepFor(1);
@@ -415,17 +416,21 @@ class Bridge {
     return {true, std::to_string(rec.value("trades", ojson::array()).size()) + " shares traded"};
   }
 
-  // --- IBKR's bars into the store (one fetch at a time across the markets)
-  bool claimBars(const std::string& m) {
+  // --- IBKR's bars into the store: the day's fetches one at a time across the markets, a backfill one at a time
+  // beside them (it can run for hours: the day's bars, which the evening's orders need, are never held back by it; all
+  // share IBKR's pacing, rec::pace)
+  bool claim(std::set<std::string>& fetching, const std::string& m) {
     std::lock_guard<std::mutex> l(m_);
-    if (!barsRunning.empty()) return false;
-    barsRunning.insert(m);
+    if (!fetching.empty()) return false;
+    fetching.insert(m);
     return true;
   }
-  void releaseBars(const std::string& m) {
+  void release(std::set<std::string>& fetching, const std::string& m) {
     std::lock_guard<std::mutex> l(m_);
-    barsRunning.erase(m);
+    fetching.erase(m);
   }
+  bool claimBars(const std::string& m) { return claim(barsRunning, m); }
+  void releaseBars(const std::string& m) { release(barsRunning, m); }
   Done fetchBars(const std::string& m, bool daily) {
     if (!claimBars(m)) return {false, "waiting: another market's bars fetching"};
     struct Release {
@@ -494,16 +499,18 @@ class Bridge {
   // the market's 5-minute bars: the day's (the PSAR plan's shares, the orders, candidates and technical screen), or a
   // backfill of the shares given; a backfill cut by IB Gateway's restart asked again (months kept skipped), 4 rounds
   Done fetchIntraday(const std::string& m, int nDays, const std::vector<std::string>& given) {
+    std::set<std::string>& mine = given.empty() ? barsRunning : backfilling;  // the day's, or a backfill
     for (;;) {
-      if (claimBars(m)) break;
+      if (claim(mine, m)) break;
       if (given.empty()) return {false, "waiting: another market's bars fetching"};
       rec::sleepFor(30);
     }
     struct Release {
       Bridge* b;
+      std::set<std::string>& set;
       std::string m;
-      ~Release() { b->releaseBars(m); }
-    } release{this, m};
+      ~Release() { b->release(set, m); }
+    } released{this, mine, m};
     try {
       std::vector<std::string> list = given;
       if (given.empty()) {
@@ -786,7 +793,7 @@ class Bridge {
         gateway.ok = ok, gateway.checked = stamp();
         gateway.fails = hung ? gateway.fails + 1 : 0;
         gateway.closed = !ok && !hung ? gateway.closed + 1 : 0;
-        const int most = barsRunning.empty() ? 3 : 6;  // a bars fetch slows the gateway's answers
+        const int most = barsRunning.empty() && backfilling.empty() ? 3 : 6;  // a bars fetch slows the gateway's answers
         if (gateway.fails >= most || gateway.closed >= 10) {
           restart = true;
           what = gateway.closed >= 10 ? "IB Gateway's port closed for " + std::to_string(gateway.closed) + " minutes" : "IB Gateway did not answer " + std::to_string(most) + " times";
