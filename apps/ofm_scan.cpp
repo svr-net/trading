@@ -803,8 +803,8 @@ int cmdRun(const std::vector<std::string>& args) {
     const int fit = int(total / MIN_ORDER);
     lines.push_back("budget:   " + std::to_string(nxt) + " trades of " + thousands(total / nxt) + " would each be under the smallest order (" + thousands(MIN_ORDER) + "): " +
                     (fit ? std::to_string(fit) + " of " + thousands(total / fit) + " instead" : std::string("no orders")));
-    nxt = std::max(1, fit);
-    if (!fit) total = 0.0;
+    if (fit) nxt = fit;
+    else total = 0.0;  // no orders: the book of nxt trades that was run stays the report
   }
   // The final orders at the amount the bridge places: the same strategy and book again, costs at the end. Their size
   // fitted to the costs (budget.fit_costs, default on): the broker's fixed minimums weigh less on a larger order, so
