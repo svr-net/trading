@@ -1393,7 +1393,7 @@ int main(int argc, char** argv) {
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-4";
+    const std::string ver = "tradelv-5";
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
@@ -1547,6 +1547,9 @@ int main(int argc, char** argv) {
       // not a choice
       const std::size_t mq = kq / nXH / nEn, eq = kq / nXH % nEn, hq = kq % nXH / nX, xq = kq % nX, aq = xq / nTR / nB, bq = xq / nTR % nB;
       if (tB[bq] > 0 && -tB[bq] >= tE[eq]) continue;
+      // held over the night (hold): never without a stop (a position is protected from its fill; a trade without one
+      // lost up to 27% in the UK's backtest)
+      if (holding && !(tB[bq] > 0 && tB[bq] * s0 < 1)) continue;
       if (mq == 1 && tA[aq] > 0 && tA[aq] <= tE[eq]) continue;
       const double n = nh[hq];
       if (n < 20) continue;
