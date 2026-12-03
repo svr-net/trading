@@ -12,7 +12,8 @@
 //   hold-close  the multi-day book's close, in the same window; hold-record its catch-up within 6 hours after
 //   flat        30 minutes to 4 hours after the close: is any of the model's shares still held?
 //   report      the day's fills into the history, from the report's time (3 hours' window)
-//   bars        IBKR's daily bars, 15 minutes to 6 hours after the report (Saturdays from AUTO_BARS as well)
+//   bars        IBKR's daily bars, 15 minutes to 6 hours after the report, in every market (Saturdays from AUTO_BARS as well,
+//               automatic markets)
 //   intraday    the day's 5-minute bars, 30 minutes to 6 hours after the report
 // The PSAR book (PSAR markets, automatic or not): `psar` from 5 minutes before its session to 5 minutes after its
 // close while its session is not running; a PSAR market that is not automatic still fetches its 5-minute bars after.
@@ -117,16 +118,18 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
         mayTry(w, "intraday", 30, 3))
       out.push_back("intraday");
   }
+  // IBKR's daily bars, in every market the scans read (automatic or not: a market not traded still needs its bars for
+  // its scan and its record), 15 minutes to 6 hours after its report
+  const auto& t = times().at(m);
+  const bool up = w.gatewayUp;
+  if ((wd < 6 || w.weekends) && w.barsDaily && up && between(at(m, t.report, w.now, 15), at(m, t.report, w.now, 360)) && !isDone("bars") &&
+      !w.barsRunning && !w.stepsPending && mayTry(w, "bars", 20, 4))
+    out.push_back("bars");
   if (!w.automatic) return out;
   if (wd == 6 && !w.barsSaturday.empty() && between(at(m, w.barsSaturday, w.now), at(m, w.barsSaturday, w.now, 240)) && !isDone("bars") && !w.barsRunning &&
       mayTry(w, "bars", 10, 0))
     out.push_back("bars");
   if (wd >= 6 && !w.weekends) return out;
-  const auto& t = times().at(m);
-  const bool up = w.gatewayUp;
-  if (w.barsDaily && up && between(at(m, t.report, w.now, 15), at(m, t.report, w.now, 360)) && !isDone("bars") && !w.barsRunning && !w.stepsPending &&
-      mayTry(w, "bars", 20, 4))
-    out.push_back("bars");
   if (w.intradayOn && up && between(at(m, t.report, w.now, 30), at(m, t.report, w.now, 360)) && !isDone("intraday") && !w.barsRunning && !w.stepsPending &&
       mayTry(w, "intraday", 30, 3) && std::find(out.begin(), out.end(), "intraday") == out.end())
     out.push_back("intraday");

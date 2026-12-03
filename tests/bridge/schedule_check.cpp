@@ -1,7 +1,8 @@
 // The bridge's day (bridge::schedule::due) walked through whole days every 30 seconds, each step it starts finishing at
 // once (a step that marks itself done does; a failing one does not): what starts when, how often, in which order;
 // the market's own time (London in winter, New York); a Saturday's bars, a Sunday's nothing; IB Gateway down all day;
-// the close's catch-up when the close failed; the PSAR book's session in an automatic market and in one that is not.
+// the close's catch-up when the close failed; the PSAR book's session in an automatic market and in one that is not;
+// the daily bars in a market neither automatic nor PSAR.
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -105,7 +106,16 @@ int main() {
   const Day na = walk("US", "2026-12-02", notAuto);
   std::set<std::string> naSteps;
   for (const auto& [s, v] : na.starts) naSteps.insert(s);
-  expect(naSteps == std::set<std::string>{"psar", "intraday"} && na.first("intraday", "US") == "16:40", "a PSAR market not automatic: its session, then its 5-minute bars at 16:40");
+  expect(naSteps == std::set<std::string>{"psar", "bars", "intraday"} && na.first("bars", "US") == "16:25" && na.first("intraday", "US") == "16:40",
+         "a PSAR market not automatic: its session, its daily bars at 16:25, its 5-minute bars at 16:40");
+  // a market neither automatic nor PSAR: its daily bars alone (its scan's input), once
+  sch::World plain;
+  plain.automatic = false, plain.psar = false;
+  const Day pl = walk("INDEX", "2026-12-02", plain);
+  std::set<std::string> plSteps;
+  for (const auto& [s, v] : pl.starts) plSteps.insert(s);
+  expect(plSteps == std::set<std::string>{"bars"} && pl.count("bars") == 1 && pl.first("bars", "INDEX") == "18:10",
+         "a market neither automatic nor PSAR: its daily bars, once, 15 minutes after its report (" + pl.first("bars", "INDEX") + ")");
   // the PSAR session ended early (the program failed): started again a minute later
   sch::World w = auto0;
   w.now = sch::at("UK", "10:00", sch::at("UK", "00:00", bridge::parseStamp("20261202-12:00:00")));
