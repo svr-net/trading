@@ -450,13 +450,25 @@ class Bridge {
       const auto r = rec::bars(m, orders(m), daily && have ? "1 M" : "2 Y", fresh);
       if (r.code != 0) return {false, r.last.empty() ? "failed" : r.last};
       if (fresh.size() < 2) return {false, r.last + ": no bars from IBKR; the kept file unchanged"};
+      // the market's day not over yet (before its report): today's bars are partial (IBKR's bar so far), not kept; the
+      // fetch after the report brings the day's own
+      std::size_t partial = 0;
+      if (floor<seconds>(clockNow()) < sch::at(m, sch::times().at(m).report, floor<seconds>(clockNow()))) {
+        const std::string d = today(m);
+        std::vector<Row> keep{fresh[0]};
+        for (std::size_t i = 1; i < fresh.size(); ++i)
+          if (fresh[i][0].substr(0, 10) == d) ++partial;
+          else keep.push_back(fresh[i]);
+        fresh = keep;
+      }
       const auto all = rec::mergeDaily(have ? csv::read(kept.string()) : std::vector<Row>{}, fresh);
       csv::write(kept.string() + ".tmp", all);
       fs::rename(kept.string() + ".tmp", kept);
       std::set<std::string> shares;
       for (std::size_t i = 1; i < all.size(); ++i) shares.insert(all[i][1]);
       const int months = store::putDailyByMonth(m, all, m + " daily bars from IBKR " + today(m));
-      return {true, r.last + "; " + std::to_string(all.size() - 1) + " rows kept, " + std::to_string(shares.size()) + " shares, the latest " +
+      return {true, r.last + (partial ? "; " + std::to_string(partial) + " of today's bars left out (the day not over)" : "") + "; " +
+                        std::to_string(all.size() - 1) + " rows kept, " + std::to_string(shares.size()) + " shares, the latest " +
                         all.back()[0].substr(0, 10) + "; " + std::to_string(months) + " month" + (months == 1 ? "" : "s") + " written to the store"};
     } catch (const std::exception& e) {
       return {false, e.what()};
@@ -1116,8 +1128,7 @@ class Bridge {
             if (d.summary.rfind("waiting", 0) != 0) break;
             rec::sleepFor(30);
           }
-          if (d.ok) markDone(mk, "bars");
-          log(mk, "bars", d.ok, d.summary);
+          log(mk, "bars", d.ok, d.summary);  // not marked done: the day's own fetch after the report still runs
         }
       }).detach();
       std::string names;
