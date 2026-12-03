@@ -110,6 +110,7 @@ struct Ib::Impl : public DefaultEWrapper {
   std::unique_ptr<EReader> reader;
   std::thread pump;
   std::atomic<int> reqIds{1000};
+  std::mutex sendM;  // IBKR's client sends from one thread at a time (the backfill's workers share a connection)
 
   mutable std::mutex mapsM;  // the maps below (never held while waiting)
   std::map<int, std::shared_ptr<Req>> reqs;
@@ -488,7 +489,10 @@ Share Ib::qualifyOne(const Share& s) {
   auto& m = *impl_;
   const int id = ++m.reqIds;
   auto r = m.req(id);
-  m.client.reqContractDetails(id, contractOf(s));
+  {
+    std::lock_guard<std::mutex> g(m.sendM);
+    m.client.reqContractDetails(id, contractOf(s));
+  }
   const bool ok = r->wait(kRequestTimeout);
   m.drop(id);
   if (!ok) return {};
@@ -653,10 +657,14 @@ std::vector<Bar> Ib::history(const Share& s, const std::string& end, const std::
   auto& m = *impl_;
   const int id = ++m.reqIds;
   auto r = m.req(id);
-  m.client.reqHistoricalData(id, contractOf(s), end, duration, size, "TRADES", 1, 1, false, TagValueListSPtr());
+  {
+    std::lock_guard<std::mutex> g(m.sendM);
+    m.client.reqHistoricalData(id, contractOf(s), end, duration, size, "TRADES", 1, 1, false, TagValueListSPtr());
+  }
   const bool ok = r->wait(seconds);
   m.drop(id);
   if (!ok) {
+    std::lock_guard<std::mutex> g(m.sendM);
     m.client.cancelHistoricalData(id);
     barsError() = "exception: " + what + ": no answer from IBKR in " + std::to_string(seconds) + " s";
     return {};

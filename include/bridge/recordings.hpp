@@ -1,0 +1,451 @@
+// IBKR's bars into the store (the Java bridge's Recordings, ported): each market's daily bars (the orders file's pool,
+// kept a file a month at ibkr/<MARKET>/daily/), and the 5-minute bars (intraday/<EXCHANGE>/<SYMBOL>/<yyyy-MM>.json: a
+// share's months in one commit), with IBKR's pacing shared by every fetch: BARS_PARALLEL requests at once, BARS_GAP
+// seconds between two requests' starts (a pacing error doubles it, at most 12). A fetch waits while a step holds the
+// gateway (Pause). Also the IBKR check (diag: the API, the account, the data) and the watchdog's ping.
+// The merges are pure (mergeDaily, mergeMonth) and checked on their own (tests/bridge/recordings_check.cpp).
+#pragma once
+
+#include <atomic>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "bridge/book.hpp"
+#include "bridge/csv.hpp"
+#include "bridge/holds.hpp"
+#include "bridge/ib.hpp"
+#include "bridge/store.hpp"
+
+namespace bridge::rec {
+
+namespace fs = std::filesystem;
+
+struct Result {
+  int code = 0;
+  std::string last;
+};
+
+inline int clientId(const std::string& market) {
+  const auto& ms = book::MARKETS;
+  return 17 + 10 * int(std::find(ms.begin(), ms.end(), market) - ms.begin());
+}
+
+// A number as the Java bridge wrote it (Python's csv module's floats): a whole number with ".0", else the shortest
+// form that reads back the same ("" for none).
+inline std::string py(double x) {
+  if (!std::isfinite(x)) return "";
+  if (x == std::rint(x) && std::fabs(x) < 1e16) return std::format("{:.1f}", x);
+  char buf[64];
+  const auto r = std::to_chars(buf, buf + sizeof buf, x);
+  std::string s(buf, r.ptr);
+  if (s.find('e') != std::string::npos) s = std::format("{:f}", x), s.erase(s.find_last_not_of('0') + 1);
+  return s;
+}
+inline std::string csvField(const std::string& s) {
+  if (s.find(',') == std::string::npos && s.find('"') == std::string::npos) return s;
+  std::string q = "\"";
+  for (char c : s) q += c == '"' ? std::string("\"\"") : std::string(1, c);
+  return q + "\"";
+}
+// A daily bar's date (IBKR's yyyyMMdd) as yyyy-MM-dd.
+inline std::string isoDay(std::string t) {
+  while (!t.empty() && std::isspace((unsigned char)t.front())) t.erase(t.begin());
+  if (t.size() >= 8 && std::all_of(t.begin(), t.begin() + 8, ::isdigit)) return t.substr(0, 4) + "-" + t.substr(4, 2) + "-" + t.substr(6, 2);
+  return t;
+}
+
+// --- the pause: while a step needs the gateway, a fetch starts nothing new and says so once none of its work is busy
+class Pause {
+ public:
+  void hold() { n_++; }
+  void release() {
+    if (--n_ <= 0) n_ = 0, acked_ = false;
+  }
+  bool on() const { return n_ > 0; }
+  void clearIfFree() {
+    if (n_ == 0) acked_ = false;
+  }
+  void ack(bool v) { acked_ = v; }
+  bool acked() const { return acked_; }
+
+ private:
+  std::atomic<int> n_{0};
+  std::atomic<bool> acked_{false};
+};
+inline Pause& pause() {
+  static Pause p;
+  return p;
+}
+
+// --- the pacing: one start every BARS_GAP seconds across every fetch
+inline double& barsGap() {
+  static double g = std::stod(env("BARS_GAP", "2.5"));
+  return g;
+}
+inline void sleepFor(double s) { std::this_thread::sleep_for(std::chrono::milliseconds(long(s * 1000))); }
+inline void pace() {
+  static std::mutex m;
+  static std::chrono::steady_clock::time_point next{};
+  std::chrono::steady_clock::time_point at;
+  {
+    std::lock_guard<std::mutex> l(m);
+    const auto now = std::chrono::steady_clock::now();
+    at = std::max(now, next);
+    next = at + std::chrono::milliseconds(long(barsGap() * 1000));
+  }
+  std::this_thread::sleep_until(at);
+}
+inline bool pacingHit(const std::string& err) { return err.find("162") != std::string::npos && (err.find("acing") != std::string::npos); }
+// A bars request at its turn; a pacing violation: the gap doubled, 30 seconds' rest and once more.
+inline std::vector<Bar> pacedBars(const std::function<std::vector<Bar>()>& ask) {
+  pace();
+  auto b = ask();
+  if (b.empty() && pacingHit(Ib::barsError())) {
+    barsGap() = std::min(12.0, barsGap() * 2);
+    std::cerr << "bridge: IBKR pacing violation: the bars requests now " << barsGap() << " seconds apart" << std::endl;
+    sleepFor(30);
+    pace();
+    b = ask();
+  }
+  return b;
+}
+
+// Items 0..n-1 by `work` on BARS_PARALLEL workers sharing one connection; while paused, nothing new starts and the
+// pause is acknowledged once none is busy. A worker's failure stops the others and is thrown. The seconds paused.
+inline double parallel(std::size_t n, Pause& p, const std::function<void(std::size_t)>& work) {
+  const std::size_t workers = std::max<std::size_t>(1, std::min<std::size_t>(std::stoul(env("BARS_PARALLEL", "4")), std::max<std::size_t>(1, n)));
+  std::atomic<std::size_t> next{0};
+  std::atomic<int> busy{0}, alive{int(workers)};
+  std::mutex failM;
+  std::string fail;
+  std::vector<std::thread> ts;
+  for (std::size_t k = 0; k < workers; ++k)
+    ts.emplace_back([&] {
+      while (true) {
+        {
+          std::lock_guard<std::mutex> l(failM);
+          if (!fail.empty()) break;
+        }
+        if (p.on()) { sleepFor(1); continue; }
+        busy++;
+        const std::size_t i = next++;
+        if (i >= n) { busy--; break; }
+        try {
+          work(i);
+        } catch (const std::exception& e) {
+          std::lock_guard<std::mutex> l(failM);
+          if (fail.empty()) fail = e.what();
+        }
+        busy--;
+      }
+      alive--;
+    });
+  double paused = 0;
+  while (alive > 0) {
+    if (p.on()) {
+      if (busy == 0) p.ack(true);
+      paused += 0.5;
+    } else {
+      p.ack(false);
+    }
+    sleepFor(0.5);
+  }
+  for (auto& t : ts) t.join();
+  p.ack(false);
+  if (!fail.empty()) throw std::runtime_error(fail);
+  return paused;
+}
+
+// --- the daily bars
+// The kept file's rows and a fetch's (the header first in each): the fetch's share-days replace the kept ones, sorted
+// by date and ticker; the header the fetch's.
+inline std::vector<Row> mergeDaily(const std::vector<Row>& kept, const std::vector<Row>& fresh) {
+  const auto day = [](const std::string& d) { return d.size() > 10 ? d.substr(0, 10) : d; };
+  std::set<std::string> keys;
+  for (std::size_t i = 1; i < fresh.size(); ++i)
+    if (fresh[i].size() >= 2) keys.insert(day(fresh[i][0]) + '\0' + fresh[i][1]);
+  std::vector<Row> rows;
+  for (std::size_t i = 1; i < kept.size(); ++i)
+    if (kept[i].size() >= 2 && !keys.count(day(kept[i][0]) + '\0' + kept[i][1])) rows.push_back(kept[i]);
+  for (std::size_t i = 1; i < fresh.size(); ++i) rows.push_back(fresh[i]);
+  std::stable_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) {
+    const auto x = day(a[0]), y = day(b[0]);
+    return x != y ? x < y : a[1] < b[1];
+  });
+  std::vector<Row> out{fresh.empty() ? Row{"date", "ticker", "open", "high", "low", "close", "volume"} : fresh[0]};
+  out.insert(out.end(), rows.begin(), rows.end());
+  return out;
+}
+
+// The pool's daily bars from IBKR as rows (the header first): a share its exchange gives none for is asked again
+// through SMART (the exchange as its primary) until 3 of an exchange get none that way either.
+inline Result bars(const std::string& market, const ojson& book, const std::string& duration, std::vector<Row>& out) {
+  std::vector<std::string> pool;
+  if (book.contains("pool") && book["pool"].is_array() && !book["pool"].empty()) {
+    for (const auto& x : book["pool"]) pool.push_back(x.is_string() ? x.get<std::string>() : x.dump());
+  } else {
+    const ojson& src = book.contains("candidates") && book["candidates"].is_array() ? book["candidates"] : book.value("orders", ojson::array());
+    for (const auto& x : src)
+      if (x.is_object() && x.contains("ticker")) pool.push_back(x["ticker"].get<std::string>());
+  }
+  Pause& p = pause();
+  while (p.on()) p.ack(true), sleepFor(2);
+  p.ack(false);
+  try {
+    auto ib = Ib::connect(clientId(market) + 2);
+    std::mutex m;
+    std::map<std::string, int> why, smartTries;
+    std::set<std::string> smartWorks;
+    std::atomic<int> got{0}, missing{0}, viaSmart{0};
+    out.assign(1, Row{"date", "ticker", "open", "high", "low", "close", "volume"});
+    const double paused = parallel(pool.size(), p, [&](std::size_t k) {
+      const std::string& t = pool[k];
+      const Share q = ib->qualify(shareOf(t, market));
+      std::vector<Bar> b;
+      if (q.valid()) {
+        b = pacedBars([&] { return ib->bars(q, duration, 60); });
+        std::string err = Ib::barsError();
+        bool tryAlt;
+        {
+          std::lock_guard<std::mutex> l(m);
+          tryAlt = b.empty() && q.exchange != "SMART" && (smartWorks.count(q.exchange) || smartTries[q.exchange] < 3);
+        }
+        if (tryAlt) {
+          const Share alt = ib->qualify({0, q.symbol, "SMART", q.exchange, q.currency});
+          if (alt.valid()) b = pacedBars([&] { return ib->bars(alt, duration, 60); }), err = Ib::barsError();
+          std::lock_guard<std::mutex> l(m);
+          if (!b.empty()) smartWorks.insert(q.exchange), viaSmart++;
+          else smartTries[q.exchange]++;
+        }
+        if (b.empty()) {
+          std::lock_guard<std::mutex> l(m);
+          why[q.exchange + " " + (err.empty() ? "no error: no bars" : err.substr(0, 90))]++;
+        }
+      } else {
+        std::lock_guard<std::mutex> l(m);
+        why["not found at IBKR"]++;
+      }
+      std::vector<Row> rows;
+      for (const auto& x : b) rows.push_back({isoDay(x.time), t, py(x.open), py(x.high), py(x.low), py(x.close), py(std::isfinite(x.volume) ? x.volume : 0)});
+      {
+        std::lock_guard<std::mutex> l(m);
+        out.insert(out.end(), rows.begin(), rows.end());
+      }
+      (b.empty() ? missing : got)++;
+      if (!ib->connected()) throw std::runtime_error("IB Gateway closed the connection after " + std::to_string(got + missing) + " of " + std::to_string(pool.size()));
+    });
+    std::vector<std::pair<std::string, int>> top(why.begin(), why.end());
+    std::sort(top.begin(), top.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::string sb;
+    for (std::size_t i = 0; i < std::min<std::size_t>(4, top.size()); ++i) sb += (i ? "; " : "") + std::to_string(top[i].second) + " " + top[i].first;
+    return {0, market + " bars: " + std::to_string(got) + " shares from IBKR (" + std::to_string(viaSmart) + " through SMART), " + std::to_string(missing) +
+                   " without bars" + (paused >= 30 ? "; paused " + std::to_string(long(paused / 60)) + " minutes for the bridge's other steps" : "") +
+                   (sb.empty() ? "" : ": " + sb)};
+  } catch (const std::exception& e) {
+    return {1, "bars: " + std::string(e.what())};
+  }
+}
+
+// --- the 5-minute bars
+using DayRows = std::map<std::string, ojson>;  // day (yyyy-mm-dd) -> its rows [time, high, low, close, open, volume]
+
+// A month file (the store's, or none) with the fetch's days merged in: a day IBKR answered again replaces the kept one.
+inline std::string mergeMonth(const std::optional<std::string>& old, const DayRows& days) {
+  ojson doc = old && !old->empty() ? ojson::parse(*old) : ojson::object();
+  std::map<std::string, ojson> d;
+  if (doc.contains("days") && doc["days"].is_object())
+    for (const auto& [k, v] : doc["days"].items()) d[k] = v;
+  for (const auto& [k, v] : days) d[k] = v;
+  ojson out = ojson::object();
+  for (const auto& [k, v] : d) out[k] = v;
+  doc["complete"] = doc.value("complete", false);
+  doc["days"] = out;
+  doc["source"] = "IBKR 5-minute TRADES bars, regular hours: [time, high, low, close, open, volume]";
+  return doc.dump();
+}
+
+// IBKR's 5-minute bars (a bar's time "yyyyMMdd hh:mm:ss [zone]") by day, as the store keeps them.
+inline DayRows byDay(const std::vector<Bar>& bars) {
+  DayRows out;
+  for (const auto& b : bars) {
+    std::istringstream in(b.time);
+    std::string d, t;
+    in >> d >> t;
+    if (d.size() != 8 || t.size() < 5) continue;
+    const std::string day = d.substr(0, 4) + "-" + d.substr(4, 2) + "-" + d.substr(6, 2);
+    out[day].push_back(ojson::array({t.substr(0, 5), b.high, b.low, b.close, b.open, std::isfinite(b.volume) ? b.volume : 0.0}));
+  }
+  return out;
+}
+
+// Whether the store holds the month of `at` (before this month) with 15 sessions or more under `dir`.
+inline bool haveMonth(const std::string& dir, std::chrono::sys_days at, const std::string& thisMonth) {
+  const std::string month = std::format("{:%Y-%m}", at);
+  if (month >= thisMonth) return false;
+  try {
+    const auto b = store::get(dir + month + ".json");
+    if (!b || b->empty()) return false;
+    const ojson j = ojson::parse(*b);
+    return j.contains("days") && j["days"].is_object() && j["days"].size() >= 15;
+  } catch (...) {
+    return false;
+  }
+}
+
+// The shares' last `days` sessions of 5-minute bars into the store, 20 sessions a request (a month the store holds
+// already skipped); each share's months merged with the store's and written in one commit.
+inline Result intraday(const std::string& market, const std::vector<std::string>& tickers, int days, const std::function<void(const std::string&)>& progress = {}) {
+  Pause& p = pause();
+  while (p.on()) p.ack(true), sleepFor(2);
+  p.ack(false);
+  std::atomic<int> got{0}, none{0}, files{0};
+  std::mutex m;
+  std::map<std::string, int> why;
+  try {
+    auto ib = Ib::connect(clientId(market) + 9);
+    parallel(tickers.size(), p, [&](std::size_t k) {
+      const std::string& t = tickers[k];
+      const Share q = ib->qualify(shareOf(t, market));
+      if (!q.valid()) {
+        none++;
+        std::lock_guard<std::mutex> l(m);
+        why["not found at IBKR"]++;
+        return;
+      }
+      const auto colon = t.find(':');
+      const std::string ex = colon != std::string::npos ? t.substr(0, colon) : market == "UK" ? "LSE" : (q.primaryExchange.empty() ? q.exchange : q.primaryExchange);
+      std::string sym = colon != std::string::npos ? t.substr(colon + 1) : t;
+      std::replace(sym.begin(), sym.end(), ' ', '.');
+      const std::string dir = "intraday/" + ex + "/" + sym + "/";
+      const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+      const std::string thisMonth = std::format("{:%Y-%m}", now);
+      DayRows all;
+      for (int c = 0; c * 20 < days; ++c) {
+        const auto endAt = now - std::chrono::days(28 * c);
+        const auto endDay = std::chrono::floor<std::chrono::days>(endAt);
+        if (c > 0 && haveMonth(dir, endDay, thisMonth) && haveMonth(dir, endDay - std::chrono::days(28), thisMonth)) continue;
+        const std::string end = c == 0 ? "" : std::format("{:%Y%m%d-%H:%M:%S}", endAt);
+        const int span = std::min(20, days - c * 20);
+        const auto b = pacedBars([&] { return ib->intradayBars(q, end, std::to_string(span) + " D", 90); });
+        if (b.empty() && !Ib::barsError().empty()) {
+          std::lock_guard<std::mutex> l(m);
+          why[Ib::barsError().substr(0, 60)]++;
+        }
+        for (auto& [d, rows] : byDay(b)) all[d] = rows;
+      }
+      if (all.empty()) { none++; return; }
+      const int g = ++got;
+      std::map<std::string, DayRows> months;
+      for (const auto& [d, rows] : all) months[d.substr(0, 7)][d] = rows;
+      std::vector<std::pair<std::string, std::optional<std::string>>> out;
+      for (const auto& [mo, ds] : months) {
+        const std::string path = dir + mo + ".json";
+        out.emplace_back(path, mergeMonth(store::get(path), ds));
+      }
+      try {
+        store::putAll(out, market + " 5-minute bars " + sym + " (" + std::to_string(out.size()) + " months)");
+        files += int(out.size());
+      } catch (const std::exception& e) {
+        std::lock_guard<std::mutex> l(m);
+        why["store: " + std::string(e.what()).substr(0, 60)]++;
+      }
+      if (progress && g % 10 == 0) progress(market + " 5-minute bars: " + std::to_string(g) + " of " + std::to_string(tickers.size()) + " shares");
+    });
+  } catch (const std::exception& e) {
+    return {1, market + " 5-minute bars: " + e.what()};
+  }
+  std::string w;
+  for (const auto& [k, v] : why) w += (w.empty() ? "" : ", ") + k + "=" + std::to_string(v);
+  return {got > 0 || tickers.empty() ? 0 : 1, market + " 5-minute bars: " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares (" +
+                                                 std::to_string(days) + " sessions), " + std::to_string(files) + " month files kept" +
+                                                 (none > 0 ? "; none for " + std::to_string(none) + (w.empty() ? "" : " {" + w + "}") : "")};
+}
+
+// --- the IBKR check and the watchdog's ping
+inline const std::map<std::string, std::string>& probes() {
+  static const std::map<std::string, std::string> p{{"UK", "VOD"}, {"US", "AAPL"}, {"APAC", "BHP"}, {"EU", "AIR"}, {"INDEX", "EXS1"}};
+  return p;
+}
+
+// The API, the account (paper or live), whether the market's real-time and historical data come through (one liquid
+// share), the positions, the open orders and today's refused ones.
+inline ojson diag(const std::string& market) {
+  ojson out{{"market", market}};
+  std::unique_ptr<Ib> ib;
+  try {
+    ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), clientId(market) + 3, 1);
+  } catch (const std::exception& e) {
+    out["api"] = false, out["error"] = e.what();
+    return out;
+  }
+  ib->sleep(0.5);
+  const auto accounts = ib->accounts();
+  out["api"] = true, out["accounts"] = accounts.size();
+  out["paper"] = accounts.empty() ? ojson() : ojson(std::all_of(accounts.begin(), accounts.end(), [](const std::string& a) { return !a.empty() && a[0] == 'D'; }));
+  const long long t = ib->serverTime(20);
+  out["serverTime"] = t == 0 ? ojson() : ojson(std::format("{:%FT%TZ}", std::chrono::sys_seconds{std::chrono::seconds{t}}));
+  const Share q = ib->qualify(shareOf(probes().at(market), market));
+  if (q.valid()) {
+    const int id = ib->stream(q, "", 1);
+    ib->sleep(4);
+    const auto f = ib->fields(id);
+    out["probe"] = q.symbol, out["dataType"] = ib->dataType(id);
+    for (const char* k : {"bid", "ask", "last", "close"}) out[k] = f.count(k) ? ojson(f.at(k)) : ojson();
+    ib->unstream(id);
+    const auto b = ib->bars(q, "5 D", 20);
+    out["historyBars"] = b.size();
+    if (b.empty() && !Ib::barsError().empty()) out["historyError"] = Ib::barsError();
+  }
+  try {
+    ojson held = ojson::array();
+    for (const auto& p : ib->positions())
+      if (p.qty != 0) held.push_back({{"symbol", p.share.symbol}, {"conId", p.share.conId}, {"currency", p.share.currency}});
+    out["positions"] = held;
+  } catch (const std::exception& e) {
+    out["positionsError"] = e.what();
+  }
+  try {
+    ojson oo = ojson::array(), refused = ojson::array();
+    for (const auto& o : ib->openOrders())
+      if (!o.dead()) oo.push_back({{"symbol", o.share.symbol}, {"ref", o.ref}, {"action", o.action}, {"type", o.type}});
+    const std::string day = std::format("{:%F}", std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now()));
+    for (const auto& o : ib->completedOrders())
+      if (o.status == "Inactive" && o.ref.find(day) != std::string::npos) refused.push_back({{"symbol", o.share.symbol}, {"ref", o.ref}, {"action", o.action}, {"type", o.type}});
+    out["openOrders"] = oo, out["refused"] = refused;
+  } catch (const std::exception& e) {
+    out["ordersError"] = e.what();
+  }
+  ojson errs = ojson::array();
+  for (const auto& n : ib->notes())
+    if (n.rfind("reader", 0) != 0) errs.push_back(n);
+  while (errs.size() > 5) errs.erase(errs.begin());
+  out["errors"] = errs;
+  ib->close();
+  return out;
+}
+
+// The watchdog's check: does IB Gateway answer, and does it still reach IBKR's servers (one share's contract within
+// 20 seconds; its clock alone is not enough: a session taken over elsewhere still answers it, 6 Nov). "" when it does.
+inline std::string ping() {
+  try {
+    auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), 9, 1);
+    if (ib->serverTime(20) == 0) return "no answer: the clock";
+    const Share q = ib->qualify({0, "VOD", "SMART", "LSE", "GBP"});
+    ib->close();
+    return q.valid() ? "" : "no answer from IBKR's servers: the contract lookup returned nothing";
+  } catch (const std::exception& e) {
+    return std::string("no answer: ") + e.what();
+  }
+}
+
+}  // namespace bridge::rec
