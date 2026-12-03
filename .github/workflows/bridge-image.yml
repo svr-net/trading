@@ -9,8 +9,11 @@ on:
     paths:
       - 'tools/ibkr/java/**'
       - 'tools/ibkr/java-test/**'
-      - 'apps/ofm_intraday.cpp'
+      - 'apps/psar_live.cpp'
       - 'include/intraday/**'
+      - 'include/bridge/**'
+      - 'src/bridge/**'
+      - 'tests/psar/**'
       - 'backends/**'
       - 'docker/ibkr/Dockerfile.ibkr'
       - 'docker/ibkr/ibkr-start.sh'

@@ -32,19 +32,11 @@
 //   ofm_intraday --market UK --bars DIR[,DIR] [--slots 5] [--capital 6000] [--warmup 60] [--shrink 300] [--t 2]
 //                [--period -1] [--window 250] [--learn 1] [--slip 10] [--stamp-free aim.txt] [--backend threads]
 //                [--json out.json] [--trades out.csv] [--plan plan.json]
-//   ofm_intraday --live plan.json --in today.json --out step.json
 //   ofm_intraday --check
 //
-// --plan: what the live step goes on from: the learnt choices (each volatility state's period; per period and cell
-// the buy's value before costs and the stop's offset) and each share's running state after its last bar.
-// --live: the bridge's 5-minute check (tools/ibkr: Psar.java). In: {"day", "bars": {ticker: [[o,h,l,c,v], ...]} (the
-// day's finished bars), "positions": {ticker: {"sar","ep","af","step","off","applied"}} (applied: the day's bars its
-// SAR has taken), "held": n (slots taken), "buyable": [the tickers that may be bought: their last bar the latest], "states": true
-// (each share's state, for the checks)}. Out: each position's stop for the next bar
-// and its SAR carried over the new bars (sold: its stop reached on a finished bar), and the buys: the shares whose
-// SAR turned up at their last bar (the plan's last bar before the day's first), valued after the round trip, best
-// first, as many as free slots, each with its shares, its stop and its SAR; and how near each share's SAR is to
-// turning up ("near", in volatilities). The same kernels as the backtest.
+// --plan: what the live book goes on from (apps/psar_live, include/intraday/live.hpp: the same kernels): the learnt
+// choices (each volatility state's period; per period and cell the buy's value before costs and the stop's offset)
+// and each share's running state after its last bar.
 //
 // State at a point (after a bar's close): the moves over the last 1, 6, 24 and 96 points, each in the share's current
 // 5-minute volatility (times the square root of the points), and that volatility against its longer average. The
@@ -68,12 +60,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include "intraday/live.hpp"
 #include "intraday/psar.hpp"
 #include "strategy/backend.hpp"
 
 namespace fs = std::filesystem;
 using namespace psar;
-using json = nlohmann::json;
 
 namespace {
 
@@ -88,15 +80,6 @@ std::vector<std::string> split(const std::string& s, char c) {
   std::istringstream in(s);
   while (std::getline(in, x, c)) v.push_back(x);
   return v;
-}
-
-// A bar as stored (or as the bridge sends it) made whole: a missing open is the last close; high and low hold the
-// open and close. False: not a bar.
-bool clean(Bar& b, double prev) {
-  if (!std::isfinite(b.o) || b.o <= 0) b.o = std::isfinite(prev) ? prev : b.c;
-  if (!(b.h > 0 && b.l > 0 && b.c > 0 && b.o > 0)) return false;
-  b.h = std::max({b.h, b.o, b.c}), b.l = std::min({b.l, b.o, b.c});
-  return true;
 }
 
 // A share: its bars as one series, each bar's day, the days' spans and usual traded value, and its sweep.
@@ -144,7 +127,7 @@ struct Lib {
   }
 };
 
-struct Pos {
+struct Trade {
   std::size_t share = SIZE_MAX;  // SIZE_MAX: none
   double entry = 0, frac = 1, cost = 0, mark = 0, off = 0;
   Sar z;
@@ -154,120 +137,6 @@ struct Pos {
 };
 
 json num(double x) { return std::isfinite(x) ? json(x) : json(nullptr); }
-
-json stateJson(const State& s) {
-  json closes = json::array(), series = json::array();
-  for (std::size_t k = std::min(s.n, WIN); k-- > 0;) closes.push_back(s.close(k));  // oldest first
-  for (std::size_t p = 0; p < NP; ++p) {
-    const auto& e = s.series[p];
-    series.push_back({{"up", e.up}, {"sar", e.sar}, {"ep", e.ep}, {"af", e.af}, {"turn", s.turn[p]}});
-  }
-  const auto bar = [](const Bar& b) { return json{b.o, b.h, b.l, b.c}; };
-  return {{"n", s.n}, {"vs", s.vs}, {"vl", s.vl}, {"sigma", s.sigma}, {"closes", closes}, {"last", bar(s.last)}, {"before", bar(s.before)},
-          {"cell", s.cell}, {"vstate", s.vstate}, {"sar", series}};
-}
-
-State stateOf(const json& j) {
-  State s;
-  s.n = j.at("n").get<std::size_t>(), s.vs = j.at("vs").get<double>(), s.vl = j.at("vl").get<double>(), s.sigma = j.at("sigma").get<double>();
-  const auto& c = j.at("closes");
-  for (std::size_t k = 0; k < c.size(); ++k) s.closes[(s.n - c.size() + k) % WIN] = c[k].get<double>();
-  const auto bar = [](const json& b) { return Bar{b[0].get<double>(), b[1].get<double>(), b[2].get<double>(), b[3].get<double>(), 0}; };
-  s.last = bar(j.at("last")), s.before = bar(j.at("before"));
-  s.cell = j.at("cell").get<long>(), s.vstate = j.at("vstate").get<long>();
-  for (std::size_t p = 0; p < NP; ++p) {
-    const auto& e = j.at("sar")[p];
-    s.series[p] = {e.at("up").get<bool>(), e.at("sar").get<double>(), e.at("ep").get<double>(), e.at("af").get<double>()};
-    s.turn[p] = e.at("turn").get<bool>();
-  }
-  return s;
-}
-
-// The live 5-minute step (see the head).
-int live(const std::string& planPath, const std::string& inPath, const std::string& outPath) {
-  json plan, in;
-  {
-    std::ifstream f(planPath);
-    if (!f) die("no plan " + planPath);
-    f >> plan;
-  }
-  {
-    std::ifstream f(inPath);
-    if (!f) die("no input " + inPath);
-    f >> in;
-  }
-  const std::string market = plan.at("market").get<std::string>();
-  const double capital = plan.at("capital").get<double>(), slipBp = plan.at("slip").get<double>(), money = plan.at("money").get<double>();
-  const std::size_t slots = plan.at("slots").get<std::size_t>();
-  const auto& periods = plan.at("periods");
-  const auto& buy = plan.at("buy");
-  const json bars = in.value("bars", json::object()), positions = in.value("positions", json::object());
-  std::set<std::string> buyable;
-  for (const auto& t : in.value("buyable", json::array())) buyable.insert(t.get<std::string>());
-  std::size_t held = in.value("held", std::size_t(0));
-  json out{{"market", market}, {"day", in.value("day", "")}, {"plan", plan.at("day")}, {"positions", json::object()}, {"buys", json::array()}, {"near", json::object()},
-           {"shares", 0}};
-  const std::string planDay = plan.at("day").get<std::string>();
-  std::vector<std::pair<double, json>> want;
-  for (const auto& [t, sj] : plan.at("shares").items()) {
-    State s = stateOf(sj.at("state"));
-    const json* pj = positions.contains(t) ? &positions.at(t) : nullptr;
-    Sar z;
-    double off = 0;
-    std::size_t applied = 0;
-    if (pj) z = {pj->at("sar").get<double>(), pj->at("ep").get<double>(), pj->at("af").get<double>(), pj->at("step").get<double>()},
-       off = pj->at("off").get<double>(), applied = pj->value("applied", std::size_t(0));
-    bool sold = false, broken = false;
-    std::size_t k = 0;
-    double prev = s.last.c;
-    if (bars.contains(t))
-      for (const auto& x : bars.at(t)) {
-        Bar b{x[0].is_number() ? x[0].get<double>() : kNaN, x[1].get<double>(), x[2].get<double>(), x[3].get<double>(), x.size() > 4 && x[4].is_number() ? x[4].get<double>() : 0};
-        if (!clean(b, prev)) continue;
-        if (std::fabs(std::log(b.o / s.last.c)) > 0.5) { broken = true; break; }  // a split or a data error: no trading
-        if (pj && k >= applied && !sold) {  // the position's SAR over the bar (its stop at IBKR sold it, if reached)
-          const double sar = nextSar(z, s);
-          if (std::isfinite(hit(b, prev, stopLevel(sar, off, s), 0))) sold = true;
-          else carry(z, sar, b);
-        }
-        advance(s, b), prev = b.c, ++k;
-      }
-    if (broken) continue;
-    out["shares"] = out["shares"].get<int>() + 1;
-    if (in.value("states", false)) out["states"][t] = stateJson(s);  // the checks: the state the plan would have
-    if (pj) {
-      const double sar = nextSar(z, s);
-      out["positions"][t] = {{"stop", stopLevel(sar, off, s)}, {"sold", sold}, {"sar", z.sar}, {"ep", z.ep}, {"af", z.af}, {"step", z.step}, {"off", off}, {"applied", k}};
-      continue;
-    }
-    if (s.cell < 0 || s.vstate < 0) continue;
-    const std::size_t P = periods[std::size_t(s.vstate)].get<std::size_t>();
-    // how near the SAR is to turning up, in volatilities (down: the reversal level over the close; up: it must turn
-    // down first), for the bridge to fetch the nearest shares first
-    const auto& e = s.series[P];
-    out["near"][t] = (e.up ? 10 + (s.last.c - e.sar) : (e.sar - s.last.c)) / (s.sigma * s.last.c);
-    if (!s.turn[P] || !buyable.count(t) || sj.value("day", "") != planDay) continue;  // a share behind the plan: its state has a gap
-    const auto& v = buy[P][std::size_t(s.cell)];
-    if (v[0].is_null()) continue;
-    const double usual = sj.value("usual", 0.0), frac = std::min(1.0, 0.2 * usual / capital), amount = capital * frac;
-    const double cost = roundTrip(market.c_str(), amount, s.last.c, sj.value("stampFree", true), slipBp), value = v[0].get<double>() - cost;
-    if (!(value > 0)) continue;
-    const double qty = std::floor(amount / (s.last.c * money));
-    if (qty < 1) continue;
-    const Sar u = s.upAt(P);
-    const double o = OFF[v[1].get<std::size_t>()];
-    want.push_back({value, {{"ticker", t}, {"value", value}, {"cost", cost}, {"period", STEPS[P]}, {"cell", s.cell}, {"vstate", s.vstate}, {"qty", qty},
-                            {"price", s.last.c}, {"amount", amount}, {"stop", stopLevel(nextSar(u, s), o, s)}, {"sar", u.sar}, {"ep", u.ep}, {"af", u.af},
-                            {"step", u.step}, {"off", o}, {"applied", k}}});
-  }
-  std::stable_sort(want.begin(), want.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-  for (auto& [v, b] : want) {
-    if (held >= slots) break;
-    out["buys"].push_back(b), ++held;
-  }
-  std::ofstream(outPath) << out.dump(1);
-  return 0;
-}
 
 // The checks (--check, no data needed): on generated series, the plan's state carried through the live step equals
 // the sweep's (a series cut anywhere, its state written to JSON and read back, the rest advanced: the same state, bit
@@ -345,7 +214,7 @@ int check() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string market = "UK", barsDirs, stampPath, jsonOut, tradesOut, planOut, backendName = "threads", livePlan, liveIn, liveOut;
+  std::string market = "UK", barsDirs, stampPath, jsonOut, tradesOut, planOut, backendName = "threads";
   std::size_t slots = 5, warmup = 60;
   double capital = 6000, slipBp = 10, shrink = 300, minT = 2;
   long force = -1;
@@ -370,15 +239,8 @@ int main(int argc, char** argv) {
     else if (a == "--json") jsonOut = next();
     else if (a == "--trades") tradesOut = next();
     else if (a == "--plan") planOut = next();
-    else if (a == "--live") livePlan = next();
-    else if (a == "--in") liveIn = next();
-    else if (a == "--out") liveOut = next();
     else if (a == "--check") return check();
     else die("unknown argument " + a);
-  }
-  if (!livePlan.empty()) {
-    if (liveIn.empty() || liveOut.empty()) die("usage: ofm_intraday --live plan.json --in today.json --out step.json");
-    return live(livePlan, liveIn, liveOut);
   }
   if (barsDirs.empty()) die("usage: ofm_intraday --market UK --bars DIR[,DIR] (see the source's head)");
   const auto bf = strat::backends().find(backendName);
@@ -526,7 +388,7 @@ int main(int argc, char** argv) {
   };
 
   std::vector<Lib> libs(NP);
-  std::vector<Pos> open;
+  std::vector<Trade> open;
   std::vector<std::size_t> used(NVS * NP, 0);  // trades bought, by volatility state and period
   std::vector<double> daily;
   std::ofstream tl;
@@ -541,7 +403,7 @@ int main(int argc, char** argv) {
     std::map<std::size_t, std::size_t> heldOf;
     for (std::size_t p = 0; p < open.size(); ++p) if (open[p].share != SIZE_MAX) heldOf[open[p].share] = p;
     const auto sell = [&](std::size_t p, double px) {
-      Pos& q = open[p];
+      Trade& q = open[p];
       const double r = px / q.entry - 1;
       dayRet += ((px / q.mark - 1) - q.cost) * q.frac / double(slots);
       ++nTrades, nWin += r - q.cost > 0, sumRet += r - q.cost, sumGross += r, sumCost += q.cost, sumPoints += double(q.points);
@@ -563,7 +425,7 @@ int main(int argc, char** argv) {
         const std::size_t j = sp->second.first + k;
         const auto h = heldOf.find(si);
         if (h != heldOf.end() && j > 0) {  // the 5-minute check: the stop moved with the SAR, the bar walked
-          Pos& q = open[h->second];
+          Trade& q = open[h->second];
           ++q.points;
           double from = s.bars[j - 1].c;
           if (q.buying) q.buying = false, q.entry = q.mark = from = s.bars[j].o, q.bought = days[di];
@@ -591,7 +453,7 @@ int main(int argc, char** argv) {
         if (heldOf.size() >= slots) break;
         const Share& s = shares[si];
         const std::size_t j = s.span.at(di).first + k;
-        Pos q;
+        Trade q;
         q.share = si, q.buying = true, q.frac = std::min(1.0, 0.2 * s.usual.at(di) / capital);
         q.cost = roundTrip(market.c_str(), capital * q.frac, s.bars[j].c, s.stampFree, slipBp);
         const std::size_t P = inUse[std::size_t(s.w.vstate[j])];
@@ -633,7 +495,7 @@ int main(int argc, char** argv) {
     for (std::size_t p = 0; p < NP; ++p) if (used[vs * NP + p]) std::printf(" %g: %zu", STEPS[p], used[vs * NP + p]);
     std::printf("\n");
   }
-  // the plan: what the live 5-minute step goes on from (--live)
+  // the plan: what the live book goes on from (apps/psar_live)
   if (!planOut.empty()) {
     choose(days.size());
     nlohmann::ordered_json pl;

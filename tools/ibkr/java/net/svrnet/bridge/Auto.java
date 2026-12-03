@@ -554,10 +554,8 @@ final class Auto {
         return done(r);
     }
 
-    // --- the live PSAR book (Psar): every 5 minutes through the session, the engine's kernels deciding -------------------
+    // --- the live PSAR book (apps/psar_live): its program through each session, the engine's kernels deciding ------------
     static final Set<String> PSAR = new LinkedHashSet<>(List.of(env("PSAR", "UK,US", true).split(",")));
-    static final Set<String> PSAR_RUNNING = ConcurrentHashMap.newKeySet();
-    static final Map<String, Long> PSAR_SLOT = new ConcurrentHashMap<>();
     static final Map<String, String> PSAR_PLAN = new ConcurrentHashMap<>();
 
     /** The night's plan (psar/<M>.json in the store, made by the evening's scan), read once a day into the cache. */
@@ -589,35 +587,40 @@ final class Auto {
         }
     }
 
-    static Done psar(String m) {
-        Steps.Result r = step(() -> {
-            try (Ib ib = Ib.connect(300 + Book.MARKETS.indexOf(m))) {  // its own client: only it may move its stops
-                Psar p = new Psar(ib, m, today(m), System.currentTimeMillis() / 1000, Path.of(HISTORY, "holds-" + m + "P.json"), psarPlan(m),
-                        Psar.program(Path.of(CACHE)));
-                String last;
-                try {
-                    last = p.run();
-                } finally {
-                    Mirror.changed();
-                }
-                return new Steps.Result(0, new ArrayList<>(p.lines()), last);
-            }
-        });
-        if (r.code() != 0 || !r.lines().isEmpty()) log(m, "psar", r.code() == 0, r.last());
-        return done(r);
-    }
+    /** The live book's program (apps/psar_live: IBKR's C++ client, one connection all session, the bars streamed, the
+     * engine's kernels): started for each PSAR market's session, its lines relayed. */
+    static final String PSAR_BIN = env("PSAR_BIN", "/app/psar_live", false);
+    static final Map<String, String[]> PSAR_SESSION = Map.of("UK", new String[] {"08:00", "16:30"}, "US", new String[] {"09:30", "16:00"});
+    static final Map<String, Process> PSAR_PROC = new ConcurrentHashMap<>();
 
-    /** The PSAR book's turn (every PSAR market, whether or not its daily book is automatic): once each 5-minute bar has
-     * finished (20 seconds after), on weekdays from the open to 10 minutes after the close. */
+    /** The PSAR book's turn (every PSAR market, whether or not its daily book is automatic): its program running from 5
+     * minutes before the open to 10 minutes after the close (started again within a minute if it ends early). */
     static void psarTick(String m) {
         ZonedDateTime now = now(m);
-        String[] ses = Psar.SESSION.get(m);
-        long slot = now.toEpochSecond() / 300;
+        String[] ses = PSAR_SESSION.get(m);
         if (ses == null || now.getDayOfWeek().getValue() >= 6 || Boolean.FALSE.equals(GATEWAY.get("ok"))) return;
-        if (between(now, at(now, ses[0], 0), at(now, ses[1], 10)) && now.toEpochSecond() % 300 >= 20
-                && !Long.valueOf(slot).equals(PSAR_SLOT.get(m)) && !PSAR_RUNNING.contains(m)) {
-            PSAR_SLOT.put(m, slot);
-            psarSoon(m);
+        Process p = PSAR_PROC.get(m);
+        if (p != null && p.isAlive()) {
+            Mirror.changed();  // its state file: in the store within a minute
+        } else if (between(now, at(now, ses[0], -5), at(now, ses[1], 5)) && mayTry(m, "psar", 1, 0)) {
+            ATTEMPTS.put(m + " psar " + today(m), new long[] {0, System.nanoTime()});
+            try {
+                Path plan = psarPlan(m);
+                if (!Files.exists(plan)) {
+                    err("psar " + m + ": no plan in the store yet");
+                } else {
+                    long open = at(now, ses[0], 0).toEpochSecond(), until = at(now, ses[1], 10).toEpochSecond();
+                    Process q = new ProcessBuilder(PSAR_BIN, "--market", m, "--plan", plan.toString(), "--state", Path.of(HISTORY, "holds-" + m + "P.json").toString(),
+                            "--day", today(m), "--open", String.valueOf(open), "--until", String.valueOf(until), "--client", String.valueOf(300 + Book.MARKETS.indexOf(m)))
+                            .redirectErrorStream(true).start();
+                    PSAR_PROC.put(m, q);
+                    Thread t = new Thread(() -> relay(m, q), "psar-" + m);
+                    t.setDaemon(true);
+                    t.start();
+                }
+            } catch (IOException e) {
+                err("psar " + m + ": " + e.getMessage());
+            }
         }
         // a market whose daily book is not automatic: its 5-minute bars still fetched after the session, for the next plan
         if (!AUTO.contains(m) && INTRADAY && between(now, at(now, ses[1], 40), at(now, ses[1], 360)) && !isDone(m, "intraday") && BARS_RUNNING.isEmpty()
@@ -625,19 +628,22 @@ final class Auto {
             job(m, "intraday", mk -> fetchIntraday(mk, 1), true);
     }
 
-    static void psarSoon(String m) {
-        if (!PSAR_RUNNING.add(m)) return;
-        Thread t = new Thread(() -> {
-            try {
-                psar(m);
-            } catch (RuntimeException e) {
-                err("psar " + m + ": " + e.getMessage());
-            } finally {
-                PSAR_RUNNING.remove(m);
+    /** The program's lines: each to the bridge's log; its trades (bought, sold, a stop not placed) to the desk's activity. */
+    static void relay(String m, Process q) {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(q.getInputStream(), StandardCharsets.UTF_8))) {
+            for (String l; (l = r.readLine()) != null;) {
+                err(l);
+                if (l.contains("bought") || l.contains("sold") || l.contains("NO STOP") || l.contains("did not fill") || l.contains("not placed")
+                        || l.contains("qualified") || l.contains("session over"))
+                    log(m, "psar", !l.contains("NO STOP") && !l.contains("not placed"), l);
             }
-        }, "psar-" + m);
-        t.setDaemon(true);
-        t.start();
+            int code = q.waitFor();
+            if (code != 0) log(m, "psar", false, m + " PSAR: the program ended (exit " + code + ")");
+        } catch (IOException | InterruptedException e) {
+            err("psar " + m + ": " + e.getMessage());
+        } finally {
+            Mirror.changed();
+        }
     }
 
     static void protectSoon(String m) {

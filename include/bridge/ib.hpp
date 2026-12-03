@@ -6,6 +6,7 @@
 // that includes IBKR's headers.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -75,6 +76,22 @@ class Ib : public Broker {
   int dataType(int id) const;
   // IBKR's clock (its servers' time, seconds since 1970), or 0 when it does not answer within `seconds`.
   long long serverTime(int seconds);
+  // --- the live PSAR book's (apps/psar_live): one connection all session, answers as IBKR sends them
+  // The shares qualified at once: every request sent (at most 40 a second, IBKR's 50 messages a second), then the
+  // answers awaited together, up to `seconds` (an invalid share: IBKR does not know it, or did not answer).
+  std::vector<Share> qualifyAll(const std::vector<Share>& shares, int seconds);
+  // The share's 5-minute bars streamed (TRADES, regular hours, IBKR keeping them up to date): the day's bars at once,
+  // then the forming bar each time it changes; `sink` gets each (its time: the bar's start, seconds since 1970), on
+  // IBKR's reader thread. Its id.
+  int streamBars5(const Share& s, std::function<void(const Bar&)> sink);
+  void unstreamBars(int id);
+  // A stream's IBKR error (code: message), "" when none.
+  std::string streamError(int id) const;
+  // An order this connection placed changed in place (its id kept; a bracket's child stays its child): its new prices.
+  bool modify(int orderId, double limit, double aux);
+  // Each order's status as IBKR sends it (id, status, filled, remaining), on IBKR's reader thread.
+  void onOrder(std::function<void(int, const std::string&, double, double)> sink);
+
   // IBKR's messages that belong to no request (the data's notices: 354 not subscribed, 2188, ...).
   std::vector<std::string> notes() const;
 

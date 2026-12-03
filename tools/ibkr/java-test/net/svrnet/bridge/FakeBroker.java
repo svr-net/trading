@@ -147,14 +147,6 @@ class FakeBroker implements Broker {
         return bars5.getOrDefault(s.symbol(), List.of());
     }
 
-    /** The day's 5-minute bars by symbol (open, high, low, close, volume, start), as a test sets them. */
-    final Map<String, List<double[]>> dayBars = new java.util.HashMap<>();
-
-    @Override
-    public List<double[]> dayBars5(Share s, String day, java.time.ZoneId zone) {
-        return dayBars.getOrDefault(s.symbol(), List.of());
-    }
-
     @Override
     public boolean modify(Ord w, double limit, double aux) {
         for (T t : trades)

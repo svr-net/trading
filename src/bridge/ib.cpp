@@ -118,6 +118,10 @@ struct Ib::Impl : public DefaultEWrapper {
   std::map<int, std::map<int, double>> quotes;  // a stream's fields by IBKR's tick type
   std::map<int, int> dataTypes;
   std::map<int, std::pair<::Contract, ::Order>> sent;  // a top-level order's contract and order, for a re-place on 103
+  std::map<int, std::pair<::Contract, ::Order>> placed;  // every order this connection placed, to change it in place
+  std::map<int, std::function<void(const Bar&)>> streams;  // the streamed 5-minute bars' sinks
+  std::map<int, std::string> streamErrors;
+  std::function<void(int, const std::string&, double, double)> orderSink;
   std::map<std::string, std::string> acct;
   std::vector<std::string> notesList;
   std::vector<std::string> accountList;
@@ -233,7 +237,21 @@ struct Ib::Impl : public DefaultEWrapper {
   void contractDetailsEnd(int reqId) override {
     if (auto r = reqOf(reqId)) r->finish();
   }
+  std::function<void(const Bar&)> streamOf(int id) {
+    std::lock_guard<std::mutex> l(mapsM);
+    const auto it = streams.find(id);
+    return it == streams.end() ? nullptr : it->second;
+  }
+  static Bar barOf(const ::Bar& b) {
+    Bar x;
+    x.time = b.time, x.open = b.open, x.high = b.high, x.low = b.low, x.close = b.close, x.volume = b.volume.isUnset() ? NAN : num(b.volume);
+    return x;
+  }
+  void historicalDataUpdate(int reqId, const ::Bar& b) override {
+    if (auto f = streamOf(int(reqId))) f(barOf(b));
+  }
   void historicalData(int reqId, const ::Bar& b) override {
+    if (auto f = streamOf(int(reqId))) { f(barOf(b)); return; }
     if (auto r = reqOf(int(reqId))) {
       Bar x;
       x.time = b.time, x.open = b.open, x.high = b.high, x.low = b.low, x.close = b.close, x.volume = b.volume.isUnset() ? NAN : num(b.volume);
@@ -326,6 +344,12 @@ struct Ib::Impl : public DefaultEWrapper {
     l->filled = num(filled);
     l->remaining = num(remaining);
     if (permId != 0) l->permId = permId;
+    std::function<void(int, const std::string&, double, double)> f;
+    {
+      std::lock_guard<std::mutex> g2(mapsM);
+      f = orderSink;
+    }
+    if (f) f(int(id), st, num(filled), num(remaining));
   }
   void error(int id, long long, int code, const std::string& msg, const std::string&) override {
     if (code == 2104 || code == 2106 || code == 2107 || code == 2108 || code == 2158 || code == 2119) return;  // data farm notices
@@ -349,6 +373,13 @@ struct Ib::Impl : public DefaultEWrapper {
         l->status = "Inactive";
       }
       return;
+    }
+    {
+      std::lock_guard<std::mutex> g(mapsM);
+      if (streams.count(id) && code < 2100) {
+        streamErrors[id] = std::to_string(code) + ": " + msg;
+        return;
+      }
     }
     if (auto r = reqOf(id); r && code != 2176 && code < 2100) {  // a request failed (162 no data, 200 no such contract): it ends now
       {
@@ -431,6 +462,28 @@ void Ib::close() {
 void Ib::sleep(double seconds) { std::this_thread::sleep_for(std::chrono::milliseconds(long(seconds * 1000))); }
 
 // --- requests
+namespace {
+// The one listing IBKR's answer names (several: the one whose primary is the exchange asked for, when exactly one is).
+Share pick(const std::vector<ContractDetails>& details, const Share& s) {
+  std::vector<std::pair<long, ::Contract>> byId;
+  const auto add = [](std::vector<std::pair<long, ::Contract>>& v, const ::Contract& c) {
+    for (const auto& x : v)
+      if (x.first == c.conId) return;
+    v.emplace_back(c.conId, c);
+  };
+  for (const auto& x : details) add(byId, x.contract);
+  if (byId.size() > 1 && !s.primaryExchange.empty()) {
+    std::vector<std::pair<long, ::Contract>> on;
+    for (const auto& x : details)
+      if (x.contract.primaryExchange == s.primaryExchange) add(on, x.contract);
+    if (on.size() == 1) byId = on;
+  }
+  if (byId.size() != 1) return {};
+  const Share q = shareOf(byId[0].second);
+  return q.conId == 0 ? Share{} : q;
+}
+}  // namespace
+
 Share Ib::qualifyOne(const Share& s) {
   auto& m = *impl_;
   const int id = ++m.reqIds;
@@ -440,22 +493,76 @@ Share Ib::qualifyOne(const Share& s) {
   m.drop(id);
   if (!ok) return {};
   std::lock_guard<std::mutex> l(r->m);
-  std::vector<std::pair<long, ::Contract>> byId;
-  const auto add = [](std::vector<std::pair<long, ::Contract>>& v, const ::Contract& c) {
-    for (const auto& x : v)
-      if (x.first == c.conId) return;
-    v.emplace_back(c.conId, c);
-  };
-  for (const auto& x : r->details) add(byId, x.contract);
-  if (byId.size() > 1 && !s.primaryExchange.empty()) {  // several listings: the one whose primary is the exchange asked for, when exactly one is
-    std::vector<std::pair<long, ::Contract>> on;
-    for (const auto& x : r->details)
-      if (x.contract.primaryExchange == s.primaryExchange) add(on, x.contract);
-    if (on.size() == 1) byId = on;
+  return pick(r->details, s);
+}
+
+std::vector<Share> Ib::qualifyAll(const std::vector<Share>& shares, int seconds) {
+  auto& m = *impl_;
+  std::vector<std::pair<int, std::shared_ptr<Req>>> asked;
+  for (std::size_t k = 0; k < shares.size(); ++k) {
+    const int id = ++m.reqIds;
+    asked.emplace_back(id, m.req(id));
+    m.client.reqContractDetails(id, contractOf(shares[k]));
+    if (k % 40 == 39) sleep(1.0);  // IBKR's 50 messages a second
   }
-  if (byId.size() != 1) return {};
-  const Share q = shareOf(byId[0].second);
-  return q.conId == 0 ? Share{} : q;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  std::vector<Share> out;
+  for (std::size_t k = 0; k < shares.size(); ++k) {
+    auto& [id, r] = asked[k];
+    const auto left = std::chrono::duration_cast<std::chrono::seconds>(until - std::chrono::steady_clock::now()).count();
+    const bool ok = r->wait(int(std::max<long long>(0, left)));
+    m.drop(id);
+    std::lock_guard<std::mutex> l(r->m);
+    out.push_back(ok ? pick(r->details, shares[k]) : Share{});
+  }
+  return out;
+}
+
+int Ib::streamBars5(const Share& s, std::function<void(const Bar&)> sink) {
+  auto& m = *impl_;
+  const int id = ++m.reqIds;
+  {
+    std::lock_guard<std::mutex> l(m.mapsM);
+    m.streams[id] = std::move(sink);
+  }
+  // formatDate 2: each bar's start in seconds since 1970
+  m.client.reqHistoricalData(id, contractOf(s), "", "1 D", "5 mins", "TRADES", 1, 2, true, TagValueListSPtr());
+  return id;
+}
+
+void Ib::unstreamBars(int id) {
+  auto& m = *impl_;
+  m.client.cancelHistoricalData(id);
+  std::lock_guard<std::mutex> l(m.mapsM);
+  m.streams.erase(id);
+  m.streamErrors.erase(id);
+}
+
+std::string Ib::streamError(int id) const {
+  std::lock_guard<std::mutex> l(impl_->mapsM);
+  const auto it = impl_->streamErrors.find(id);
+  return it == impl_->streamErrors.end() ? "" : it->second;
+}
+
+bool Ib::modify(int orderId, double limit, double aux) {
+  auto& m = *impl_;
+  std::pair<::Contract, ::Order> x;
+  {
+    std::lock_guard<std::mutex> l(m.mapsM);
+    const auto it = m.placed.find(orderId);
+    if (it == m.placed.end()) return false;
+    if (limit != 0) it->second.second.lmtPrice = limit;
+    if (aux != 0) it->second.second.auxPrice = aux;
+    it->second.second.transmit = true;
+    x = it->second;
+  }
+  m.client.placeOrder(orderId, x.first, x.second);
+  return true;
+}
+
+void Ib::onOrder(std::function<void(int, const std::string&, double, double)> sink) {
+  std::lock_guard<std::mutex> l(impl_->mapsM);
+  impl_->orderSink = std::move(sink);
 }
 
 Share Ib::qualify(const Share& s) {
@@ -820,6 +927,7 @@ int Ib::place(const Share& s, const NewOrder& n) {
     std::lock_guard<std::mutex> l(m.mapsM);
     m.orders[id] = std::make_shared<Live>();
     if (n.parentId == 0 && n.transmit) m.sent[id] = {k, o};
+    m.placed[id] = {k, o};
   }
   m.client.placeOrder(id, k, o);
   return id;
