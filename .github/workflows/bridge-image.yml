@@ -103,7 +103,9 @@ jobs:
           set -euo pipefail
           docker buildx build --platform linux/amd64 --target cppclient-src --output type=local,dest=cppclient-src -f docker/ibkr/Dockerfile.ibkr .
           find cppclient-src -maxdepth 3 | head -40
-          git clone -q --depth 1 "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod-store
+          # only vendor/twsapi-cpp from the store (no other file's contents: the store is large)
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod-store
+          git -C eod-store sparse-checkout set vendor/twsapi-cpp
           rm -rf eod-store/vendor/twsapi-cpp && mkdir -p eod-store/vendor && cp -r cppclient-src/cppclient eod-store/vendor/twsapi-cpp
           cd eod-store
           git add -A vendor/twsapi-cpp
