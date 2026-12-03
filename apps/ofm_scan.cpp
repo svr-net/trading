@@ -1,4 +1,4 @@
-// ofm_scan: the daily scan's orchestration, in C++ (it replaces tools/scan/strategies.py and tools/report/daily_email.py).
+// ofm_scan: the daily scan's orchestration.
 //
 //   ofm_scan run   --market UK [--config config/markets.json] [--publish-orders] [--fx data/futures.csv] [--engine ofm_strategy]
 //                  -- <the engine's arguments: --csv data/stocks.csv --costs UK ...>
@@ -14,7 +14,7 @@
 //   ofm_scan mail  report/ofm.json web/data/track.json [--print] the daily report by SMTP (SMTP_SERVER, SMTP_PORT,
 //                  SMTP_USERNAME, SMTP_PASSWORD, MAIL_TO, MAIL_FROM); without SMTP_SERVER printed, nothing sent
 //   ofm_scan index report/strategies.json web/data/strategies.json   the market's entry in the page's index
-//   ofm_scan test  the money split's checks (was tools/scan/test_allocate.py)
+//   ofm_scan test  the money split's checks
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
@@ -1013,7 +1013,7 @@ int cmdIndex(const std::vector<std::string>& a) {  // the market's entry in the 
   return 0;
 }
 
-// ------------------------------------------------------------------ test (was tools/scan/test_allocate.py)
+// ------------------------------------------------------------------ test
 
 int cmdTest() {
   std::mt19937_64 rng(3);

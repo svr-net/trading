@@ -63,7 +63,7 @@ using strat::kNaN;
 namespace {
 
 struct Options {
-  std::string csv, market = "UK", backend, stampFree, venues, overrideCsv, jsonOut, ordersOut, traceOut, synthetic, account, orderModel;
+  std::string csv, market = "UK", backend, stampFree, venues, overrideCsv, jsonOut, ordersOut, traceOut, synthetic, account;
   std::map<std::string, double> params;
   double capital = 5000, advShare = 0.01, minOrder = 500;
   std::size_t slots = 5, roll = 5;
@@ -102,7 +102,6 @@ Options parse(int argc, char** argv) {
     else if (a == "--stamp-free") o.stampFree = next();
     else if (a == "--venues") o.venues = next();
     else if (a == "--override") o.overrideCsv = next();
-    else if (a == "--order-model") o.orderModel = next();
     else if (a == "--account") o.account = next();
     else if (a == "--pricing") o.tiered = next() == "tiered";
     else if (a == "--adv-share") o.advShare = std::atof(next().c_str());
@@ -1311,45 +1310,7 @@ int main(int argc, char** argv) {
     if (psarBracket) return sarLevels(sarBest, t, i).second;
     return b > 0 && s > 0 ? c * std::max(0.0, 1 - b * s) : 0.0;
   };
-  // --order-model (tools/fit_order.py, from 5-minute bars): on a day that reached both the stop and the take-profit, the
-  // chance the stop came first, by year (each fitted on the years before; a year before the first fit uses the first,
-  // counted in the report); without it the stop is taken as first.
-  std::map<int, std::array<double, 5>> orderW;
-  if (!o.orderModel.empty()) {
-    std::ifstream f(o.orderModel);
-    std::stringstream ss;
-    ss << f.rdbuf();
-    const std::string js = ss.str();
-    for (std::size_t at = js.find("\"years\""); at != std::string::npos;) {
-      const std::size_t q = js.find("\"w\"", at);
-      if (q == std::string::npos) break;
-      const std::size_t y0 = js.rfind('"', js.rfind(':', js.rfind('{', q)) - 1);  // "YYYY": {"w": [...
-      const int yr = std::atoi(js.c_str() + js.rfind('"', y0 - 1) + 1);
-      std::array<double, 5> w{};
-      const char* c = js.c_str() + js.find('[', q) + 1;
-      for (double& x : w) {
-        char* e = nullptr;
-        x = std::strtod(c, &e);
-        c = e + 1;
-      }
-      if (yr > 1900) orderW[yr] = w;
-      at = q + 3;
-    }
-    if (orderW.empty()) usage(("no model in " + o.orderModel).c_str());
-  }
-  std::size_t nBoth = 0, nBothEarly = 0, nTakeThin = 0;
-  const auto pStopFirst = [&](std::size_t u, std::size_t i, double sl, double tk, bool count) {
-    if (orderW.empty()) return 1.0;
-    const int yr = std::atoi(d.days[u].c_str());
-    auto it = orderW.upper_bound(yr);
-    if (it == orderW.begin()) { if (count) ++nBothEarly; } else --it;
-    if (count) ++nBoth;
-    const double O = d.O[u * N + i], H = d.H[u * N + i], Lw = d.L[u * N + i], C = d.Cf[u * N + i], rg = H - Lw;
-    if (!(rg > 0 && O > Lw && H > O)) return 0.5;
-    const auto& w = it->second;
-    const double z = w[0] + w[1] * (O - Lw) / rg + w[2] * (C - Lw) / rg + w[3] * (O - sl) / (O - Lw) + w[4] * (tk - O) / (H - O);
-    return 1 / (1 + std::exp(-z));
-  };
+  std::size_t nTakeThin = 0;
   // The value traded at or over a take-profit at tk on day u (the day's volume spread evenly over its range): its
   // limit fills only when that covers the order (a high made by a single small trade does not); no volumes: any.
   const auto valueOver = [&](std::size_t u, std::size_t i, double tk) {
@@ -1358,8 +1319,8 @@ int main(int argc, char** argv) {
     if (!(V > 0)) return 1e300;
     return H > Lw ? V * (H - tk) / (H - Lw) * tk / unit : 0.0;
   };
-  // Day u's result of a trade bought at E under the bracket (tk, sl), its order worth `value`: the return (the expected
-  // one on a day that reached both, by the order model) and its log.
+  // Day u's result of a trade bought at E under the bracket (tk, sl), its order worth `value`: the return and its log
+  // (a day that reached both levels: the stop first, as a daily bar cannot say which came first).
   // rebuyday: after a stop the same day, a buy-stop m daily volatilities (of the decision's day t) over the stop's
   // level, the buy-back sold at the take-profit or in the closing auction (m < 0: none). Taken as filled whenever the day's high reached it
   // (a daily bar does not say whether that was after the stop: the cautious reading), over its level by the stop's
@@ -1405,8 +1366,8 @@ int main(int argc, char** argv) {
   std::vector<double> tradeAs, tradeBs, tradeEs;  // the multiples learnt for the trades placed (the report)
   std::size_t tradeDayEntries = 0;
   // OFM_LEARN_CACHE (a folder): each trade's learnt buy and bracket kept from earlier runs, under the fingerprint of
-  // everything it is learnt from (the share's bars and volatility over its window, the days' years for the order
-  // model, every parameter, the order size, the order model): an evening's scan learns only its new day, the rest
+  // everything it is learnt from (the share's bars and volatility over its window, every
+  // parameter, the order size): an evening's scan learns only its new day, the rest
   // read back (the same numbers: any change in the bars or the settings is another fingerprint, learnt again). One
   // file per configuration (the run's settings), written whole at the end (a temporary file renamed).
   const char* lcDir = std::getenv("OFM_LEARN_CACHE");
@@ -1420,7 +1381,6 @@ int main(int argc, char** argv) {
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
-    for (const auto& [yr, w] : orderW) lcGlobal = fnv(fnv(lcGlobal, &yr, sizeof yr), w.data(), sizeof(double) * w.size());
     char hx[32];
     std::snprintf(hx, sizeof hx, "%016llx", static_cast<unsigned long long>(lcGlobal));
     lcPath = std::string(lcDir) + "/tradelv-" + hx + ".bin";
@@ -1488,13 +1448,11 @@ int main(int argc, char** argv) {
       }
       for (std::size_t a = 0; a < nA; ++a)
         for (std::size_t b = 0; b < nB; ++b) {
-          const bool both = !late && hs[b] && tH[a] && O > lvS[b] && O < lvT[a];
-          const double pS = both ? pStopFirst(q, i, lvS[b], lvT[a], false) : 0.0;
           const bool stopped = hs[b] && !(tH[a] && !late && O >= lvT[a]);
           for (std::size_t r = 0; r < nTR; ++r) {
             const double f = fill[b * 6 + r];
             const double xsb = f > 0 ? xs[b] * ((lvT[a] > f && C >= lvT[a] ? lvT[a] : C) / f) : xs[b];
-            const double rr = both ? pS * (xsb / E - 1) + (1 - pS) * (xt[a] / E - 1) : stopped ? xsb / E - 1 : tH[a] ? xt[a] / E - 1 : C / E - 1;
+            const double rr = stopped ? xsb / E - 1 : tH[a] ? xt[a] / E - 1 : C / E - 1;
             y[(a * nB + b) * nTR + r] = std::log(std::max(1e-6, 1 + rr));
           }
         }
@@ -1546,7 +1504,7 @@ int main(int argc, char** argv) {
   // tradebracket: the chosen buy and bracket's probabilities on the same replayed days (cost: the order's round trip,
   // applied only here, at the end): {days, filled, in the auction, take-profit, stop, buy-back, gain, gain over the
   // cost, the summed return of the filled days}. Each event weighed by its chance (a day that reached both levels:
-  // the order model's).
+  // the stop).
   const auto tradeProbs = [&](std::size_t t, std::size_t i, double cost) {
     std::array<double, 9> r{};
     const auto lv = tradeLv(t, i);
@@ -1569,8 +1527,6 @@ int main(int argc, char** argv) {
       const double m = rebuyDay ? tR[rq] : kNoRb, sl0 = slipAt(q, i);
       const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= o.capital));
       const bool hs = sl > 0 && Lw <= sl;
-      const bool both = !late && hs && tH && O > sl && O < tk;
-      const double pS = both ? pStopFirst(q, i, sl, tk, false) : 0.0;
       const bool stopped = hs && !(tH && !late && O >= tk);
       double f = 0;
       if (hs && m > kNoRb + 1) {
@@ -1583,8 +1539,7 @@ int main(int argc, char** argv) {
         r[3] += isTake ? w : 0.0, r[4] += isStop ? w : 0.0, r[5] += isStop && f > 0 ? w : 0.0;
         r[6] += ret > 0 ? w : 0.0, r[7] += ret > cost ? w : 0.0, r[8] += w * ret;
       };
-      if (both) add(pS, xsb / E - 1, false, true), add(1 - pS, std::max(tk, E) / E - 1, true, false);
-      else if (stopped) add(1, xsb / E - 1, false, true);
+      if (stopped) add(1, xsb / E - 1, false, true);
       else if (tH) add(1, std::max(tk, E) / E - 1, true, false);
       else add(1, C / E - 1, false, false);
     }
@@ -1645,11 +1600,6 @@ int main(int argc, char** argv) {
     if (sH) {  // the stop's sale, then its buy-back (on the money it freed)
       const auto [rb, f] = rebuyRet(t, u, i, sl, m, tk, late);
       Xs *= 1 + rb, pf = f;
-    }
-    if (!late && sH && tH && O > sl && O < tk) {
-      const double pS = pStopFirst(u, i, sl, tk, count);
-      if (pFill) *pFill = pS * pf;
-      return {pS * (Xs / E - 1) + (1 - pS) * (Xt / E - 1), pS * std::log(std::max(1e-6, Xs / E)) + (1 - pS) * std::log(Xt / E)};
     }
     const bool stopped = sH && !(tH && O >= tk);
     if (pFill) *pFill = stopped ? pf : 0.0;
@@ -2749,7 +2699,7 @@ int main(int argc, char** argv) {
               ++comboUsedCell[zz];
             }
             // each pair's sized result on the day: the stop's size from its risk, the take's fill from the value over it,
-            // a day that reached both by the order model
+            // a day that reached both: the stop
             const double Od = d.O[u * N + i], slot = o.capital, R = sizeR();
             std::vector<double> xs(nStop), ws(nStop), lvS(nStop), xt(nTake), vo(nTake), lvT(nTake);
             std::vector<char> hs(nStop);
@@ -2778,16 +2728,12 @@ int main(int argc, char** argv) {
               for (std::size_t b = sb0; b < nStop; ++b) {
                 const double w = ws[b];
                 const bool tH = lvT[a] > 0 && (Od >= lvT[a] || vo[a] >= slot * w);
-                const bool both = hs[b] && tH && Od > lvS[b] && Od < lvT[a];
-                const double pS = both ? pStopFirst(u, i, lvS[b], lvT[a], false) : 0.0;
                 for (std::size_t rq = 0; rq < nRb; ++rq) {
                   const double m = jointRb ? jRb[rq] : rbdM();
                   (void)m;
                   const double fl = rbFill[b * nRb + rq];
                   const double xsb = fl > 0 ? xs[b] * ((lvT[a] > fl && C >= lvT[a] ? lvT[a] : C) / fl) : xs[b];  // with its buy-back
-                  double rr;
-                  if (both) rr = pS * (xsb / E - 1) + (1 - pS) * (xt[a] / E - 1);
-                  else rr = hs[b] && !(tH && Od >= lvT[a]) ? xsb / E - 1 : tH ? xt[a] / E - 1 : Cr;
+                  const double rr = hs[b] && !(tH && Od >= lvT[a]) ? xsb / E - 1 : tH ? xt[a] / E - 1 : Cr;
                   const double y = std::log(std::max(1e-6, 1 + w * rr));
                   const std::size_t q = (a * nStop + b) * nRb + rq;
                   Rec& g = comboRec[9][q];
@@ -3215,8 +3161,6 @@ int main(int argc, char** argv) {
     std::printf("strategy:   buy-back after a stop the same day (a buy-stop that many daily volatilities over the stop, sold at the take-profit or the close), the distance learnt walk-forward (%s): now %s; %.0f buy-backs filled (expected)\n",
                 used.c_str(), rbdGrid[rbdG] < 0 ? "none" : jnum(rbdGrid[rbdG]).c_str(), rebuyFills);
   }
-  if (!orderW.empty())
-    std::printf("strategy:   days that reached both the stop and the take-profit: %zu, each the stop first with the chance the 5-minute order model gives (%zu of them before its first fit's year, with that fit)\n", nBoth, nBothEarly);
   if (flatDaily)
     std::printf("strategy:   take-profits not counted for want of volume over them (the value traded over the level under the order's): %zu\n", nTakeThin);
   if (sizeAdapt) {

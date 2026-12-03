@@ -46,7 +46,7 @@ int cmdPush(const std::vector<std::string>& a) {
   return 0;
 }
 
-// ------------------------------------------------------------------ series (was fetch_series.mjs), market (was series_list.py)
+// ------------------------------------------------------------------ series, market
 
 struct SeriesOut {
   std::map<std::string, std::size_t> counts;  // EX:CODE -> bars
@@ -184,7 +184,7 @@ int cmdAim(const std::vector<std::string>& a) {
   return 0;
 }
 
-// ------------------------------------------------------------------ symbols, snapshot (were symbols.mjs, snapshot.mjs)
+// ------------------------------------------------------------------ symbols, snapshot
 
 // latest: the newest day EODData has quotes for, over the given exchanges (one /Quote/List call each): the scan's
 // cached bars (markets/<MARKET>/, the workflow) are reused only when they already reach it. Prints the day (empty

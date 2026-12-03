@@ -7,9 +7,7 @@
           "--account",
           "config/account.json",
           "--pricing",
-          "tiered",
-          "--order-model",
-          "tools/order-model.json"
+          "tiered"
         ],
         "name": "model",
         "params": {
@@ -39,9 +37,7 @@
           "--account",
           "config/account.json",
           "--pricing",
-          "tiered",
-          "--order-model",
-          "tools/order-model.json"
+          "tiered"
         ],
         "name": "model",
         "params": {
@@ -71,9 +67,7 @@
           "--account",
           "config/account.json",
           "--pricing",
-          "tiered",
-          "--order-model",
-          "tools/order-model.json"
+          "tiered"
         ],
         "name": "model",
         "params": {
@@ -101,9 +95,7 @@
       "live": {
         "args": [
           "--account",
-          "config/account.json",
-          "--order-model",
-          "tools/order-model.json"
+          "config/account.json"
         ],
         "name": "model",
         "params": {
@@ -133,9 +125,7 @@
           "--account",
           "config/account.json",
           "--pricing",
-          "tiered",
-          "--order-model",
-          "tools/order-model.json"
+          "tiered"
         ],
         "name": "model",
         "params": {
@@ -166,9 +156,7 @@
           "--capital",
           "25000",
           "--resample-runs",
-          "5",
-          "--order-model",
-          "tools/order-model.json"
+          "5"
         ],
         "params": {
           "intraday": 1,
