@@ -32,7 +32,7 @@ final class Store {
     // --- the store through libgit2 (apps/eod_git: a bare clone in the cache, fetched when a read finds it older than
     // EOD_FRESH seconds; a write one commit, pushed): no file through GitHub's API, no rate limit
     static final String GIT = Bridge.env("EOD_GIT", "/usr/local/bin/eod_git");
-    static final String CLONE = java.nio.file.Path.of(Book.CACHE, "eod.git").toString();
+    static final String CLONE = Bridge.env("EOD_CLONE", java.nio.file.Path.of(Book.CACHE, "eod.git").toString());  // the gateway workflow: kept between runs
     static final String FRESH = Bridge.env("EOD_FRESH", "30");
     static final String URL = Bridge.env("EOD_URL", "https://github.com/svr-net/eod.git");
 

@@ -74,6 +74,11 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string lock = dir + ".lock", stamp = dir + ".fetched";
+  {
+    std::error_code ec;
+    const fs::path parent = fs::path(dir).parent_path();
+    if (!parent.empty()) fs::create_directories(parent, ec);  // the clone's folder (its lock and stamp beside it)
+  }
   // main's newest commit only over HTTPS; a local remote (the checks' stand-in) whole: libgit2 fetches no shallow
   // history from one ("shallow fetch is not supported by the local transport", 1.9)
   const int depth = url.rfind("file:", 0) == 0 || url.rfind("/", 0) == 0 ? 0 : 1;

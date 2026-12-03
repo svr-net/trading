@@ -29,7 +29,7 @@ on:
 permissions:
   contents: read
   packages: read
-  actions: read
+  actions: write    # the store's clone in the Actions cache: the older days' copies deleted
 concurrency:
   group: ibkr-gateway
   cancel-in-progress: false   # a run started while one holds the day waits, then continues after it
@@ -68,6 +68,19 @@ jobs:
           stop=$((now + 340 * 60)); [ "$stop" -gt "$end" ] && stop=$end
           echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$stop" >> "$GITHUB_OUTPUT"
           echo "running until $(TZ=Europe/London date -d @$stop +%H:%M) London"
+      # The store's clone (eod_git: a bare clone of svr-net/eod, about 660 MB) kept between runs in the Actions cache: a
+      # run fetches only what is new instead of cloning it all. One copy a day (eod-git-<date>); the newest restored.
+      - name: The day's key for the store's clone
+        if: steps.t.outputs.go
+        id: clone
+        run: echo "key=eod-git-$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: steps.t.outputs.go
+        id: clone-restore
+        with:
+          path: eodgit
+          key: ${{ steps.clone.outputs.key }}
+          restore-keys: eod-git-
       - uses: docker/login-action@v3
         if: steps.t.outputs.go
         with:
@@ -82,11 +95,15 @@ jobs:
         run: |
           set -eu
           key=$(openssl rand -hex 16); echo "::add-mask::$key"; echo "KEY=$key" >> "$GITHUB_ENV"
-          mkdir -p tls history
+          mkdir -p tls history eodgit
+          # fetches into a kept clone add the files' older versions (libgit2 collects no garbage): past 1.5 GB, cloned afresh
+          [ "$(du -sm eodgit | cut -f1)" -gt 1500 ] && { echo "the store's clone grew past 1.5 GB: cloned afresh"; sudo rm -rf eodgit; mkdir -p eodgit; }
+          sudo chown -R 1000:1000 eodgit  # the bridge's user writes the clone
+          echo "the store's clone: $([ -d eodgit/eod.git ] && echo "restored ($(du -sh eodgit | cut -f1)), fetched for what is new" || echo "none kept: cloned at the bridge's first read")"
           openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout tls/key.pem -out tls/cert.pem -subj /CN=localhost 2>/dev/null
           docker run -d --name ibkr -e TWS_USERID -e TWS_PASSWORD -e TRADING_MODE=paper -e BRIDGE_KEY="$key" -e EOD_TOKEN \
             -e AUTO_MARKETS="$AUTO" -e TZ=Europe/London -v "$PWD/tls:/certs:ro" -e TLS_SRC_CERT=/certs/cert.pem -e TLS_SRC_KEY=/certs/key.pem \
-            -v "$PWD/history:/data/history" -p 127.0.0.1:8765:8765 ghcr.io/svr-net/trading-ibkr:latest > /dev/null
+            -v "$PWD/history:/data/history" -v "$PWD/eodgit:/data/eodgit" -e EOD_CLONE=/data/eodgit/eod.git -p 127.0.0.1:8765:8765 ghcr.io/svr-net/trading-ibkr:latest > /dev/null
           # logged in: IBKR itself answers with the account's values (the gateway's port opens before the login ends)
           for i in $(seq 1 48); do
             n=$(curl -sk --max-time 30 -H "X-Bridge-Key: $key" https://127.0.0.1:8765/portfolio | jq '(.account // {}) | length' 2>/dev/null || echo 0)
@@ -146,7 +163,7 @@ jobs:
           }
           flush() {  # the queued files in one commit
             [ -s history/desk/manifest ] || return 0
-            if out=$(docker exec -i -u 1000:1000 ibkr /usr/local/bin/eod_git --dir /tmp/ofm-orders/eod.git put --message "bridge desk files" < history/desk/manifest 2>&1); then
+            if out=$(docker exec -i -u 1000:1000 ibkr /usr/local/bin/eod_git --dir /data/eodgit/eod.git put --message "bridge desk files" < history/desk/manifest 2>&1); then
               for p in *.pending; do [ -f "$p" ] && mv "$p" "${p%.pending}.last"; done
             else
               echo "the desk's files not written ($(echo "$out" | tail -1)); again in the next round"
@@ -185,6 +202,23 @@ jobs:
         run: |
           echo "the container: $(docker inspect -f '{{.State.Status}}' ibkr 2>/dev/null || echo gone)"
           docker stop -t 120 ibkr > /dev/null 2>&1 || true
+      # The clone as the run left it, once a day (a key already saved is kept); the older days' copies deleted
+      - uses: actions/cache/save@v4
+        if: always() && steps.t.outputs.go && steps.clone-restore.outputs.cache-matched-key != steps.clone.outputs.key && hashFiles('eodgit/eod.git/HEAD') != ''
+        with:
+          path: eodgit
+          key: ${{ steps.clone.outputs.key }}
+      - name: The older copies of the store's clone deleted
+        if: always() && steps.t.outputs.go
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # only once today's copy is there (a failed save keeps the older ones)
+          all=$(gh api "repos/${{ github.repository }}/actions/caches?key=eod-git-&per_page=100" --jq '.actions_caches[] | "\(.id) \(.key)"') || exit 0
+          echo "$all" | grep -q " ${{ steps.clone.outputs.key }}$" || { echo "today's copy of the store's clone not saved: the older ones kept"; exit 0; }
+          echo "$all" | while read -r id k; do
+            [ -n "$id" ] && [ "$k" != "${{ steps.clone.outputs.key }}" ] && gh api -X DELETE "repos/${{ github.repository }}/actions/caches/$id" > /dev/null && echo "deleted the store's clone copy $k"
+          done || true
       - name: This workflow's minutes this month
         if: always()
         env:
