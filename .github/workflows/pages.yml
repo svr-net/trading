@@ -5,7 +5,8 @@ name: Pages
 # The data is the bridge's records in the private store svr-net/eod, read with the EOD_TOKEN secret and published
 # under store/ for the page to read without a key. Only what the page shows, and no price series (the data licence):
 #   bridge/cloud/            the account, each market's day, the runs, the Actions minutes
-#   bridge/state.json        only the order history and the PSAR books (holds-<MARKET>P.json)
+#   bridge/state.json        only the order history, the hold books (holds-<MARKET>.json: the positions held
+#                            under their bracket) and the PSAR books (holds-<MARKET>P.json)
 #   psar/<MARKET>.json       only the plan's periods, steps, slots and shares (not the shares' recent closes)
 on:
   push:
@@ -56,7 +57,7 @@ jobs:
           git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json /psar/
           mkdir -p site/store/bridge site/store/psar
           cp -r eod/bridge/cloud site/store/bridge/
-          jq '{files: (.files // {} | with_entries(select(.key == "history.jsonl" or (.key | test("^holds-[A-Z]+P\\.json$")))))}' \
+          jq '{files: (.files // {} | with_entries(select(.key == "history.jsonl" or (.key | test("^holds-[A-Z]+P?\\.json$")))))}' \
             eod/bridge/state.json > site/store/bridge/state.json
           for f in eod/psar/*.json; do
             jq '{market, day, slots, capital, steps, periods, shares: ((.shares // {}) | map_values({}))}' "$f" > "site/store/psar/$(basename "$f")"

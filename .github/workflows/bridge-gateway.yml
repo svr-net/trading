@@ -1,7 +1,7 @@
 # IB Gateway and the bridge on GitHub Actions, with no NAS: the same container the NAS ran (ghcr.io/svr-net/
 # trading-ibkr: IB Gateway, IBC's login, the bridge's day), run in two jobs a weekday that cover the trading window
-# (London 06:45 to 19:30: UK and EU, and after their reports the day's daily and 5-minute bars, which the 5-minute
-# policy learns from; WINDOW_START/WINDOW_END repository variables to change it). The 5-minute checks run inside the
+# (London 06:45 to 22:00: UK, EU, INDEX and US, and after their reports the day's daily and 5-minute bars; and a night
+# window, 22:15 to 06:00 UTC, for APAC; WINDOW_START/WINDOW_END repository variables to change the day's). The 5-minute checks run inside the
 # bridge through each session. The bridge's state
 # comes back from svr-net/eod at each start and goes there as it changes; every 10 minutes the desk's files
 # (bridge/cloud/: the account, each market's Today, the bridge's actions) are written there when they changed. At the
@@ -26,6 +26,9 @@ on:
         default: ''
   schedule:
     - cron: '50 5,6,11,16 * * 1-5'   # UTC: the first job at 06:50 London (summer or winter), the next ones queued behind it
+    # the night (APAC: Sydney 10:00-16:00 is about 23:00-05:00 UTC): 22:20 and 04:05 UTC, to 06:00 UTC
+    - cron: '20 22 * * 0-4'
+    - cron: '5 4 * * 1-5'
 permissions:
   contents: read
   packages: read
@@ -39,7 +42,8 @@ jobs:
     timeout-minutes: 350
     env:
       EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
-      MARKETS: ${{ vars.AUTO_MARKETS || 'UK,EU' }}
+      # every market traded automatically (UK and EU, then US and INDEX in the day, APAC in the night window)
+      MARKETS: 'UK,EU,US,APAC,INDEX'
       START: ${{ vars.WINDOW_START || '06:45' }}
       # to 22:00 London: the US session (14:30-21:00) for the PSAR book's 5-minute checks, and its bars fetched after the report
       END: ${{ vars.WINDOW_END || '22:00' }}
@@ -63,6 +67,15 @@ jobs:
           if [ -n "$BACKFILL" ]; then  # a backfill: no automatic trading, the run's full length
             echo "AUTO=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + 340 * 60))" >> "$GITHUB_OUTPUT"
             echo "backfill $BACKFILL: until $(TZ=Europe/London date -d @$((now + 340 * 60)) +%H:%M) London, no automatic trading"; exit 0
+          fi
+          # the night window (APAC's session, its close, its report and bars): 22:15 to 06:00 UTC, on Sydney's weekdays
+          hm=$(date -u +%H%M)
+          if [ "$hm" -ge 2215 ] || [ "$hm" -lt 0600 ]; then
+            if [ "$(TZ=Australia/Sydney date +%u)" -gt 5 ]; then echo "the night window: not a Sydney weekday"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; fi
+            if [ "$hm" -ge 2215 ]; then nend=$(date -u -d 'tomorrow 06:00' +%s); else nend=$(date -u -d 'today 06:00' +%s); fi
+            stop=$((now + 340 * 60)); [ "$stop" -gt "$nend" ] && stop=$nend
+            echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$stop" >> "$GITHUB_OUTPUT"
+            echo "the night window (APAC): running until $(date -u -d @$stop +%H:%M) UTC"; exit 0
           fi
           if [ "$dow" -gt 5 ] || [ "$now" -lt $((start - 600)) ] || [ "$now" -ge $((end - 300)) ]; then echo "outside the window"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; fi
           stop=$((now + 340 * 60)); [ "$stop" -gt "$end" ] && stop=$end

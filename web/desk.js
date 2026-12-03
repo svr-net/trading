@@ -18,7 +18,7 @@ const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } cat
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
 const marketDay = (m) => new Intl.DateTimeFormat('en-CA', { timeZone: SESSIONS[m][0] }).format(new Date());
 
-const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, psar: {}, plans: {} };
+const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, psar: {}, plans: {}, holds: {} };
 const PSAR = ['UK', 'US'];  // the markets the PSAR book trades (the bridge's PSAR setting)
 if (!MARKETS.includes(state.market)) state.market = 'UK';
 
@@ -152,13 +152,32 @@ function renderMarket() {
         [r.sold ? `${num(r.sold, 0)} @ ${num(r.sell, 3)}` : '–', 'num'], [r.held ? num(r.held, 0) : '–', 'num'], [r.bought || r.held ? `${signed(pnl)} ${r.currency || ''}` : '–', `num ${tone(pnl)}`]];
     }), t ? (t.error || 'Nothing traded today.') : 'Reading today…');
   const nx = state.next[m];
-  $('next-note').textContent = nx ? `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the strategy's earlier orders.` : 'Loading…';
+  $('next-note').textContent = nx ? `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.` : 'Loading…';
+  renderHeld();
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
-  table($('next'), [['Share'], ['Buy', 'num'], ['Take-profit', 'num'], ['Stop-loss', 'num'], ['P(net gain)'], ['Expected', 'num']],
+  table($('next'), [['Share'], ['Buy', 'num'], ['Take-profit', 'num'], ['Stop-loss', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
     (nx?.orders || []).map((o) => [[o.ticker],
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'auction'}`, 'num'], [o.takeRel == null ? 'none' : pct(o.takeRel, 1), 'num pos'],
-      [o.stopRel == null ? 'none' : pct(o.stopRel, 1), 'num neg'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
+      [o.stopRel == null ? 'none' : pct(o.stopRel, 1), 'num neg'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     nx ? 'No trade for the next session: none expected to gain after its costs.' : 'Loading…');
+}
+
+// ---- the selected market's positions held under their bracket (the bridge's hold book, holds-<M>.json in
+// bridge/state.json): bought, its take-profit and stop working at IBKR (the 5-minute checks keep them), sold by one of
+// them or at the close of its last session
+function renderHeld() {
+  const m = state.market, hb = state.holds[m];
+  const held = Object.fromEntries((state.portfolio?.positions || []).map((p) => [p.symbol.replace(' ', '.'), p]));
+  const rows = Object.entries(hb?.positions || {}).map(([t, p]) => {
+    const h = held[t], px = h ? h.price : null, ret = px && p.entry ? px / p.entry - 1 : null;
+    const days = p.days || 1, closes = p.closes || 0;
+    return [[t], [num(p.qty, 0), 'num'], [p.since || '', ''], [num(p.entry, 3), 'num'], [px == null ? '–' : num(px, 3), 'num'],
+      [p.bracketTake ? num(p.bracketTake, 3) : '–', 'num pos'], [p.bracketStop ? num(p.bracketStop, 3) : '–', 'num neg'],
+      [`${Math.min(closes + 1, days)} of ${days}`, 'num'], [h ? `${signed(h.unrealized)} (${pct(ret)})` : '–', `num ${h ? tone(h.unrealized) : ''}`]];
+  });
+  table($('held'), [['Share'], ['Shares', 'num'], ['Bought'], ['Paid', 'num'], ['Price', 'num'], ['Take-profit', 'num'], ['Stop', 'num'], ['Session', 'num'], ['Open P&L', 'num']],
+    rows, hb ? 'Nothing held over the night in this market.' : 'No held positions read yet.');
+  $('held-note').textContent = rows.length ? 'Each sells at its take-profit, its stop, or the close of its last session; the bridge checks every 5 minutes that both orders are working.' : '';
 }
 
 // ---- the PSAR book of the selected market: its positions and buys (the bridge's state, holds-<M>P.json in
@@ -201,8 +220,12 @@ async function refreshPsar() {
       const f = st?.files?.[`holds-${m}P.json`];
       state.psar[m] = f ? JSON.parse(f) : null;
     }
+    for (const m of MARKETS) {
+      const f = st?.files?.[`holds-${m}.json`];
+      state.holds[m] = f ? JSON.parse(f) : null;
+    }
   } catch { /* kept as it was */ }
-  renderPsar();
+  renderPsar(); renderHeld();
 }
 async function refreshPlans() {
   await Promise.all(PSAR.map(async (m) => { try { state.plans[m] = await eodJson(`psar/${m}.json`); } catch { state.plans[m] = null; } }));
@@ -323,7 +346,7 @@ async function refreshAccount() {
     const a = await eodJson('bridge/cloud/account.json');
     state.portfolio = a ? { account: a.account || {}, positions: a.positions || [], age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { account: {}, positions: [] };
   } catch (e) { $('pos-note').textContent = `Account not read: ${e.message}`; }
-  renderAccount(); renderPositions(); renderAlerts(); renderPsar();
+  renderAccount(); renderPositions(); renderAlerts(); renderPsar(); renderHeld();
 }
 async function refreshTrades(m) {
   try {
