@@ -941,6 +941,7 @@ int Ib::place(const Share& s, const NewOrder& n) {
   if (!n.tif.empty()) o.tif = n.tif;
   if (!n.goodTill.empty()) o.goodTillDate = n.goodTill;
   if (n.parentId != 0) o.parentId = n.parentId;
+  if (!n.ocaGroup.empty()) o.ocaGroup = n.ocaGroup, o.ocaType = 1;  // a fill cancels the others (with block)
   o.transmit = n.transmit;
   const ::Contract k = contractOf(s);
   {

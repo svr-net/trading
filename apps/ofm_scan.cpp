@@ -289,9 +289,26 @@ ojson intradayRule(const std::string& market, const std::string& tradeLog, const
     const auto c = t.ticker.find(':');
     const std::string sym = c == std::string::npos ? t.ticker : t.ticker.substr(c + 1);
     const std::vector<std::string> exs = c == std::string::npos ? plain : std::vector<std::string>{t.ticker.substr(0, c)};
-    for (const auto& ex : exs)
-      if (!(t.bars = intraday::barsOf(root / ex / sym, t.day)).empty()) break;
-    if (!t.bars.empty()) all.push_back(std::move(t));
+    for (const auto& ex : exs) {
+      if ((t.bars = intraday::barsOf(root / ex / sym, t.day)).empty()) continue;
+      // hold: held over the night under its bracket, its next sessions' bars after its own (to its last session's
+      // close; a session without 5-minute bars: the trade not replayed)
+      const std::size_t hold = col.count("hold") ? std::size_t(std::max(1.0, num(p[col["hold"]]))) : 1;
+      auto at = std::lower_bound(ds.begin(), ds.end(), t.day);
+      bool whole = true;
+      for (std::size_t h = 1; h < hold && whole; ++h) {
+        if (at == ds.end() || ++at == ds.end()) { whole = false; break; }
+        const auto more = intraday::barsOf(root / ex / sym, *at);
+        if (more.empty()) { whole = false; break; }
+        if (h == 1) t.later = t.bars.size();
+        t.opens.push_back(t.bars.size());
+        t.bars.insert(t.bars.end(), more.begin(), more.end());
+        t.close = closeOf[{t.ticker, *at}];
+      }
+      if (!whole) t.bars.clear();
+      break;
+    }
+    if (!t.bars.empty() && t.close > 0) all.push_back(std::move(t));
   }
   const auto L = intraday::learn(all, 0.1);
   const auto f = intraday::scoreOf(L.fixed), c = intraday::scoreOf(L.chosen);
@@ -1101,6 +1118,20 @@ int cmdTest() {
     Trade b = t;
     b.dayEntry = true, b.limit = 99, b.entry = 99, b.bars = {bar(100, 100, 98.5, 99.5), bar(99.5, 101, 99.4, 100.8)};  // bought at the limit in the first bar
     check(std::fabs(intraday::replay(b, Rule{}, 0) - (95.0 / 99 - 1)) < 1e-9, "intraday: a limit buy from its bar on, sold at the day's close");
+    // held over the night (hold): its next session's bars after its own; the next open through the stop sells at the
+    // open, over the take-profit at the open; the 5-minute rule on the buy's day only; else its last session's close
+    Trade h = t;
+    h.bars = {bar(100, 101, 99.5, 101), bar(101, 101.5, 100.5, 101)};  // day 1: neither level
+    h.later = 2, h.opens = {2}, h.close = 103;
+    Trade gapDn = h;
+    gapDn.bars.push_back(bar(94, 95, 93, 94.5));
+    check(std::fabs(intraday::replay(gapDn, Rule{}, 0.5) - (94 * (1 - 0.5 * 0.02) / 100 - 1)) < 1e-9, "intraday: held, the next open through the stop sells there (its slip)");
+    Trade gapUp = h;
+    gapUp.bars.push_back(bar(111, 112, 110.5, 111));
+    check(std::fabs(intraday::replay(gapUp, Rule{}, 0) - 0.11) < 1e-9, "intraday: held, the next open over the take-profit sells there");
+    Trade rest = h;
+    rest.bars.push_back(bar(101, 103.5, 100.8, 103));
+    check(std::fabs(intraday::replay(rest, Rule{0, 0, 0, 0.4, 1}, 0) - 0.03) < 1e-9, "intraday: held, no level and no rule on the next session: its last close");
     // many trades that fall 1.5 sigma and on to the stop, and some that dip 1 sigma and recover: a cut at 1.5 pays clearly
     std::vector<Trade> many;
     for (int k = 0; k < 120; ++k) {

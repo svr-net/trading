@@ -73,6 +73,7 @@ struct NewOrder {
   int parentId = 0;
   bool transmit = true;
   double trailPercent = 0, trailStop = 0, limitOffset = 0;
+  std::string ocaGroup;  // one cancels the others in the group (a held position's take-profit and stop)
 
   static NewOrder of(const std::string& action, const std::string& type, double qty, double limit, double aux, const std::string& ref,
                      const std::string& tif) {
@@ -88,6 +89,11 @@ struct NewOrder {
   NewOrder held() const {  // not sent yet: its child sends both
     NewOrder o = *this;
     o.transmit = false;
+    return o;
+  }
+  NewOrder oca(const std::string& group) const {
+    NewOrder o = *this;
+    o.ocaGroup = group;
     return o;
   }
   NewOrder until(const std::string& goodTillUtc) const {

@@ -206,6 +206,46 @@ static std::string bracketIntraday() {
   return out;
 }
 
+// Held over two sessions under its bracket: good till cancelled; kept at the first close (not sold, the bracket
+// working); the 5-minute protection places a bracket that is no longer working again (both levels, one cancelling the
+// other, once); sold in the closing auction of its second session, its bracket cancelled first.
+static std::string bracketHold() {
+  at("America/New_York", 9, 20);
+  FakeBroker b;
+  const fs::path st = dir / "holds-US-hold.json";
+  ojson o = bracketOrder();
+  o["days"] = 2;
+  const std::string placed = run(b, "US", "place", st, book("uk", 2, 5, ojson::array({o})));
+  T* buy = b.find("BRK B", "BUY");
+  auto sells = b.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "SELL"; });
+  check(sells.size() == 2 && sells[0]->order.tif == "GTC" && sells[1]->order.tif == "GTC" && contains(placed, "held at most 2 sessions"), "good till cancelled: " + placed);
+  b.fill(buy, buy->order.qty, 482);
+  at("America/New_York", 15, 52);
+  const std::string first = run(b, "US", "close", st, ojson());
+  const auto auction = [](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "SELL" && (t.order.type == "MOC" || t.order.type == "LOC"); };
+  check(b.where(auction).empty() && sells[0]->status != "Cancelled" && sells[1]->status != "Cancelled" && contains(first, "held (1 of at most 2"),
+        "kept over the night, its bracket working: " + first);
+  const std::string next = std::format("{:%F}", sys_days{bridge::parseDay(TODAY).time_since_epoch()} + days(1));
+  at("America/New_York", 10, 0);
+  sells[1]->status = "Cancelled";  // the stop no longer working
+  const std::string prot = run(b, "US", "protect", st, ojson(), next);
+  const auto working = [](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "SELL" && t.status != "Cancelled"; };
+  auto again = b.where(working);
+  check(sells[0]->status == "Cancelled" && again.size() == 2 && contains(prot, "placed again"), "the bracket placed again: " + prot);
+  T *tk = again[0]->order.type == "LMT" ? again[0] : again[1], *sl = again[0]->order.type == "STP" ? again[0] : again[1];
+  check(tk->order.type == "LMT" && sl->order.type == "STP" && tk->order.limit >= 489.6 && sl->order.aux <= 460.8 && tk->order.qty == buy->order.qty &&
+            sl->order.qty == buy->order.qty && tk->order.tif == "GTC" && sl->order.tif == "GTC" && !tk->order.ocaGroup.empty() && tk->order.ocaGroup == sl->order.ocaGroup,
+        "at its levels, one cancelling the other: " + prot);
+  const std::string quiet = run(b, "US", "protect", st, ojson(), next);
+  check(b.where(working).size() == 2 && !contains(quiet, "placed again"), "placed once: " + quiet);
+  at("America/New_York", 15, 52);
+  const std::string last = run(b, "US", "close", st, ojson(), next);
+  auto moc = b.where(auction);
+  check(moc.size() == 1 && moc[0]->order.qty == buy->order.qty && tk->status == "Cancelled" && sl->status == "Cancelled" && contains(last, "its last day (2)"),
+        "sold at its second close: " + last);
+  return placed + first + prot + last;
+}
+
 static std::string bracketRebuy() {
   at("America/New_York", 9, 20);
   FakeBroker b;
@@ -576,6 +616,7 @@ int main() {
   show(strategyRebuy(), "strategy book: the buy-back coupled to the stop, a position again with its own pair once filled, cancelled when the strategy drops it; OK");
   show(euBook(), "Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
   show(bracketBook(), "intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");
+  show(bracketHold(), "held over two sessions: its bracket good till cancelled, kept at the first close, placed again by the 5-minute protection when it stopped working, sold at the second close; OK");
   show(bracketIntraday(), "the 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser 2 sigma down sold (its bracket cancelled), nothing changed without a rule; OK");
   show(bracketRebuy(), "intraday buy-back: once the bracket stop sold, a buy-stop at or over its level (a limit under it) with the take-profit as its child, placed once, cancelled at the close when not triggered; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");

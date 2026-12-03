@@ -1,5 +1,5 @@
 {
-  "about": "Each market's model for the daily scan (apps/ofm_scan), run by the engine apps/ofm_strategy: no strategy and no filter. Every share with a year of real bars is a candidate; at each close the nested Monte Carlo simulates every share's next session from blocks of real days, shaped by the differential neural network learnt walk-forward, and chooses the book with the most expected log growth less 0.5 times its expected shortfall (mcesl), each trade's buy and bracket learnt on the same futures. Trading is intraday: bought in the opening auction or at its limit during the day, sold the same day (take-profit, stop or the closing auction). Everything is after the broker's costs (IBKR tiered pricing; UK stamp duty on non-AIM shares, none on AIM: tools/eoddata/aim.txt). The scan replays the trades on their real 5-minute bars (include/scan/intraday.hpp): the 5-minute rule and a market whose trades lose there places nothing. A market's budget ({\"total\": T, \"slots\": [k, ...]}) runs the model once for each book of k positions and keeps the k whose year before was best. The account ({\"daily_max\": D, \"currency\": \"EUR\"}): at most D across the markets. \"paper_floor\" (on paper): the least share each market gets; 0.",
+  "about": "Each market's model for the daily scan (apps/ofm_scan), run by the engine apps/ofm_strategy: no strategy and no filter. Every share with a year of real bars is a candidate; at each close the nested Monte Carlo simulates every share's next session from blocks of real days, shaped by the differential neural network learnt walk-forward, and chooses the book with the most expected log growth less 0.5 times its expected shortfall (mcesl), each trade's buy limit and bracket learnt on its share's replayed sessions after its costs (an order placed only when that pays). A share is a candidate only when it trades at least 100,000 a day (minvalue: an order must be able to fill). Bought in the opening auction or at its limit during the day and held up to 2 sessions (hold) under its bracket, which works at IBKR from the fill (good till cancelled, kept working by the bridge's 5-minute checks): sold at the take-profit, the stop, or the close of its second session. Everything is after the broker's costs (IBKR tiered pricing; UK stamp duty on non-AIM shares, none on AIM: tools/eoddata/aim.txt). The scan replays the trades on their real 5-minute bars (include/scan/intraday.hpp): the 5-minute rule and a market whose trades lose there places nothing. A market's budget ({\"total\": T, \"slots\": [k, ...]}) runs the model once for each book of k positions and keeps the k whose year before was best. The account ({\"daily_max\": D, \"currency\": \"EUR\"}): at most D across the markets. \"paper_floor\" (on paper): the least share each market gets; 0.",
   "markets": {
     "UK": {
       "live": {
@@ -18,7 +18,9 @@
           "rebuyday": 0,
           "mcnnstep": 5,
           "mcreuse": 0.1,
-          "mcesl": 0.5
+          "mcesl": 0.5,
+          "minvalue": 100000,
+          "hold": 2
         }
       },
       "shadows": [],
@@ -48,7 +50,9 @@
           "rebuyday": 0,
           "mcnnstep": 5,
           "mcreuse": 0.1,
-          "mcesl": 0.5
+          "mcesl": 0.5,
+          "minvalue": 100000,
+          "hold": 2
         }
       },
       "shadows": [],
@@ -78,7 +82,9 @@
           "rebuyday": 0,
           "mcnnstep": 5,
           "mcreuse": 0.1,
-          "mcesl": 0.5
+          "mcesl": 0.5,
+          "minvalue": 100000,
+          "hold": 2
         }
       },
       "shadows": [],
@@ -106,7 +112,9 @@
           "rebuyday": 0,
           "mcnnstep": 5,
           "mcreuse": 0.1,
-          "mcesl": 0.5
+          "mcesl": 0.5,
+          "minvalue": 100000,
+          "hold": 2
         }
       },
       "shadows": [],
@@ -136,7 +144,9 @@
           "rebuyday": 0,
           "mcnnstep": 5,
           "mcreuse": 0.1,
-          "mcesl": 0.5
+          "mcesl": 0.5,
+          "minvalue": 100000,
+          "hold": 2
         }
       },
       "shadows": [],
@@ -166,7 +176,9 @@
           "rebuyday": 0,
           "mcnnstep": 5,
           "mcreuse": 0.1,
-          "mcesl": 0.5
+          "mcesl": 0.5,
+          "minvalue": 100000,
+          "hold": 2
         }
       },
       "shadows": []

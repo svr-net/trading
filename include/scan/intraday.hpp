@@ -64,7 +64,9 @@ struct Trade {
   std::string date, day, ticker;  // traded on `day` (the trade log's date)
   double entry = 0, limit = 0, take = 0, stop = 0, sigma = 0, cost = 0, close = 0;
   bool dayEntry = false;
-  std::vector<Bar> bars;
+  std::vector<Bar> bars;     // its sessions' 5-minute bars, one after the other
+  std::size_t later = 0;     // held over the night: the first bar of its next session (0: sold the same day)
+  std::vector<std::size_t> opens;  // the first bar of each later session
 };
 
 // A bar's likely path.
@@ -105,8 +107,15 @@ inline double replay(const Trade& t, const Rule& r, double slip) {
   for (std::size_t b = from - 1; b < t.bars.size() + 1; ++b) {
     const std::vector<double> p = b + 1 == from ? first : b < t.bars.size() ? path(t.bars[b]) : std::vector<double>{};
     if (p.empty()) break;
+    // a later session's open (held over the night): through the stop, sold at the open (its slip); over the take-profit,
+    // at the open
+    if (b + 1 != from && std::find(t.opens.begin(), t.opens.end(), b) != t.opens.end()) {
+      if (stop > 0 && p[0] <= stop) return p[0] * (1 - slip * s) / E - 1;
+      if (take > 0 && p[0] >= take) return p[0] / E - 1;
+    }
     double px = 0;
     if (walk(p, px)) return px / E - 1;
+    if (t.later > 0 && b + 1 >= t.later) continue;  // the 5-minute rule acts on the day of the buy only (as the bridge)
     const double c = p.back(), z = (c / E - 1) / s;  // the bar finished: the rule, for the bars after it
     if (r.cut > 0 && z <= -r.cut) return c / E - 1;
     if (r.takeCap > 0) take = take > 0 ? std::min(take, E * (1 + r.takeCap * s)) : E * (1 + r.takeCap * s);

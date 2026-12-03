@@ -39,6 +39,22 @@ check() {
   ni=$(wc -l < "$W/$s-id-cut.tr")
   head -n "$ni" "$W/$s-id.tr" | cmp -s - "$W/$s-id-cut.tr" || { echo "FAIL: $s intraday: an order changed with later data (look-ahead)"; exit 1; }
   grep -q "intraday: every share bought" "$W/$s-id.out" || { cat "$W/$s-id.out"; echo "FAIL: $s: the intraday book did not run"; exit 1; }
+  # the live model: each trade's buy and bracket learnt after its costs, held up to 2 sessions under it, the traded
+  # value an order needs (minvalue): no look-ahead, every back end the same
+  LV="--param intraday=1 --param tradebracket=1 --param hold=2 --param minvalue=1000 --param stopslip=0.1 --param staleopen=1"
+  for b in $backs; do
+    "$BIN" --csv "$W/full.csv" --costs US --backend "$b" $LV --json "$W/$s-lv-$b.json" --trace "$W/$s-lv-$b.tr" > "$W/$s-lv-$b.out"
+    sed 's/"backend":"[a-z]*"//' "$W/$s-lv-$b.json" > "$W/$s-lv-$b.cmp"
+    [ "$b" = "$first" ] && continue
+    for x in cmp tr; do
+      cmp -s "$W/$s-lv-$first.$x" "$W/$s-lv-$b.$x" || { echo "FAIL: $s held: the back ends $first and $b differ ($x)"; exit 1; }
+    done
+  done
+  "$BIN" --csv "$W/cut.csv" --costs US $LV --trace "$W/$s-lv-cut.tr" > /dev/null
+  nl=$(wc -l < "$W/$s-lv-cut.tr")
+  [ "$nl" -gt 10 ] || { echo "FAIL: $s held: only $nl orders on the shorter market"; exit 1; }
+  head -n "$nl" "$W/$s-lv-$first.tr" | cmp -s - "$W/$s-lv-cut.tr" || { echo "FAIL: $s held: an order changed with later data (look-ahead)"; exit 1; }
+  grep -q "held up to 2 sessions" "$W/$s-lv-$first.out" || { cat "$W/$s-lv-$first.out"; echo "FAIL: $s: the held book did not run"; exit 1; }
   # the nested Monte Carlo: the same on every back end (counter-based draws), with the trailing buy-back learnt for each share
   for b in $backs; do
     "$BIN" --csv "$W/full.csv" --costs US --backend "$b" --param psar=1 --param rebuy=0 --param psarvol=3 --param rebuystop=0.01 --param rebuystopadapt=1 --param rebuytrail=1 --param mc=1 --param mcpaths=200 --json "$W/$s-mc-$b.json" > "$W/$s-mc-$b.out"

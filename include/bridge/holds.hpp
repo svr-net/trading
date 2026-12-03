@@ -418,6 +418,8 @@ class Holds {
       pos["rebuyStopRel"] = plan.value("rebuyStopRel", ojson());
       pos["rebuyTrail"] = isTrue(plan, "rebuyTrail");
     }
+    if (has(plan, "bracketTake") && num(plan, "bracketTake") > 0) pos["bracketTake"] = num(plan, "bracketTake");
+    if (has(plan, "bracketStopAt") && num(plan, "bracketStopAt") > 0) pos["bracketStop"] = num(plan, "bracketStopAt");
     return pos;
   }
 
@@ -614,7 +616,50 @@ class Holds {
       for (std::size_t i = all.size() > 500 ? all.size() - 500 : 0; i < all.size(); ++i) kept.push_back(all[i]);
       st_["rebuyExecs"] = kept;
     }
+    guard();
     intraday();
+  }
+
+  // The 5-minute protection of the positions held over the night under their bracket (days > 1): each keeps its
+  // take-profit and its stop working at IBKR, good till cancelled, one cancelling the other. A position whose take-profit
+  // or stop is no longer working (cancelled, expired, refused) has what is left cancelled and both placed again at its
+  // levels, for the quantity held. Not on its last session after the close's sale.
+  void guard() {
+    for (const auto& sym : keys(map("positions"))) {
+      if (!held_.count(sym)) continue;
+      const ojson pos = asMap(map("positions").value(sym, ojson()));
+      const double tk = has(pos, "bracketTake") ? num(pos, "bracketTake") : 0, sl = has(pos, "bracketStop") ? num(pos, "bracketStop") : 0;
+      const long long days = has(pos, "days") ? (long long)num(pos, "days") : 0;
+      if ((tk <= 0 && sl <= 0) || days <= 1 || str(pos, "offered") == today_) continue;
+      const Position& p = held_[sym];
+      const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : p.qty, p.qty);
+      if (qty <= 0) continue;
+      bool hasTake = tk <= 0, hasStop = sl <= 0;
+      for (const auto& o : stopsOf(sym)) {
+        if (o.action != "SELL") continue;
+        if (o.type == "LMT") hasTake = true;
+        if (o.type == "STP") hasStop = true;
+      }
+      if (hasTake && hasStop) continue;
+      cancelStops(sym);
+      const Share c = ib_.exitShare(p.share);
+      if (!c.valid()) {
+        lines_.push_back(sym + ": its bracket is not working and IBKR does not find the share: NOT PROTECTED");
+        continue;
+      }
+      const Ticks t = ib_.ticks(c);
+      const std::string group = stopRef_ + "G-" + sym + "-" + today_;
+      std::string what;
+      if (tk > 0) {
+        ib_.place(c, NewOrder::of("SELL", "LMT", qty, roundTo(tk, t.at(tk), "up"), 0, stopRef_ + "T-" + str(pos, "since"), "GTC").oca(group));
+        what += "a take-profit at " + g(roundTo(tk, t.at(tk), "up"));
+      }
+      if (sl > 0) {
+        ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, roundTo(sl, t.at(sl), "down"), stopRef_ + "L-" + str(pos, "since"), "GTC").oca(group));
+        what += std::string(what.empty() ? "" : " and ") + "a stop at " + g(roundTo(sl, t.at(sl), "down"));
+      }
+      lines_.push_back(sym + ": its bracket was not working: placed again (" + what + ", one cancels the other, " + g(qty) + ")");
+    }
   }
 
   // The 5-minute checks (protect runs every 5 minutes through the session): each of today's bought positions under the
@@ -866,6 +911,10 @@ class Holds {
       // as the parent (not transmitted yet), then a take-profit limit and a stop, day orders, children of it; the last
       // transmits all three. One filling cancels the other; the close cancels what is left before the MOC sale.
       const bool bracket = has(o, "bracketTake") || has(o, "bracketStop");
+      // held over several sessions (days > 1): the take-profit and the stop good till cancelled, working until one of
+      // them sells or the close of its last session sells it (the 5-minute checks keep both working, protect)
+      const long long holdDays = !has(o, "days") || num(o, "days") == 0 ? 5LL : (long long)num(o, "days");
+      const std::string childTif = holdDays > 1 ? "GTC" : "DAY";
       double rebuyAt = NAN, takeAt = NAN, stopAt = NAN;
       int id;
       if (bracket) {
@@ -876,17 +925,18 @@ class Holds {
         if (has(o, "bracketTake") && num(o, "bracketTake") > 0) {
           const double tk = num(o, "bracketTake") * scale;
           takeAt = tk;
-          ib_.place(c, NewOrder::of("SELL", "LMT", qty, roundTo(tk, tt.at(tk), "up"), 0, stopRef_ + "T-" + today_, "DAY").child(id, !hasStop));
+          ib_.place(c, NewOrder::of("SELL", "LMT", qty, roundTo(tk, tt.at(tk), "up"), 0, stopRef_ + "T-" + today_, childTif).child(id, !hasStop));
           how += "; a take-profit at " + g(roundTo(tk, tt.at(tk), "up"));
         }
         if (hasStop) {
           const double sl = num(o, "bracketStop") * scale;
           stopAt = sl;
           if (has(o, "bracketRebuy") && num(o, "bracketRebuy") > 0) rebuyAt = num(o, "bracketRebuy") * scale;
-          ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, roundTo(sl, tt.at(sl), "down"), stopRef_ + "L-" + today_, "DAY").child(id, true));
+          ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, roundTo(sl, tt.at(sl), "down"), stopRef_ + "L-" + today_, childTif).child(id, true));
           how += "; a stop-loss at " + g(roundTo(sl, tt.at(sl), "down"));
         }
-        how += " (a bracket: one cancels the other; the rest sold in the closing auction)";
+        how += holdDays > 1 ? " (a bracket: one cancels the other, good till cancelled; held at most " + std::to_string(holdDays) + " sessions, then sold in the closing auction)"
+                            : " (a bracket: one cancels the other; the rest sold in the closing auction)";
       } else {
         id = ib_.place(c, order);
       }
@@ -905,10 +955,12 @@ class Holds {
       }
       ojson plan = ojson::object();
       plan["conId"] = (long long)c.conId;
-      if (!std::isnan(rebuyAt)) {
-        plan["bracketRebuy"] = rebuyAt;
+      if (bracket) {  // the bracket's levels (IBKR's scale): the position keeps them (protect)
         plan["bracketTake"] = std::isnan(takeAt) ? ojson() : ojson(takeAt);
         plan["bracketStopAt"] = std::isnan(stopAt) ? ojson() : ojson(stopAt);
+      }
+      if (!std::isnan(rebuyAt)) {
+        plan["bracketRebuy"] = rebuyAt;
         how += "; bought back at " + g(rebuyAt) + " if the stop sells and the price comes back";
       }
       plan["qty"] = qty;
