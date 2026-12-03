@@ -14,7 +14,7 @@ cut=$(tail -n +2 "$W/full.csv" | cut -d, -f1 | sort -u | tail -n 120 | head -n 1
 awk -F, -v c="$cut" 'NR == 1 || $1 < c' "$W/full.csv" > "$W/cut.csv"
 backs=$("$BIN" --list | awk '/^back ends:/ { s = 1; next } s { print $1 }')
 # the live parameters (the traded value floor scaled to the generated market)
-LIVE="--param tradebracket=1 --param stopslip=0.1 --param staleopen=1 --param rebuyday=0 --param mcnnstep=5 --param mcesl=0.5 --param minvalue=1000 --param hold=2"
+LIVE="--param stopslip=0.1 --param staleopen=1 --param mcnnstep=5 --param mcesl=0.5 --param minvalue=1000 --param hold=2"
 first=""
 for b in $backs; do
   X_TRADELOG="$W/$b.log" "$BIN" --csv "$W/full.csv" --costs US --backend "$b" $LIVE --json "$W/$b.json" --orders "$W/$b.orders" --trace "$W/$b.tr" > "$W/$b.out"

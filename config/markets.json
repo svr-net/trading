@@ -9,10 +9,8 @@
         ],
         "name": "model",
         "params": {
-          "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,
-          "rebuyday": 0,
           "mcnnstep": 5,
           "mcesl": 0.5,
           "minvalue": 100000,
@@ -37,10 +35,8 @@
         ],
         "name": "model",
         "params": {
-          "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,
-          "rebuyday": 0,
           "mcnnstep": 5,
           "mcesl": 0.5,
           "minvalue": 100000,
@@ -65,10 +61,8 @@
         ],
         "name": "model",
         "params": {
-          "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,
-          "rebuyday": 0,
           "mcnnstep": 5,
           "mcesl": 0.5,
           "minvalue": 100000,
@@ -89,10 +83,8 @@
       "live": {
         "name": "model",
         "params": {
-          "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,
-          "rebuyday": 0,
           "mcnnstep": 5,
           "mcesl": 0.5,
           "minvalue": 100000,
@@ -117,10 +109,8 @@
         ],
         "name": "model",
         "params": {
-          "tradebracket": 1,
           "stopslip": 0.1,
           "staleopen": 1,
-          "rebuyday": 0,
           "mcnnstep": 5,
           "mcesl": 0.5,
           "minvalue": 100000,

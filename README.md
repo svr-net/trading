@@ -13,7 +13,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   the shares with the most expected log growth together, less 0.5 times their expected shortfall.
 - **Each trade's buy and bracket:** its buy limit (in the opening auction or all day), take-profit and stop are learnt
   on its own share's last 250 sessions, replayed after the trade's round-trip costs; an order is placed only when that
-  pays (`tradebracket`).
+  pays.
 - **Held up to 2 sessions (`hold`):** the bracket is fixed at the buy and always has a stop; it works at IBKR from the
   fill (good till cancelled, kept working by the bridge's 5-minute checks); the trade sells at the take-profit, the
   stop, or the close of its second session.
