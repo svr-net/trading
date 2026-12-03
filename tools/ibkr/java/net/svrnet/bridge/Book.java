@@ -27,19 +27,13 @@ final class Book {
 
     /**
      * The day's orders file: a local one (ORDERS_FILE_<MARKET>), else svr-net/eod's orders/<MARKET>.json through the
-     * store's disk cache (Store.read: unchanged is a 304; GitHub not answering: the last good copy).
+     * store's clone (Store.read, libgit2: GitHub not answering: the clone's copy, said stale).
      */
     static Path fetch(String market) throws IOException {
         String local = System.getenv("ORDERS_FILE_" + market);
         if (local != null && !local.isEmpty()) return Path.of(local);
         if (Store.TOKEN.isEmpty()) throw new IOException("no EOD_TOKEN in the bridge (docker/ibkr/nas/.env)");
-        Store.Read r;
-        try {
-            r = Store.read("orders/" + market + ".json");
-        } catch (Store.Http e) {
-            if (e.code == 401) throw new IOException("EOD_TOKEN rejected by GitHub (expired or revoked): put the current token in .env");
-            throw new IOException("GitHub answered " + e.code);
-        }
+        Store.Read r = Store.read("orders/" + market + ".json");  // GitHub refusing the token: eod_git's reason
         if (r.body() == null) throw new IOException("orders/" + market + ".json not readable: the EOD_TOKEN has no access to svr-net/eod "
                 + "(Repository access, Contents read), or the " + market + " job has not written it yet");
         Files.createDirectories(Path.of(CACHE));

@@ -128,23 +128,38 @@ jobs:
           exit 1
       - name: The day (the desk's files every 10 minutes)
         if: steps.t.outputs.go
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           get() { curl -sk --max-time 60 -H "X-Bridge-Key: $KEY" "https://127.0.0.1:8765$1"; }
-          put() {  # path, file: into svr-net/eod when it changed (the "at" and "age" fields aside)
+          # The round's changed files (the "at" and "age" fields aside) in one commit to svr-net/eod, through the bridge's
+          # own libgit2 clone (eod_git in the container, as the bridge's user): no file through GitHub's API. A failed
+          # write never ends the day: the next round, 10 minutes on, writes it again.
+          mkdir -p history/desk
+          put() {  # store path, file: queued when it changed
             new=$(jq -cS 'if type == "object" then del(.at, .age) else . end' "$2" 2>/dev/null) || return 0
             [ -f "$2.last" ] && [ "$new" = "$(cat "$2.last")" ] && return 0
-            api=https://api.github.com/repos/svr-net/eod/contents/$1
-            # tried 3 times with the newest sha (the bridge's backfill commits to the store at the same time: a 409);
-            # a failed upload never ends the day: the next round, 10 minutes on, writes it again
-            for k in 1 2 3; do
-              sha=$(curl -s -H "Authorization: Bearer $EOD_TOKEN" "$api" | jq -r '.sha // empty')
-              code=$(jq -n --arg m "bridge $1" --arg c "$(base64 -w0 "$2")" --arg s "$sha" '{message: $m, content: $c} + (if $s == "" then {} else {sha: $s} end)' |
-                curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $EOD_TOKEN" "$api" -d @-)
-              case "$code" in 20*) echo "$new" > "$2.last"; return 0;; esac
-              sleep $((k * 3))
-            done
-            echo "$1: not written (HTTP $code); again in the next round"
-            return 0
+            local f="history/desk/$(echo "$1" | tr / _)"
+            cp "$2" "$f"; chmod 644 "$f"
+            printf '%s\t/data/history/desk/%s\n' "$1" "$(basename "$f")" >> history/desk/manifest
+            echo "$new" > "$2.pending"
+          }
+          flush() {  # the queued files in one commit
+            [ -s history/desk/manifest ] || return 0
+            if out=$(docker exec -i -u 1000:1000 ibkr /usr/local/bin/eod_git --dir /tmp/ofm-orders/eod.git put --message "bridge desk files" < history/desk/manifest 2>&1); then
+              for p in *.pending; do [ -f "$p" ] && mv "$p" "${p%.pending}.last"; done
+            else
+              echo "the desk's files not written ($(echo "$out" | tail -1)); again in the next round"
+              rm -f ./*.pending
+            fi
+            rm -f history/desk/manifest
+          }
+          usage() {  # this workflow's minutes this month (GitHub's runs), queued
+            local since mins
+            since=$(date -u +%Y-%m-01)
+            mins=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/runs?created=>=$since&per_page=100" |
+              jq '[.workflow_runs[] | select(.run_started_at and .updated_at) | ((.updated_at | fromdate) - (.run_started_at | fromdate)) / 60] | add // 0 | floor') || return 0
+            jq -n --arg m "$since" --argjson n "${mins:-0}" --arg at "$(date -u +%FT%TZ)" '{at: $at, since: $m, minutes: $n}' > usage.json && put bridge/cloud/usage.json usage.json
           }
           now() { date -u +%FT%TZ; }
           k=0
@@ -160,6 +175,8 @@ jobs:
             get /status | jq -c '.last // [] | .[]' | while read -r a; do
               w=$(echo "$a" | jq -r .when); echo "$a" | jq -c --arg at "$(date -u -d "$w" +%FT%TZ 2>/dev/null || now)" '{at: $at, step: .action, market, ok, summary}'
             done | jq -s '.' > runs.json && put bridge/cloud/runs.json runs.json
+            usage
+            flush
             echo "$(date -u +%H:%M) the desk's files written; the account: $(jq '.positions | length' account.json) positions"
             sleep 60
           done
@@ -177,9 +194,4 @@ jobs:
           mins=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/runs?created=>=$since&per_page=100" |
             jq '[.workflow_runs[] | select(.run_started_at and .updated_at) | ((.updated_at | fromdate) - (.run_started_at | fromdate)) / 60] | add // 0 | floor')
           echo "IBKR gateway: $mins minutes of GitHub Actions since $since (free for a public repository)" | tee -a "$GITHUB_STEP_SUMMARY"
-          [ -n "$EOD_TOKEN" ] || exit 0
-          jq -n --arg m "$since" --argjson n "$mins" --arg at "$(date -u +%FT%TZ)" '{at: $at, since: $m, minutes: $n}' > usage.json
-          api=https://api.github.com/repos/svr-net/eod/contents/bridge/cloud/usage.json
-          sha=$(curl -s -H "Authorization: Bearer $EOD_TOKEN" "$api" | jq -r '.sha // empty')
-          jq -n --arg c "$(base64 -w0 usage.json)" --arg s "$sha" '{message: "bridge usage", content: $c} + (if $s == "" then {} else {sha: $s} end)' |
-            curl -s -o /dev/null -X PUT -H "Authorization: Bearer $EOD_TOKEN" "$api" -d @-
+          # (bridge/cloud/usage.json: written in the day's rounds, through the bridge's libgit2 clone)

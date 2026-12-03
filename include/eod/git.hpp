@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <optional>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -361,6 +362,140 @@ inline std::string push(const std::string& dir, const std::string& message, int 
   return std::string("pushed") + (chain.size() > 1 ? " in " + std::to_string(chain.size()) + " parts of at most " + std::to_string(chunk) + " files or " + std::to_string(bytes >> 20) + " MB" : "") +
          (again ? " (made again on top of newer commits " + std::to_string(again) + " time" + (again > 1 ? "s" : "") + ")" : "") +
          (viaSide ? " through a fresh clone" : "");
+}
+
+
+// --- a bare clone (no working copy) for the bridge (apps/eod_git): the store read from origin/main's tree, written as
+// one commit on top of it. No file goes through GitHub's API: a read is local (after a fetch), a write is one push.
+
+// The bare clone at dir (made when missing: main's newest commit only).
+inline git_repository* openBare(const std::string& dir, const std::string& url, int depth = 1) {
+  init();
+  git_repository* r = nullptr;
+  if (git_repository_open_bare(&r, dir.c_str()) == 0) return r;
+  git_clone_options co;
+  git_clone_options_init(&co, GIT_CLONE_OPTIONS_VERSION);
+  co.bare = 1;
+  co.fetch_opts = fetchOptions(depth);
+  co.checkout_branch = "main";
+  check(git_clone(&r, url.c_str(), dir.c_str(), &co), "clone svr-net/eod");
+  // a bare clone's main is refs/heads/main: origin/main follows it from here on
+  git_oid head;
+  check(git_reference_name_to_id(&head, r, "refs/heads/main"), "main");
+  git_reference* ref = nullptr;
+  check(git_reference_create(&ref, r, "refs/remotes/origin/main", &head, 1, "ofm-eod: clone"), "origin/main");
+  git_reference_free(ref);
+  git_remote* remote = nullptr;
+  if (git_remote_lookup(&remote, r, "origin") == 0) git_remote_free(remote);
+  return r;
+}
+
+// The file at `path` in origin/main's tree: its bytes, or false when it is not there.
+inline bool readFile(git_repository* r, const std::string& path, std::string& out) {
+  git_commit* c = nullptr;
+  const git_oid id = originMain(r);
+  check(git_commit_lookup(&c, r, &id), "origin/main");
+  git_tree* t = nullptr;
+  check(git_commit_tree(&t, c), "tree");
+  git_tree_entry* e = nullptr;
+  bool found = false;
+  if (git_tree_entry_bypath(&e, t, path.c_str()) == 0) {
+    if (git_tree_entry_type(e) == GIT_OBJECT_BLOB) {
+      git_blob* b = nullptr;
+      check(git_blob_lookup(&b, r, git_tree_entry_id(e)), "blob");
+      out.assign(static_cast<const char*>(git_blob_rawcontent(b)), std::size_t(git_blob_rawsize(b)));
+      git_blob_free(b);
+      found = true;
+    }
+    git_tree_entry_free(e);
+  }
+  git_tree_free(t), git_commit_free(c);
+  return found;
+}
+
+// The names in the folder `dir` of origin/main's tree (none when it is not there), sorted.
+inline std::vector<std::string> listDir(git_repository* r, const std::string& dir) {
+  git_commit* c = nullptr;
+  const git_oid id = originMain(r);
+  check(git_commit_lookup(&c, r, &id), "origin/main");
+  git_tree* root = nullptr;
+  check(git_commit_tree(&root, c), "tree");
+  std::vector<std::string> out;
+  git_tree_entry* e = nullptr;
+  git_tree* t = nullptr;
+  if (dir.empty() || dir == ".") {
+    check(git_tree_dup(&t, root), "tree");
+  } else if (git_tree_entry_bypath(&e, root, dir.c_str()) == 0) {
+    if (git_tree_entry_type(e) == GIT_OBJECT_TREE) check(git_tree_lookup(&t, r, git_tree_entry_id(e)), "folder");
+    git_tree_entry_free(e);
+  }
+  if (t) {
+    for (std::size_t k = 0; k < git_tree_entrycount(t); ++k) out.push_back(git_tree_entry_name(git_tree_entry_byindex(t, k)));
+    git_tree_free(t);
+  }
+  git_tree_free(root), git_commit_free(c);
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+// The files written in one commit on top of origin/main (a value: the file's bytes; none: the file removed) and
+// pushed, never forced; when another push came first, fetched and written again on top of it, at most 5 times.
+// Returns the commit's short id ("" when nothing changed).
+inline std::string writeFiles(git_repository* r, const std::vector<std::pair<std::string, std::optional<std::string>>>& files, const std::string& message,
+                              int depth = 1) {
+  std::vector<git_oid> blobs(files.size());
+  for (std::size_t k = 0; k < files.size(); ++k)
+    if (files[k].second) check(git_blob_create_from_buffer(&blobs[k], r, files[k].second->data(), files[k].second->size()), "blob");
+  std::string last;
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    if (attempt) {
+      std::this_thread::sleep_for(std::chrono::seconds(attempt));
+      fetchMain(r, depth);
+    }
+    const git_oid base = originMain(r);
+    git_commit* parent = nullptr;
+    check(git_commit_lookup(&parent, r, &base), "origin/main");
+    git_tree* baseTree = nullptr;
+    check(git_commit_tree(&baseTree, parent), "tree");
+    std::vector<git_tree_update> ups;
+    for (std::size_t k = 0; k < files.size(); ++k) {
+      git_tree_update u{};
+      u.path = files[k].first.c_str();
+      if (files[k].second) {
+        u.action = GIT_TREE_UPDATE_UPSERT, u.id = blobs[k], u.filemode = GIT_FILEMODE_BLOB;
+      } else {
+        git_tree_entry* e = nullptr;
+        if (git_tree_entry_bypath(&e, baseTree, u.path) != 0) continue;  // already gone
+        git_tree_entry_free(e);
+        u.action = GIT_TREE_UPDATE_REMOVE;
+      }
+      ups.push_back(u);
+    }
+    git_oid treeId;
+    check(git_tree_create_updated(&treeId, r, baseTree, ups.size(), ups.data()), "tree");
+    if (git_oid_equal(&treeId, git_tree_id(baseTree))) {
+      git_tree_free(baseTree), git_commit_free(parent);
+      return "";  // the store has these files already
+    }
+    git_tree* t = nullptr;
+    check(git_tree_lookup(&t, r, &treeId), "tree");
+    git_signature* sig = nullptr;
+    check(git_signature_now(&sig, "github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com"), "signature");
+    const git_commit* ps[] = {parent};
+    git_oid id;
+    check(git_commit_create(&id, r, nullptr, sig, sig, nullptr, message.c_str(), t, 1, ps), "commit");
+    git_signature_free(sig), git_tree_free(t), git_tree_free(baseTree), git_commit_free(parent);
+    last = pushCommit(r, id);
+    if (last.empty()) {
+      git_reference* ref = nullptr;
+      check(git_reference_create(&ref, r, "refs/remotes/origin/main", &id, 1, "ofm-eod: pushed"), "origin/main");
+      git_reference_free(ref);
+      char sha[8];
+      git_oid_tostr(sha, sizeof sha, &id);
+      return sha;
+    }
+  }
+  throw std::runtime_error("push to svr-net/eod refused 6 times: " + last);
 }
 
 }  // namespace eod::git

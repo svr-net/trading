@@ -10,10 +10,9 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** The private store (svr-net/eod) through GitHub's contents API with EOD_TOKEN, as bridge.py's store_get and store_put. */
+/** The private store (svr-net/eod): read and written through libgit2 (apps/eod_git), EOD_TOKEN its password; GitHub's API only for the token's check. */
 final class Store {
     static final String TOKEN = Bridge.env("EOD_TOKEN", Bridge.env("EOD_READ_TOKEN", ""));
-    static final String BASE = "https://api.github.com/repos/svr-net/eod/contents/";
 
     static HttpURLConnection open(String url, String accept, int seconds) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
@@ -25,195 +24,112 @@ final class Store {
         return c;
     }
 
-    /** A store read's outcome: the bytes (null: not in the store) and whether they are the cached copy GitHub could not refresh. */
+    /** A store read's outcome: the bytes (null: not in the store) and whether they are the clone's copy GitHub could not refresh. */
     record Read(byte[] body, boolean stale, String note) { }
 
-    static final java.util.concurrent.ConcurrentHashMap<String, Object> LOCKS = new java.util.concurrent.ConcurrentHashMap<>();
     static volatile String lastStale = "";
 
-    static java.nio.file.Path cacheFile(String path) {
-        return java.nio.file.Path.of(Book.CACHE, "store", path.replace("..", "_"));
+    // --- the store through libgit2 (apps/eod_git: a bare clone in the cache, fetched when a read finds it older than
+    // EOD_FRESH seconds; a write one commit, pushed): no file through GitHub's API, no rate limit
+    static final String GIT = Bridge.env("EOD_GIT", "/usr/local/bin/eod_git");
+    static final String CLONE = java.nio.file.Path.of(Book.CACHE, "eod.git").toString();
+    static final String FRESH = Bridge.env("EOD_FRESH", "30");
+    static final String URL = Bridge.env("EOD_URL", "https://github.com/svr-net/eod.git");
+
+    record Ran(int code, byte[] out, String err) { }
+
+    private static Ran git(byte[] input, String... args) throws IOException {
+        java.util.List<String> cmd = new java.util.ArrayList<>(java.util.List.of(GIT, "--dir", CLONE, "--url", URL, "--fresh", FRESH));
+        cmd.addAll(java.util.List.of(args));
+        Process p = new ProcessBuilder(cmd).start();
+        java.util.concurrent.CompletableFuture<byte[]> err = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+            try (InputStream e = p.getErrorStream()) {
+                return e.readAllBytes();
+            } catch (IOException x) {
+                return new byte[0];
+            }
+        });
+        try (OutputStream o = p.getOutputStream()) {
+            if (input != null) o.write(input);
+        }
+        byte[] out;
+        try (InputStream in = p.getInputStream()) {
+            out = in.readAllBytes();
+        }
+        try {
+            int code = p.waitFor();
+            return new Ran(code, out, new String(err.get(), StandardCharsets.UTF_8).trim());
+        } catch (InterruptedException | java.util.concurrent.ExecutionException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("eod_git interrupted");
+        }
     }
 
-    /** One file of the store, or null when it is not there (through the disk cache: see read). */
+    /** One file of the store, or null when it is not there. */
     static byte[] get(String path) throws IOException {
         return read(path).body();
     }
 
     /**
-     * One file of the store through a disk cache (ORDERS_DIR/store/<path>, with GitHub's ETag beside it): asked with
-     * If-None-Match, an unchanged file is a 304 (no download, no rate limit) and the cached copy is used; a changed one
-     * replaces it. When GitHub does not answer (a timeout, a 5xx, the NAS offline), the last good copy is used and the
-     * read says so (stale); only with no copy at all does it fail. A 404 removes the copy (the file is gone).
+     * One file of the store, from the clone (fetched first when older than EOD_FRESH seconds). When GitHub does not
+     * answer the fetch, the clone's copy is used and the read says so (stale).
      */
     static Read read(String path) throws IOException {
-        final java.nio.file.Path file = cacheFile(path), tag = java.nio.file.Path.of(file + ".etag");
-        synchronized (LOCKS.computeIfAbsent(path, k -> new Object())) {
-            final boolean have = java.nio.file.Files.exists(file);
-            int code;
-            HttpURLConnection c;
-            try {
-                c = open(BASE + path, "application/vnd.github.raw", 60);
-                c.setRequestProperty("Cache-Control", "no-cache");
-                if (have && java.nio.file.Files.exists(tag)) c.setRequestProperty("If-None-Match", java.nio.file.Files.readString(tag).strip());
-                code = c.getResponseCode();
-            } catch (IOException e) {
-                if (have) return stale(path, file, "GitHub not reachable (" + e.getClass().getSimpleName() + ")");
-                throw e;
-            }
-            if (code == 304 && have) return new Read(java.nio.file.Files.readAllBytes(file), false, "");
-            if (code == 404) {
-                java.nio.file.Files.deleteIfExists(file);
-                java.nio.file.Files.deleteIfExists(tag);
-                return new Read(null, false, "");
-            }
-            if (code == 401 || code == 403) throw new Http(code);  // the token: never hidden behind a cached copy
-            if (code != 200) {
-                if (have) return stale(path, file, "GitHub answered " + code);
-                throw new Http(code);
-            }
-            byte[] body;
-            try (InputStream in = c.getInputStream()) {
-                body = in.readAllBytes();
-            } catch (IOException e) {
-                if (have) return stale(path, file, "the download broke off (" + e.getClass().getSimpleName() + ")");
-                throw e;
-            }
-            java.nio.file.Files.createDirectories(file.getParent());
-            final java.nio.file.Path tmp = java.nio.file.Path.of(file + ".tmp");
-            java.nio.file.Files.write(tmp, body);
-            java.nio.file.Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-            final String etag = c.getHeaderField("ETag");
-            if (etag != null) java.nio.file.Files.writeString(tag, etag);
-            else java.nio.file.Files.deleteIfExists(tag);
-            return new Read(body, false, "");
+        Ran r = git(null, "get", path);
+        if (r.code() == 0) return new Read(r.out(), false, "");
+        if (r.code() == 3) return new Read(null, false, "");
+        if (r.code() == 10) {
+            String why = r.err().replaceFirst("^stale: ", "");
+            lastStale = path + ": " + why + " at " + java.time.ZonedDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z"));
+            System.err.println("bridge: store " + path + ": " + why + "; the clone's copy is used");
+            return new Read(r.out(), true, why);
         }
+        throw new IOException("store " + path + ": " + r.err());
     }
 
-    private static Read stale(String path, java.nio.file.Path file, String why) throws IOException {
-        lastStale = path + ": " + why + " at " + java.time.ZonedDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z"));
-        System.err.println("bridge: store " + path + ": " + why + "; the cached copy is used");
-        return new Read(java.nio.file.Files.readAllBytes(file), true, why);
-    }
-
-    /**
-     * Writes one file to the store. A large file (IBKR's daily bars: 6-12 MB) takes minutes to upload from the NAS: up to 10 minutes, and a
-     * timeout or a conflict (the file changed meanwhile) is tried again with the file's newest sha (18 Nov).
-     */
+    /** Writes one file to the store (one commit). */
     static void put(String path, byte[] data, String message) throws IOException {
-        String content = Base64.getEncoder().encodeToString(data);
-        IOException last = null;
-        for (int attempt = 0; attempt < 3; attempt++) {
-            try {
-                String sha = null;
-                HttpURLConnection g = open(BASE + path, "application/vnd.github+json", 60);
-                int gc = g.getResponseCode();
-                if (gc == 200) {
-                    try (InputStream in = g.getInputStream()) {
-                        Object s = JsonParse.object(new String(in.readAllBytes(), StandardCharsets.UTF_8)).get("sha");
-                        sha = s == null ? null : s.toString();
-                    }
-                } else if (gc != 404) {
-                    throw new Http(gc, why(g));
-                }
-                Map<String, Object> body = new LinkedHashMap<>();
-                body.put("message", message);
-                body.put("content", content);
-                if (sha != null) body.put("sha", sha);
-                HttpURLConnection p = open(BASE + path, "application/vnd.github+json", Math.max(60, 60 + content.length() / 25000));
-                p.setRequestMethod("PUT");
-                p.setDoOutput(true);
-                p.setRequestProperty("Content-Type", "application/json");
-                byte[] bytes = Json.write(body).getBytes(StandardCharsets.UTF_8);
-                p.setFixedLengthStreamingMode(bytes.length);  // streamed as written, not held whole a second time (12 MB of bars)
-                try (OutputStream o = p.getOutputStream()) {
-                    o.write(bytes);
-                }
-                int pc = p.getResponseCode();
-                if (pc == 200 || pc == 201) return;
-                throw new Http(pc, why(p));
-            } catch (Http e) {
-                // 401 too (23-24 Nov: the bars' uploads refused with 401 while every read with the same token worked):
-                // once more after the wait, with GitHub's reason in the summary when it stays refused
-                if (!(e.code == 401 || e.code == 409 || e.code == 422 || e.code >= 500) || attempt == 2) throw e;
-                last = e;
-            } catch (IOException e) {
-                if (attempt == 2) throw e;
-                last = e;
-            }
-            Recordings.sleep(10 * (attempt + 1));
-        }
-        throw last;
-    }
-
-    static final String REPO = "https://api.github.com/repos/svr-net/eod/";
-
-    private static final java.net.http.HttpClient HTTP = java.net.http.HttpClient.newBuilder().connectTimeout(java.time.Duration.ofSeconds(20)).build();
-
-    private static Map<String, Object> call(String method, String url, Object body) throws IOException {
-        java.net.http.HttpRequest.Builder b = java.net.http.HttpRequest.newBuilder(java.net.URI.create(url)).timeout(java.time.Duration.ofSeconds(120))
-                .header("Authorization", "Bearer " + TOKEN).header("Accept", "application/vnd.github+json").header("User-Agent", "ofm-bridge");
-        if (body == null) b.GET();
-        else b.header("Content-Type", "application/json").method(method, java.net.http.HttpRequest.BodyPublishers.ofString(Json.write(body)));
-        java.net.http.HttpResponse<String> r;
-        try {
-            r = HTTP.send(b.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IOException("interrupted");
-        }
-        if (r.statusCode() < 200 || r.statusCode() >= 300) throw new Http(r.statusCode(), r.body().length() > 200 ? r.body().substring(0, 200) : r.body());
-        return JsonParse.object(r.body());
+        Map<String, byte[]> one = new LinkedHashMap<>();
+        one.put(path, data);
+        putAll(one, message);
     }
 
     /**
-     * Several files written in one commit (GitHub's git data API: one tree on the branch's head, one commit, the branch
-     * moved to it; never forced): a share's months of 5-minute bars in one commit instead of one each (3 Dec: one
-     * commit a month made the backfill 14 shares an hour). Another commit first (a 422, not a fast-forward): made
-     * again on the new head, up to 4 times.
+     * Several files written in one commit (null: the file removed), pushed; another push first: made again on top of
+     * it (eod_git). A share's months of 5-minute bars are one commit, not one each (3 Dec: one commit a month, through
+     * GitHub's API, made the backfill 14 shares an hour).
      */
-    @SuppressWarnings("unchecked")
     static void putAll(Map<String, byte[]> files, String message) throws IOException {
         if (files.isEmpty()) return;
-        IOException last = null;
-        for (int attempt = 0; attempt < 4; attempt++) {
-            try {
-                Map<String, Object> ref = call("GET", REPO + "git/ref/heads/main", null);
-                String head = String.valueOf(((Map<String, Object>) ref.get("object")).get("sha"));
-                String baseTree = String.valueOf(((Map<String, Object>) call("GET", REPO + "git/commits/" + head, null).get("tree")).get("sha"));
-                java.util.List<Object> tree = new java.util.ArrayList<>();
-                for (Map.Entry<String, byte[]> e : files.entrySet()) {
-                    Map<String, Object> t = new LinkedHashMap<>();
-                    t.put("path", e.getKey());
-                    t.put("mode", "100644");
-                    t.put("type", "blob");
-                    t.put("content", new String(e.getValue(), StandardCharsets.UTF_8));
-                    tree.add(t);
+        java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory(java.nio.file.Path.of(Book.CACHE), "eod-put-");
+        try {
+            StringBuilder manifest = new StringBuilder();
+            int k = 0;
+            for (Map.Entry<String, byte[]> e : files.entrySet()) {
+                if (e.getValue() == null) {
+                    manifest.append(e.getKey()).append("\t-\n");
+                    continue;
                 }
-                Map<String, Object> tb = new LinkedHashMap<>();
-                tb.put("base_tree", baseTree);
-                tb.put("tree", tree);
-                String newTree = String.valueOf(call("POST", REPO + "git/trees", tb).get("sha"));
-                Map<String, Object> cb = new LinkedHashMap<>();
-                cb.put("message", message);
-                cb.put("tree", newTree);
-                cb.put("parents", java.util.List.of(head));
-                String commit = String.valueOf(call("POST", REPO + "git/commits", cb).get("sha"));
-                Map<String, Object> rb = new LinkedHashMap<>();
-                rb.put("sha", commit);
-                rb.put("force", false);
-                call("PATCH", REPO + "git/refs/heads/main", rb);
-                return;
-            } catch (Http e) {
-                if (!(e.code == 401 || e.code == 409 || e.code == 422 || e.code >= 500) || attempt == 3) throw e;
-                last = e;
-            } catch (IOException e) {
-                if (attempt == 3) throw e;
-                last = e;
+                java.nio.file.Path f = tmp.resolve(String.valueOf(k++));
+                java.nio.file.Files.write(f, e.getValue());
+                manifest.append(e.getKey()).append('\t').append(f).append('\n');
             }
-            Recordings.sleep(2 + 3 * attempt);
+            Ran r = git(manifest.toString().getBytes(StandardCharsets.UTF_8), "put", "--message", message);
+            if (r.code() != 0) throw new IOException("store: " + r.err());
+        } finally {
+            try (java.util.stream.Stream<java.nio.file.Path> w = java.nio.file.Files.walk(tmp)) {
+                w.sorted(java.util.Comparator.reverseOrder()).forEach(x -> x.toFile().delete());
+            }
         }
-        throw last;
+    }
+
+    /** The names in a store folder (empty when it is not there). */
+    static java.util.List<String> list(String dir) throws IOException {
+        Ran r = git(null, "ls", dir);
+        if (r.code() != 0 && r.code() != 10) throw new IOException("store " + dir + ": " + r.err());
+        java.util.List<String> out = new java.util.ArrayList<>();
+        for (String l : new String(r.out(), StandardCharsets.UTF_8).split("\n")) if (!l.isBlank()) out.add(l.strip());
+        return out;
     }
 
     /** Whether the token reads svr-net/eod and may write it: true, false (no push), or an error's note. */
@@ -225,22 +141,6 @@ final class Store {
             Object perms = JsonParse.object(new String(in.readAllBytes(), StandardCharsets.UTF_8)).get("permissions");
             return perms instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) perms).get("push"));
         }
-    }
-
-    /** The names in a store folder (empty when it is not there). */
-    static java.util.List<String> list(String dir) throws IOException {
-        HttpURLConnection c = open(BASE + dir, "application/vnd.github+json", 60);
-        int code = c.getResponseCode();
-        if (code == 404) return java.util.List.of();
-        if (code != 200) throw new Http(code, why(c));
-        java.util.List<String> out = new java.util.ArrayList<>();
-        try (InputStream in = c.getInputStream()) {
-            Object j = JsonParse.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-            if (j instanceof java.util.List<?> l)
-                for (Object x : l) if (x instanceof Map<?, ?> m && m.get("name") != null) out.add(String.valueOf(m.get("name")));
-        }
-        java.util.Collections.sort(out);
-        return out;
     }
 
     /**

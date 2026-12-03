@@ -83,6 +83,26 @@ RUN mkdir -p apps strategies && touch apps/ofm_strategy.cpp apps/ofm_anmc.cpp \
  && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_store_check && build/bridge_mirror_check \
  && build/psar_check tests/psar && build/psar_session_check tests/psar
 
+# --- The store through libgit2 (apps/eod_git: a bare clone of svr-net/eod, local reads, one commit a write), built
+# on the gateway's own system against its libgit2 (the slim image keeps what it loads: slim-rootfs.sh). Made only when
+# its checks pass on a stand-in remote, the bridge's own Store with it (StoreGitCheck, on IB Gateway's Java).
+FROM ghcr.io/gnzsnz/ib-gateway:stable AS eodgit
+USER root
+RUN apt-get update && apt-get install --no-install-recommends --yes g++ pkg-config libgit2-dev nlohmann-json3-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY include/eod/ include/eod/
+COPY apps/eod_git.cpp apps/
+COPY tests/eod/ tests/eod/
+COPY --from=java /build/classes /build/classes
+COPY --from=java /build/check /build/check
+RUN set -e; L="$(pkg-config --libs libgit2)"; \
+    g++ -O2 -std=c++17 -Iinclude apps/eod_git.cpp -o /usr/local/bin/eod_git $L; \
+    g++ -O2 -std=c++17 tests/eod/eod_git_check.cpp -o /tmp/eod_git_check $L -lpthread; \
+    /tmp/eod_git_check /usr/local/bin/eod_git; /tmp/eod_git_check --seed /tmp/eodtest; \
+    j=$(find /home/ibgateway -path '*/jre/bin/java' -type f | head -1); mkdir -p /tmp/store-check; \
+    EOD_GIT=/usr/local/bin/eod_git EOD_URL=file:///tmp/eodtest/origin.git ORDERS_DIR=/tmp/store-check "$j" -cp /build/classes:/build/check net.svrnet.bridge.StoreGitCheck; \
+    rm -rf /tmp/eodtest /tmp/store-check /tmp/eod_git_check
+
 # --- The container --------------------------------------------------------------------------------------------
 # IB Gateway and IBC come from this image; only what the container runs is kept (slim-rootfs.sh): the image is the
 # last stage, FROM scratch: IB Gateway (its own Java runtime), IBC, the bridge, bash, busybox, Xvfb, openssl, curl,
@@ -92,6 +112,7 @@ FROM ghcr.io/gnzsnz/ib-gateway:stable AS gateway
 USER root
 RUN apt-get update \
  && apt-get install --no-install-recommends --yes procps util-linux openssl curl ca-certificates busybox-static gettext-base \
+      "$(apt-cache pkgnames libgit2-1. | sort -V | tail -1)" \
  && rm -rf /var/lib/apt/lists/*
 # IBC's command server on localhost only (the bridge restarts the gateway through it).
 RUN set -e; t=$(find / -xdev -name 'config.ini.tmpl' -path '*ibc*' 2>/dev/null | head -1); test -n "$t"; \
@@ -106,6 +127,7 @@ RUN set -e; for f in /home/ibgateway/Jts/ibgateway/*/ibgateway.vmoptions; do \
 # GATEWAY_WEB=1 keeps them.
 ARG GATEWAY_WEB=0
 RUN set -e; [ "$GATEWAY_WEB" = 1 ] || rm -f /home/ibgateway/Jts/ibgateway/*/jars/jxbrowser-linux64-*.jar /home/ibgateway/Jts/ibgateway/*/jre/lib/libjfxwebkit.so
+COPY --from=eodgit /usr/local/bin/eod_git /usr/local/bin/eod_git
 COPY docker/ibkr/slim-rootfs.sh /tmp/slim-rootfs.sh
 # Two filesystems, two layers that change only with the base image: the system (/rootfs: libraries, binaries, data)
 # and IB Gateway with IBC (/rootfs-gw). The bridge and its scripts are the image's last, small layers, so an update
@@ -113,7 +135,7 @@ COPY docker/ibkr/slim-rootfs.sh /tmp/slim-rootfs.sh
 RUN set -e; bash /tmp/slim-rootfs.sh /rootfs; \
     mkdir -p /rootfs-gw/home /rootfs-gw/app; mv /rootfs/home/ibgateway /rootfs-gw/home/; \
     j=$(cd /rootfs-gw && find home/ibgateway -path '*/jre/bin/java' -type f | head -1); test -n "$j"; ln -s "/$j" /rootfs-gw/app/java; \
-    chroot /rootfs /bin/bash -c 'set -e; xkbcomp -version; envsubst --version | head -1; setpriv --version; openssl version; curl --version | head -1; pgrep --version; busybox true; command -v Xvfb'
+    chroot /rootfs /bin/bash -c 'set -e; xkbcomp -version; envsubst --version | head -1; setpriv --version; openssl version; curl --version | head -1; pgrep --version; busybox true; command -v Xvfb; eod_git 2>&1 | grep -q usage'
 
 FROM scratch
 COPY --from=gateway /rootfs /
