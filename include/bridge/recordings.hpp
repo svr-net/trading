@@ -1,9 +1,10 @@
 // IBKR's bars into the store (the Java bridge's Recordings, ported): each market's daily bars (the orders file's pool,
 // kept a file a month at ibkr/<MARKET>/daily/), and the 5-minute bars (intraday/<EXCHANGE>/<SYMBOL>/<yyyy-MM>.json: a
 // share's months in one commit), with IBKR's pacing shared by every fetch: BARS_PARALLEL requests at once, BARS_GAP
-// seconds between two requests' starts (a pacing error doubles it, at most 12). A fetch waits while a step holds the
-// gateway (Pause). Also the IBKR check (diag: the API, the account, the data) and the watchdog's ping.
-// The merges are pure (mergeDaily, mergeMonth) and checked on their own (tests/bridge/recordings_check.cpp).
+// seconds between two requests' starts (a pacing error doubles it, at most 12; clean answers bring it back), the 5-minute
+// bars INTRADAY_SPAN sessions a request (walkBack). A fetch waits while a step holds the gateway (Pause). Also the IBKR
+// check (diag: the API, the account, the data) and the watchdog's ping.
+// The merges, the pacing and the walk are pure and checked on their own (tests/bridge/recordings_check.cpp).
 #pragma once
 
 #include <atomic>
@@ -87,10 +88,28 @@ inline Pause& pause() {
   return p;
 }
 
-// --- the pacing: one start every BARS_GAP seconds across every fetch
-inline double& barsGap() {
-  static double g = std::stod(env("BARS_GAP", "2.5"));
+// --- the pacing: one start every BARS_GAP seconds across every fetch; an IBKR pacing violation doubles the gap (at
+// most 12 s), and 10 answers in a row without one take a quarter off it again, down to BARS_GAP (a violation does not
+// slow the rest of a long backfill for good)
+inline double barsGapBase() {
+  static const double g = std::stod(env("BARS_GAP", "2.5"));
   return g;
+}
+inline std::atomic<double>& barsGap() {
+  static std::atomic<double> g{barsGapBase()};
+  return g;
+}
+inline void noteAnswer(bool violation) {
+  static std::mutex m;
+  static int clean = 0;
+  std::lock_guard<std::mutex> l(m);
+  if (violation) {
+    barsGap() = std::min(12.0, barsGap() * 2);
+    clean = 0;
+  } else if (barsGap() > barsGapBase() && ++clean >= 10) {
+    barsGap() = std::max(barsGapBase(), barsGap() * 0.75);
+    clean = 0;
+  }
 }
 inline void sleepFor(double s) { std::this_thread::sleep_for(std::chrono::milliseconds(long(s * 1000))); }
 inline void pace() {
@@ -111,12 +130,13 @@ inline std::vector<Bar> pacedBars(const std::function<std::vector<Bar>()>& ask) 
   pace();
   auto b = ask();
   if (b.empty() && pacingHit(Ib::barsError())) {
-    barsGap() = std::min(12.0, barsGap() * 2);
+    noteAnswer(true);
     std::cerr << "bridge: IBKR pacing violation: the bars requests now " << barsGap() << " seconds apart" << std::endl;
     sleepFor(30);
     pace();
     b = ask();
   }
+  noteAnswer(b.empty() && pacingHit(Ib::barsError()));
   return b;
 }
 
@@ -288,10 +308,8 @@ inline DayRows byDay(const std::vector<Bar>& bars) {
   return out;
 }
 
-// Whether the store holds the month of `at` (before this month) with 15 sessions or more under `dir`.
-inline bool haveMonth(const std::string& dir, std::chrono::sys_days at, const std::string& thisMonth) {
-  const std::string month = std::format("{:%Y-%m}", at);
-  if (month >= thisMonth) return false;
+// Whether the store holds `month` (yyyy-mm) with 15 sessions or more under `dir`.
+inline bool haveMonth(const std::string& dir, const std::string& month) {
   try {
     const auto b = store::get(dir + month + ".json");
     if (!b || b->empty()) return false;
@@ -302,13 +320,90 @@ inline bool haveMonth(const std::string& dir, std::chrono::sys_days at, const st
   }
 }
 
+// The span of a 5-minute bars request in sessions (INTRADAY_SPAN, default 60: 38 requests for three years at IBKR's 20
+// became 13), shared by every share of the bridge: a span IBKR refuses (too long, or no answer in time) is halved for
+// all, down to 20, and the chunk asked again.
+inline std::atomic<int>& intradaySpan() {
+  static std::atomic<int> s{std::max(20, std::stoi(env("INTRADAY_SPAN", "60")))};
+  return s;
+}
+inline bool spanRefused(const std::string& err) {
+  if (pacingHit(err)) return false;
+  for (const char* k : {"exceed", "xceed", "321", "nvalid", "no answer"})
+    if (err.find(k) != std::string::npos) return true;
+  return false;
+}
+struct Walk {
+  DayRows days;
+  std::map<std::string, int> why;
+  int requests = 0;
+};
+// A share's last `sessions` sessions, newest first: each request ends at the oldest day the one before it answered (a
+// day already had is kept: the newer answer's whole day), so a short answer leaves no hole; a chunk whose months the
+// store holds (`held`, not this month's) is not asked; two empty answers in a row end it (no older bars).
+//   ask(end, span): IBKR's 5-minute bars of `span` sessions ending at `end` (UTC "yyyymmdd-hh:mm:ss"; "" now)
+//   error(): the last request's error
+inline Walk walkBack(int sessions, std::chrono::sys_seconds now, const std::function<bool(const std::string&)>& held, std::atomic<int>& span,
+                     const std::function<std::vector<Bar>(const std::string&, int)>& ask, const std::function<std::string()>& error) {
+  using namespace std::chrono;
+  Walk w;
+  const std::string thisMonth = std::format("{:%Y-%m}", now);
+  sys_seconds endAt = now;
+  int had = 0, empties = 0;
+  bool first = true;
+  while (had < sessions && empties < 2) {
+    const int want = std::min(span.load(), sessions - had);
+    const sys_days endDay = floor<days>(endAt);
+    const days cover{want * 7 / 5 + 3};  // the calendar days of `want` sessions
+    if (!first) {
+      std::set<std::string> months;
+      for (sys_days d = endDay - cover; d <= endDay; d += days(1)) months.insert(std::format("{:%Y-%m}", d));
+      bool all = true;
+      for (const auto& mo : months) all = all && mo < thisMonth && held(mo);
+      if (all) {
+        endAt = endDay - cover;
+        had += want;
+        continue;
+      }
+    }
+    const std::string end = first ? "" : std::format("{:%Y%m%d-%H:%M:%S}", endAt);
+    const auto b = ask(end, want);
+    ++w.requests;
+    if (b.empty()) {
+      const std::string e = error();
+      if (want > 20 && spanRefused(e)) {
+        int cur = want;
+        span.compare_exchange_strong(cur, std::max(20, want / 2));
+        w.why["span " + std::to_string(want) + " refused"]++;
+        continue;
+      }
+      if (!e.empty()) w.why[e.substr(0, 60)]++;
+      ++empties;
+      endAt = endDay - cover;
+      first = false;
+      continue;
+    }
+    empties = 0;
+    const DayRows got = byDay(b);
+    int added = 0;
+    for (const auto& [d, rows] : got)
+      if (w.days.emplace(d, rows).second) ++added;
+    if (added == 0) break;
+    had += added;
+    const std::string& oldest = got.begin()->first;
+    endAt = sys_days{year{std::stoi(oldest.substr(0, 4))} / std::stoi(oldest.substr(5, 2)) / std::stoi(oldest.substr(8, 2))};
+    first = false;
+  }
+  return w;
+}
+
 // The shares' last `days` sessions of 5-minute bars into the store, 20 sessions a request (a month the store holds
 // already skipped); each share's months merged with the store's and written in one commit.
 inline Result intraday(const std::string& market, const std::vector<std::string>& tickers, int days, const std::function<void(const std::string&)>& progress = {}) {
   Pause& p = pause();
   while (p.on()) p.ack(true), sleepFor(2);
   p.ack(false);
-  std::atomic<int> got{0}, none{0}, files{0};
+  std::atomic<int> got{0}, none{0}, files{0}, requests{0};
   std::mutex m;
   std::map<std::string, int> why;
   try {
@@ -328,21 +423,19 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
       std::replace(sym.begin(), sym.end(), ' ', '.');
       const std::string dir = "intraday/" + ex + "/" + sym + "/";
       const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
-      const std::string thisMonth = std::format("{:%Y-%m}", now);
-      DayRows all;
-      for (int c = 0; c * 20 < days; ++c) {
-        const auto endAt = now - std::chrono::days(28 * c);
-        const auto endDay = std::chrono::floor<std::chrono::days>(endAt);
-        if (c > 0 && haveMonth(dir, endDay, thisMonth) && haveMonth(dir, endDay - std::chrono::days(28), thisMonth)) continue;
-        const std::string end = c == 0 ? "" : std::format("{:%Y%m%d-%H:%M:%S}", endAt);
-        const int span = std::min(20, days - c * 20);
-        const auto b = pacedBars([&] { return ib->intradayBars(q, end, std::to_string(span) + " D", 90); });
-        if (b.empty() && !Ib::barsError().empty()) {
-          std::lock_guard<std::mutex> l(m);
-          why[Ib::barsError().substr(0, 60)]++;
-        }
-        for (auto& [d, rows] : byDay(b)) all[d] = rows;
+      const auto held = [&](const std::string& mo) { return haveMonth(dir, mo); };
+      Walk wk = walkBack(days, now, held, intradaySpan(),
+                         [&](const std::string& end, int span) {
+                           // a longer span, a longer wait (90 s for 20 sessions)
+                           return pacedBars([&] { return ib->intradayBars(q, end, std::to_string(span) + " D", 90 * span / 20); });
+                         },
+                         [] { return Ib::barsError(); });
+      requests += wk.requests;
+      {
+        std::lock_guard<std::mutex> l(m);
+        for (const auto& [reason, n] : wk.why) why[reason] += n;
       }
+      DayRows& all = wk.days;
       if (all.empty()) { none++; return; }
       const int g = ++got;
       std::map<std::string, DayRows> months;
@@ -367,7 +460,8 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
   std::string w;
   for (const auto& [k, v] : why) w += (w.empty() ? "" : ", ") + k + "=" + std::to_string(v);
   return {got > 0 || tickers.empty() ? 0 : 1, market + " 5-minute bars: " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares (" +
-                                                 std::to_string(days) + " sessions), " + std::to_string(files) + " month files kept" +
+                                                 std::to_string(days) + " sessions), " + std::to_string(files) + " month files kept, " + std::to_string(requests.load()) +
+                                                 " requests of up to " + std::to_string(intradaySpan().load()) + " sessions" +
                                                  (none > 0 ? "; none for " + std::to_string(none) + (w.empty() ? "" : " {" + w + "}") : "")};
 }
 

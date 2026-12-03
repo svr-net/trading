@@ -96,5 +96,109 @@ int main() {
     }
     expect(threw && ran < 1000, "a failure: thrown, the rest not started");
   }
+  // the pacing: a violation doubles the gap, 10 clean answers take a quarter off, never below BARS_GAP
+  {
+    const double base = rec::barsGapBase();
+    rec::noteAnswer(true);
+    const bool doubled = rec::barsGap() == base * 2;
+    for (int k = 0; k < 9; ++k) rec::noteAnswer(false);
+    const bool held = rec::barsGap() == base * 2;
+    rec::noteAnswer(false);
+    const bool eased = rec::barsGap() == base * 1.5;
+    for (int k = 0; k < 100; ++k) rec::noteAnswer(false);
+    expect(doubled && held && eased && rec::barsGap() == base, "the pacing: a violation doubles the gap; 10 clean answers take a quarter off, down to BARS_GAP");
+    for (int k = 0; k < 6; ++k) rec::noteAnswer(true);
+    expect(rec::barsGap() == 12.0, "the pacing: at most 12 seconds apart");
+    for (int k = 0; k < 200; ++k) rec::noteAnswer(false);
+  }
+  // the backfill's walk, against a stand-in IBKR: three years of weekday sessions; spans over `most` refused as IBKR
+  // does; at most `cap` sessions an answer (a short answer); nothing before `listed`
+  {
+    using namespace std::chrono;
+    const sys_seconds now = sys_days{2026y / 12 / 3} + hours(15);
+    struct Ibkr {
+      std::vector<sys_days> sessions;  // newest first
+      int most = 30, cap = 1000, asked = 0;
+      std::vector<int> spans;
+      std::string err;
+      std::vector<Bar> ask(sys_seconds now, const std::string& end, int span) {
+        ++asked;
+        spans.push_back(span);
+        err.clear();
+        if (span > most) {
+          err = "162 Historical Market Data Service error message:Time length exceed max.";
+          return {};
+        }
+        sys_seconds before = now + hours(24);
+        if (!end.empty()) {
+          before = sys_days{year{std::stoi(end.substr(0, 4))} / std::stoi(end.substr(4, 2)) / std::stoi(end.substr(6, 2))} + hours(std::stoi(end.substr(9, 2))) +
+                   minutes(std::stoi(end.substr(12, 2)));
+        }
+        std::vector<Bar> out;
+        int n = 0;
+        for (const auto d : sessions) {
+          if (sys_seconds(d) >= before) continue;
+          if (n >= std::min(span, cap)) break;
+          ++n;
+          out.push_back({std::format("{:%Y%m%d} 09:30:00", d), 1, 2, 0.5, 1.5, 10});
+        }
+        if (out.empty()) err = "162 Historical Market Data Service error message:HMDS query returned no data";
+        std::reverse(out.begin(), out.end());  // IBKR: oldest first
+        return out;
+      }
+    };
+    const auto weekdays = [&](sys_days from) {
+      std::vector<sys_days> v;
+      for (sys_days d = floor<std::chrono::days>(now); d >= from; d -= std::chrono::days(1))
+        if (weekday(d).c_encoding() % 6 != 0) v.push_back(d);
+      return v;
+    };
+    const auto none = [](const std::string&) { return false; };
+    {
+      Ibkr fake;
+      fake.sessions = weekdays(sys_days{2023y / 1 / 1});
+      std::atomic<int> span{60};
+      const auto w = rec::walkBack(756, now, none, span, [&](const std::string& e, int s) { return fake.ask(now, e, s); }, [&] { return fake.err; });
+      bool same = int(w.days.size()) == 756;
+      for (int k = 0; k < 756 && same; ++k) same = w.days.count(std::format("{:%Y-%m-%d}", fake.sessions[k])) == 1;
+      expect(same && span == 30 && fake.spans[0] == 60 && fake.spans[1] == 30 && w.why.count("span 60 refused") && w.requests == 1 + 26,
+             "the walk: a refused span halved and asked again; three years in 27 requests of 30, every session, no hole (" + std::to_string(w.requests) + ")");
+    }
+    {
+      Ibkr fake;
+      fake.sessions = weekdays(sys_days{2023y / 1 / 1});
+      fake.most = 1000;
+      fake.cap = 17;
+      std::atomic<int> span{60};
+      const auto w = rec::walkBack(200, now, none, span, [&](const std::string& e, int s) { return fake.ask(now, e, s); }, [&] { return fake.err; });
+      bool same = int(w.days.size()) >= 200;
+      for (int k = 0; k < 200 && same; ++k) same = w.days.count(std::format("{:%Y-%m-%d}", fake.sessions[k])) == 1;
+      expect(same && span == 60, "the walk: short answers (17 of 60) followed from their oldest day: no hole");
+    }
+    {
+      Ibkr fake;
+      fake.sessions = weekdays(sys_days{2026y / 6 / 1});  // listed in June 2026
+      fake.most = 1000;
+      std::atomic<int> span{60};
+      const auto w = rec::walkBack(756, now, none, span, [&](const std::string& e, int s) { return fake.ask(now, e, s); }, [&] { return fake.err; });
+      expect(w.days.size() == fake.sessions.size() && fake.asked <= int(fake.sessions.size()) / 60 + 4,
+             "the walk: a share listed later: all its sessions, then two empty answers end it (" + std::to_string(fake.asked) + " requests)");
+    }
+    {
+      Ibkr fake;
+      fake.sessions = weekdays(sys_days{2023y / 1 / 1});
+      fake.most = 1000;
+      std::atomic<int> span{60};
+      // the store holds every month before 2026-06
+      const auto held = [](const std::string& mo) { return mo < "2026-06"; };
+      const auto w = rec::walkBack(756, now, held, span, [&](const std::string& e, int s) { return fake.ask(now, e, s); }, [&] { return fake.err; });
+      bool recent = true;
+      for (const auto d : fake.sessions)
+        if (std::format("{:%Y-%m}", d) >= "2026-06") recent = recent && w.days.count(std::format("{:%Y-%m-%d}", d));
+      bool older = true;
+      for (const auto& [d, r] : w.days) older = older && d >= "2026-03";
+      expect(recent && older && w.requests <= 4, "the walk: months the store holds not asked; the newer ones all fetched (" + std::to_string(w.requests) + " requests)");
+    }
+  }
   return bad ? 1 : 0;
 }
