@@ -27,10 +27,14 @@ which the UK backtest depends on).
 ## 2. The bridge: IB Gateway on GitHub Actions
 
 The orders are placed through **IB Gateway**, logged in by IBC, with the broker bridge beside it in one container
-(`ghcr.io/svr-net/trading-ibkr`, `docker/ibkr/Dockerfile.ibkr`; the bridge in Java, `tools/ibkr/java`: IBKR's
-official Java API, IBC's command server and the automatic day). GitHub builds the image on every change to the
-bridge, only when its checks on a stand-in IBKR pass (`bridge-image.yml`). The IBKR gateway workflow
-(`bridge-gateway.yml`) runs it on weekdays through the trading window (London 06:45 to 19:30) with the paper login
+(`ghcr.io/svr-net/trading-ibkr`, `docker/ibkr/Dockerfile.ibkr`). IB Gateway is the one Java program; the bridge is
+C++ (`apps/ofm_bridge`): IBKR's C++ client, the automatic day (`include/bridge/schedule.hpp`), the multi-day book,
+the live PSAR book on the engine's fused kernels (`include/intraday/`), IBKR's bars into the store, svr-net/eod
+through libgit2 (`include/eod/git.hpp`: a bare clone kept between runs), IBC's command server, and plain-HTTP
+endpoints on the runner's localhost. GitHub builds the image on every change to the bridge, only when its checks pass
+(the hold book on a stand-in IBKR, the schedule over whole days, the recordings, the store on a stand-in remote, the
+PSAR book over a simulated day, and the bridge end to end: `bridge-image.yml`). The IBKR gateway workflow
+(`bridge-gateway.yml`) runs it on weekdays through the trading window (London 06:45 to 22:00) with the paper login
 (secrets `TWS_USERID`, `TWS_PASSWORD`) and `EOD_TOKEN`; the bridge's state and the desk's files go to svr-net/eod.
 A paper account logs in without two-factor approval.
 
@@ -96,7 +100,7 @@ The bridge also collects data for improving the model; it places nothing.
 - **Daily bars**: on Saturdays (06:00) it fetches IBKR's own daily bars for the model's pool (two
   years; IBKR allows 60 requests in 10 minutes, so about 75 minutes for the UK) into
   `ibkr/<MARKET>/daily.csv` in the private store, to check the opens the model learns from. Start it
-  by hand with `curl -X POST -H "X-Bridge-Key: <key>" -d '{"market":"UK"}' https://<bridge>/bars`.
+  by hand with `curl -X POST -H "X-Bridge-Key: <key>" -d '{"market":"UK"}' http://127.0.0.1:8765/bars` on the runner.
 
 Both need the exchange's real-time data on the account (for the UK: the LSE level 1 subscription,
 a few pounds a month; a paper account shares the live account's subscriptions). Without it the

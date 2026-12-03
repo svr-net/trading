@@ -1,59 +1,32 @@
-# One container: IB Gateway logged in by IBC (the community image ghcr.io/gnzsnz/ib-gateway) and the
-# broker bridge beside it, in Java (tools/ibkr/java: IBKR's official Java API, IBC's command server, HTTPS, the
-# automatic day). No Python. It replaced the four containers the setup had before (ib-gateway, bridge, restarter, caddy).
-# Built by GitHub (bridge-image.yml); run by the IBKR gateway workflow (bridge-gateway.yml). No keys or
-# settings in the image: the workflow passes them at run time.
+# One container: IB Gateway logged in by IBC (the community image ghcr.io/gnzsnz/ib-gateway: IBKR's own Java program,
+# the one Java left) and the broker bridge beside it, in C++ (apps/ofm_bridge: IBKR's C++ client, the engine's fused
+# kernels for the PSAR book, svr-net/eod through libgit2, IBC's command server, the automatic day). It replaced the
+# four containers the setup had before (ib-gateway, bridge, restarter, caddy), and the Java bridge (3 Dec 2026).
+# Built by GitHub (bridge-image.yml); run by the IBKR gateway workflow (bridge-gateway.yml). No keys or settings in the
+# image: the workflow passes them at run time.
 
-# --- IBKR's Java API (GPL-3, from IBKR's own installer) and the Java bridge, built on the build machine --------
-FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk AS java
-# Compiled for Java 21: IBKR's current client needs it; IB Gateway's own Java (25 now) runs it.
+# --- IBKR's API, from IBKR's own installer (GPL-3): its C++ client's sources, built with the bridge below ----------
+FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk AS twsapi
 ARG TWSAPI_URL=https://download2.interactivebrokers.com/installers/tws-api/stable/tws-api-stable-linux-x64.sh
 RUN apt-get update && apt-get install --no-install-recommends --yes curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/twsapi.sh "$TWSAPI_URL" \
  && sh /tmp/twsapi.sh -q -dir /opt/twsapi \
- && rm /tmp/twsapi.sh
-COPY tools/ibkr/java /src/bridge
-COPY tools/ibkr/java-test /src/check
-# IBKR's Java client: its sources (compiled here) or its jar, wherever the installer put them.
-RUN set -e; mkdir -p /build/classes; \
-    d=$(find /opt/twsapi -type d -path '*/com/ib/client' 2>/dev/null | head -1); \
-    jar=$(find /opt/twsapi -iname 'TwsApi*.jar' 2>/dev/null | head -1); \
-    if [ -n "$d" ] && ls "$d"/*.java >/dev/null 2>&1; then \
-      root=${d%/com/ib/client}; echo "IBKR Java client sources: $root (com.ib.client and com.ib.controller)"; \
-      find "$root/com/ib" -name '*.java' > /tmp/api.txt; \
-      libs=$(find "$root" -name '*.jar' 2>/dev/null | tr '\n' ':'); echo "with: $libs"; \
-      for l in $(echo "$libs" | tr ':' ' '); do (cd /build/classes && jar xf "$l"); done; \
-      javac --release 21 -nowarn -encoding UTF-8 -cp "/build/classes:$libs" -d /build/classes @/tmp/api.txt; \
-    elif [ -n "$jar" ]; then \
-      echo "IBKR Java client jar: $jar"; (cd /build/classes && jar xf "$jar"); \
-    else \
-      echo "IBKR's Java client not found; the installed folders:"; find /opt/twsapi -maxdepth 5 | head -80; exit 1; \
-    fi; \
-    find /opt/twsapi -maxdepth 4 -iname 'license*' -type f | head -1 | xargs -r -I{} cp {} /build/classes/TWSAPI-LICENSE.txt; \
-    javac --release 21 -encoding UTF-8 -cp /build/classes -d /build/classes $(find /src/bridge -name '*.java'); \
-    jar --create --file /build/bridge.jar --main-class net.svrnet.bridge.Bridge -C /build/classes .
-# The bridge's checks on a stand-in IBKR (the hold book, the leftovers, the close, the report, the charts): the image is made only when they pass.
-RUN set -e; mkdir -p /build/check; \
-    javac --release 21 -encoding UTF-8 -cp /build/classes -d /build/check $(find /src/check -name '*.java'); \
-    java -cp /build/classes:/build/check net.svrnet.bridge.HoldsCheck; \
-    java -cp /build/classes:/build/check net.svrnet.bridge.StepsCheck; \
-    java -cp /build/classes:/build/check net.svrnet.bridge.ParallelCheck; \
-    java -cp /build/classes:/build/check net.svrnet.bridge.StoreCheck; \
-    java -cp /build/classes:/build/check net.svrnet.bridge.PsarRelayCheck
+ && rm /tmp/twsapi.sh \
+ && test -d /opt/twsapi/source/cppclient/client
 
 # IBKR's C++ client sources (with the Intel decimal library it builds with), exported by bridge-image.yml into the
 # private store (vendor/twsapi-cpp) for the C++ bridge.
 FROM scratch AS cppclient-src
-COPY --from=java /opt/twsapi/source/cppclient /cppclient
+COPY --from=twsapi /opt/twsapi/source/cppclient /cppclient
 
-# --- The C++ bridge (src/bridge, include/bridge) on IBKR's C++ client --------------------------------------------
-# Its libraries, each in its own cached layer: protobuf exactly 3.12 (IBKR's generated code needs it), Intel's decimal
-# library (as IBKR's Intel_lib_build.txt builds it) and IBKR's client. Then the bridge and its checks (the hold book,
-# the day's steps, IBKR's connection without a gateway): the stage is made only when they pass. CI builds it on every
-# pull request (ci.yml, bridge-cpp). The image carries its live PSAR book (psar_live); the rest stays the Java bridge's.
+# --- The bridge (apps/ofm_bridge) and the store's program (apps/eod_git) on IBKR's C++ client -------------------
+# Their libraries, each in its own cached layer: protobuf exactly 3.12 (IBKR's generated code needs it), Intel's decimal
+# library (as IBKR's Intel_lib_build.txt builds it) and IBKR's client. Then the programs and every check (the hold
+# book, the day's steps and schedule, the recordings, the store on libgit2, the PSAR book and its whole simulated day,
+# the bridge end to end): the stage is made only when they pass. CI builds it on every pull request (ci.yml, bridge-cpp).
 FROM ubuntu:24.04 AS cppdeps
 RUN apt-get update && apt-get install --no-install-recommends --yes g++ make cmake ninja-build curl ca-certificates \
-      nlohmann-json3-dev libcurl4-openssl-dev libssl-dev libgit2-dev pkg-config tzdata && rm -rf /var/lib/apt/lists/*
+      nlohmann-json3-dev libcurl4-openssl-dev libssl-dev libgit2-dev zlib1g-dev pkg-config tzdata && rm -rf /var/lib/apt/lists/*
 ARG PROTOBUF_URL=https://github.com/protocolbuffers/protobuf/releases/download/v3.12.4/protobuf-cpp-3.12.4.tar.gz
 RUN set -e; mkdir -p /tmp/pb /opt/pb/lib /opt/pb/include; curl -fsSL "$PROTOBUF_URL" | tar xz -C /tmp/pb --strip-components 1; \
     cmake -S /tmp/pb/cmake -B /tmp/pb-build -G Ninja -DCMAKE_BUILD_TYPE=Release -Dprotobuf_BUILD_TESTS=OFF \
@@ -64,56 +37,39 @@ ARG BID_URL=https://www.netlib.org/misc/intel/IntelRDFPMathLib20U2.tar.gz
 RUN set -e; mkdir -p /tmp/bid /opt/bid; curl -fsSL "$BID_URL" | tar xz -C /tmp/bid --strip-components 1; \
     cd /tmp/bid/LIBRARY && make -s CC=gcc CALL_BY_REF=0 GLOBAL_RND=0 GLOBAL_FLAGS=0 UNCHANGED_BINARY_FLAGS=0 _CFLAGS_OPT=-fPIC > /dev/null 2>&1; \
     cp libbid.a /opt/bid/ && rm -rf /tmp/bid
-COPY --from=java /opt/twsapi/source/cppclient/client /opt/twsapi-client
+COPY --from=twsapi /opt/twsapi/source/cppclient/client /opt/twsapi-client
 
 FROM cppdeps AS cppbridge
 WORKDIR /src
 COPY CMakeLists.txt ./
 COPY include/ include/
 COPY src/ src/
-COPY tests/bridge/ tests/bridge/
-COPY tests/eod/ tests/eod/
-COPY tests/psar/ tests/psar/
+COPY apps/ apps/
+COPY tests/ tests/
 COPY backends/ backends/
-COPY apps/psar_live.cpp apps/
-# the live PSAR book (apps/psar_live: one IBKR connection all session, the bars streamed, the engine's kernels on the
-# back ends), static: it runs in the gateway's image below; its book checked on a stand-in first (psar_check)
-RUN mkdir -p apps strategies && touch apps/ofm_strategy.cpp apps/ofm_anmc.cpp \
- && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTWSAPI_DIR=/opt/twsapi-client -DPROTOBUF_DIR=/opt/pb -DBID_LIB=/opt/bid/libbid.a -DPSAR_STATIC=ON > /dev/null \
- && cmake --build build --target bridge_ib_check bridge_holds_check bridge_steps_check bridge_schedule_check bridge_store_check bridge_mirror_check psar_check psar_session_check psar_live \
- && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_store_check && build/bridge_mirror_check \
- && build/psar_check tests/psar && build/psar_session_check tests/psar
-
-# --- The store through libgit2 (apps/eod_git: a bare clone of svr-net/eod, local reads, one commit a write), built
-# on the gateway's own system against its libgit2 (the slim image keeps what it loads: slim-rootfs.sh). Made only when
-# its checks pass on a stand-in remote, the bridge's own Store with it (StoreGitCheck, on IB Gateway's Java).
-FROM ghcr.io/gnzsnz/ib-gateway:stable AS eodgit
-USER root
-RUN apt-get update && apt-get install --no-install-recommends --yes g++ pkg-config libgit2-dev nlohmann-json3-dev && rm -rf /var/lib/apt/lists/*
-WORKDIR /src
-COPY include/eod/ include/eod/
-COPY apps/eod_git.cpp apps/
-COPY tests/eod/ tests/eod/
-COPY --from=java /build/classes /build/classes
-COPY --from=java /build/check /build/check
-RUN set -e; L="$(pkg-config --libs libgit2)"; \
-    g++ -O2 -std=c++17 -Iinclude apps/eod_git.cpp -o /usr/local/bin/eod_git $L; \
-    g++ -O2 -std=c++17 tests/eod/eod_git_check.cpp -o /tmp/eod_git_check $L -lpthread; \
-    /tmp/eod_git_check /usr/local/bin/eod_git; /tmp/eod_git_check --seed /tmp/eodtest; \
-    j=$(find /home/ibgateway -path '*/jre/bin/java' -type f | head -1); mkdir -p /tmp/store-check; \
-    EOD_GIT=/usr/local/bin/eod_git EOD_URL=file:///tmp/eodtest/origin.git ORDERS_DIR=/tmp/store-check "$j" -cp /build/classes:/build/check net.svrnet.bridge.StoreGitCheck; \
-    rm -rf /tmp/eodtest /tmp/store-check /tmp/eod_git_check
+# Built dynamically, glibc from the gateway's own system (a static glibc would not resolve github.com there); every
+# other library beside them in /out/lib (their rpath), checked in the gateway's slim system below.
+RUN mkdir -p strategies && cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTWSAPI_DIR=/opt/twsapi-client -DPROTOBUF_DIR=/opt/pb \
+      -DBID_LIB=/opt/bid/libbid.a -DBRIDGE_BUNDLE=ON > /dev/null \
+ && cmake --build build --target ofm_bridge eod_git eod_git_check bridge_ib_check bridge_holds_check bridge_steps_check bridge_schedule_check \
+      bridge_recordings_check bridge_store_check bridge_mirror_check psar_check psar_session_check \
+ && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check \
+ && build/bridge_recordings_check && build/bridge_store_check && build/bridge_mirror_check && build/eod_git_check build/eod_git \
+ && build/psar_check tests/psar && build/psar_session_check tests/psar && sh tests/bridge/e2e.sh build \
+ && mkdir -p /out/lib && cp build/ofm_bridge build/eod_git /out/ \
+ && for b in /out/ofm_bridge /out/eod_git; do ldd "$b" | awk '/=> \//{print $3}'; done | sort -u \
+      | grep -vE '/(libc|libm|libpthread|libdl|librt|libresolv)\.so|ld-linux' | xargs -I{} cp -L {} /out/lib/
 
 # --- The container --------------------------------------------------------------------------------------------
 # IB Gateway and IBC come from this image; only what the container runs is kept (slim-rootfs.sh): the image is the
-# last stage, FROM scratch: IB Gateway (its own Java runtime), IBC, the bridge, bash, busybox, Xvfb, openssl, curl,
+# last stage, FROM scratch: IB Gateway (its own Java runtime), IBC, the bridge (/app/bridge: ofm_bridge, eod_git and
+# their libraries), bash, busybox, Xvfb, openssl, curl,
 # procps and the exact shared libraries and data they load. No OpenGL stack (Xvfb without GLX, JavaFX drawing in
 # software), no VNC, socat, ssh, Python, package manager or systemd.
 FROM ghcr.io/gnzsnz/ib-gateway:stable AS gateway
 USER root
 RUN apt-get update \
  && apt-get install --no-install-recommends --yes procps util-linux openssl curl ca-certificates busybox-static gettext-base \
-      "$(apt-cache pkgnames libgit2-1. | sort -V | tail -1)" \
  && rm -rf /var/lib/apt/lists/*
 # IBC's command server on localhost only (the bridge restarts the gateway through it).
 RUN set -e; t=$(find / -xdev -name 'config.ini.tmpl' -path '*ibc*' 2>/dev/null | head -1); test -n "$t"; \
@@ -128,21 +84,23 @@ RUN set -e; for f in /home/ibgateway/Jts/ibgateway/*/ibgateway.vmoptions; do \
 # GATEWAY_WEB=1 keeps them.
 ARG GATEWAY_WEB=0
 RUN set -e; [ "$GATEWAY_WEB" = 1 ] || rm -f /home/ibgateway/Jts/ibgateway/*/jars/jxbrowser-linux64-*.jar /home/ibgateway/Jts/ibgateway/*/jre/lib/libjfxwebkit.so
-COPY --from=eodgit /usr/local/bin/eod_git /usr/local/bin/eod_git
+COPY --from=cppbridge /out /app/bridge
 COPY docker/ibkr/slim-rootfs.sh /tmp/slim-rootfs.sh
 # Two filesystems, two layers that change only with the base image: the system (/rootfs: libraries, binaries, data)
 # and IB Gateway with IBC (/rootfs-gw). The bridge and its scripts are the image's last, small layers, so an update
-# of the bridge downloads only them.
+# of the bridge downloads only them. The bridge's programs run in the slim system first (no library missing).
 RUN set -e; bash /tmp/slim-rootfs.sh /rootfs; \
     mkdir -p /rootfs-gw/home /rootfs-gw/app; mv /rootfs/home/ibgateway /rootfs-gw/home/; \
     j=$(cd /rootfs-gw && find home/ibgateway -path '*/jre/bin/java' -type f | head -1); test -n "$j"; ln -s "/$j" /rootfs-gw/app/java; \
-    chroot /rootfs /bin/bash -c 'set -e; xkbcomp -version; envsubst --version | head -1; setpriv --version; openssl version; curl --version | head -1; pgrep --version; busybox true; command -v Xvfb; eod_git 2>&1 | grep -q usage'
+    chroot /rootfs /bin/bash -c 'set -e; xkbcomp -version; envsubst --version | head -1; setpriv --version; openssl version; curl --version | head -1; pgrep --version; busybox true; command -v Xvfb'; \
+    mkdir -p /rootfs/app && cp -a /app/bridge /rootfs/app/bridge \
+ && chroot /rootfs /bin/bash -c '/app/bridge/eod_git 2>&1 | grep -q usage; ! ldd /app/bridge/ofm_bridge | grep -q "not found"' \
+ && rm -rf /rootfs/app/bridge
 
 FROM scratch
 COPY --from=gateway /rootfs /
 COPY --from=gateway /rootfs-gw /
-COPY --from=java --chmod=644 /build/bridge.jar /app/bridge.jar
-COPY --from=cppbridge --chmod=755 /src/build/psar_live /app/psar_live
+COPY --from=cppbridge /out /app/bridge
 COPY --chmod=755 docker/ibkr/ibkr-start.sh /app/ibkr-start.sh
 COPY --chmod=755 docker/ibkr/gateway-run.sh /app/scripts/run.sh
 ARG VERSION=unknown
@@ -161,7 +119,6 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     IBC_COMMAND_PORT=7462 \
     IB_HOST=127.0.0.1 \
     HISTORY_DIR=/data/history \
-    ALLOWED_ORIGIN=https://svr-net.github.io \
     READ_ONLY_API=no \
     BYPASS_WARNING=yes \
     TWOFA_TIMEOUT_ACTION=restart \
@@ -169,5 +126,5 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
 WORKDIR /home/ibgateway
 EXPOSE 8765
 HEALTHCHECK --interval=60s --timeout=20s --start-period=180s --retries=3 \
-  CMD curl -skf --max-time 15 https://127.0.0.1:8765/live >/dev/null || curl -sf --max-time 15 http://127.0.0.1:8765/live >/dev/null || exit 1
+  CMD curl -sf --max-time 15 http://127.0.0.1:8765/live >/dev/null || exit 1
 CMD ["/app/ibkr-start.sh"]

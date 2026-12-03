@@ -1,4 +1,4 @@
-// End to end: the live PSAR session (include/intraday/session.hpp, the loop apps/psar_live runs on IBKR) through a
+// End to end: the live PSAR session (include/intraday/session.hpp, the loop apps/ofm_bridge runs on IBKR) through a
 // whole simulated day. The venue streams the fixture's 5-minute bars of 1 Dec 2026 (tests/psar) on a simulated clock,
 // fills a market buy at the bar's open, sells a stop when a bar reaches it (at its level, or the open below it), and
 // sends each order's status as IBKR does. Checked against a reference walk written apart from the session (the

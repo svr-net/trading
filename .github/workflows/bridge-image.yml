@@ -7,12 +7,11 @@ on:
   push:
     branches: [main]
     paths:
-      - 'tools/ibkr/java/**'
-      - 'tools/ibkr/java-test/**'
-      - 'apps/psar_live.cpp'
+      - 'apps/ofm_bridge.cpp'
       - 'apps/eod_git.cpp'
       - 'include/eod/**'
       - 'tests/eod/**'
+      - 'tests/bridge/**'
       - 'include/intraday/**'
       - 'include/bridge/**'
       - 'src/bridge/**'
@@ -68,27 +67,22 @@ jobs:
           set -euo pipefail
           img=ghcr.io/svr-net/trading-ibkr:${{ steps.v.outputs.sha }}
           docker pull -q --platform linux/amd64 "$img"
-          mkdir -p /tmp/tls && openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout /tmp/tls/key.pem -out /tmp/tls/cert.pem -subj /CN=localhost 2>/dev/null
-          chmod 600 /tmp/tls/key.pem
-          docker run -d --name ibkr-test -e TWS_USERID=nobody -e TWS_PASSWORD=x -e TRADING_MODE=paper -e BRIDGE_KEY=k \
-            -v /tmp/tls:/certs:ro -e TLS_SRC_CERT=/certs/cert.pem -e TLS_SRC_KEY=/certs/key.pem -p 18765:8765 "$img"
-          o='Origin: https://svr-net.github.io'
-          for i in $(seq 1 45); do curl -skf -H "$o" https://127.0.0.1:18765/status -o status.json && break; sleep 2; done
-          curl -skf -H "$o" -H 'X-Bridge-Key: k' https://127.0.0.1:18765/java -o java.json || true
-          curl -skf -H "$o" -H 'X-Bridge-Key: k' https://127.0.0.1:18765/diag -o diag.json || true
+          docker run -d --name ibkr-test -e TWS_USERID=nobody -e TWS_PASSWORD=x -e TRADING_MODE=paper -e BRIDGE_KEY=k -e STATE_MIRROR=0 -p 18765:8765 "$img"
+          for i in $(seq 1 45); do curl -sf http://127.0.0.1:18765/status -o status.json && break; sleep 2; done
+          curl -sf -H 'X-Bridge-Key: k' http://127.0.0.1:18765/version -o version.json || true
+          curl -sf -H 'X-Bridge-Key: k' http://127.0.0.1:18765/diag -o diag.json || true
           docker logs ibkr-test 2>&1 | tail -30
-          echo "status: $(head -c 200 status.json)"; echo "java: $(cat java.json)"; echo "diag: $(jq -c '[.checks[] | {check, ok}]' diag.json)"
-          jq -e '.bridge == true and .java == true and .version == "${{ steps.v.outputs.sha }}"' status.json
+          echo "status: $(head -c 200 status.json)"; echo "version: $(cat version.json)"; echo "diag: $(jq -c '[.checks[] | {check, ok}]' diag.json)"
+          jq -e '.bridge == true and .implementation == "c++" and .version == "${{ steps.v.outputs.sha }}"' status.json
+          jq -e '.bridge == "c++" and .version == "${{ steps.v.outputs.sha }}"' version.json
           jq -e '[.checks[].check] | index("IB Gateway port") != null' diag.json
-          [ "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:18765/live)" = 200 ] || { echo "/live is not 200"; exit 1; }
-          jq -e '.java == true and .version == "${{ steps.v.outputs.sha }}" and (.api | startswith("server version"))' java.json
-          [ "$(curl -sk -o /dev/null -w '%{http_code}' -H "$o" https://127.0.0.1:18765/java)" = 401 ] || { echo "/java answered without the key"; exit 1; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/live)" = 200 ] || { echo "/live is not 200"; exit 1; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/version)" = 401 ] || { echo "/version answered without the key"; exit 1; }
           docker exec ibkr-test pgrep -f ibcstart.sh >/dev/null || docker exec ibkr-test pgrep -f ibcalpha >/dev/null || { echo "IBC not running"; exit 1; }
-          [ "$(docker exec ibkr-test sh -c 'ps -o user= -p $(pgrep -f bridge.jar | head -1)')" != root ] || { echo "the bridge runs as root"; exit 1; }
-          ! docker exec ibkr-test sh -c 'test -e /opt/bridge || test -e /app/tools' || { echo "the Python bridge is still in the image"; exit 1; }
+          [ "$(docker exec ibkr-test sh -c 'ps -o user= -p $(pgrep -x ofm_bridge | head -1)')" != root ] || { echo "the bridge runs as root"; exit 1; }
+          ! docker exec ibkr-test sh -c 'test -e /app/bridge.jar || test -e /opt/bridge || test -e /app/tools' || { echo "an old bridge is still in the image"; exit 1; }
+          docker exec ibkr-test /app/bridge/eod_git 2>&1 | grep -q usage || { echo "eod_git does not run"; exit 1; }
           docker rm -f ibkr-test >/dev/null
-      # IBKR's C++ client sources into the private store (svr-net/eod vendor/twsapi-cpp), for the C++ bridge: written only
-      # when they changed (a new TWS API version).
       - name: IBKR's C++ client sources into the private store
         env:
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}

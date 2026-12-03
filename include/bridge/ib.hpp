@@ -78,7 +78,7 @@ class Ib : public Broker {
   int dataType(int id) const;
   // IBKR's clock (its servers' time, seconds since 1970), or 0 when it does not answer within `seconds`.
   long long serverTime(int seconds);
-  // --- the live PSAR book's (apps/psar_live): one connection all session, answers as IBKR sends them
+  // --- the live PSAR book's (bridge/psar_venue.hpp): one connection all session, answers as IBKR sends them
   // The shares qualified at once: every request sent (at most 40 a second, IBKR's 50 messages a second), then the
   // answers awaited together, up to `seconds` (an invalid share: IBKR does not know it, or did not answer).
   std::vector<Share> qualifyAll(const std::vector<Share>& shares, int seconds);

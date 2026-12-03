@@ -1,4 +1,4 @@
-// The live PSAR book (apps/psar_live: the bridge's program on IBKR's C++ client), on the engine's own kernels
+// The live PSAR book (apps/ofm_bridge: the bridge on IBKR's C++ client), on the engine's own kernels
 // (include/intraday/psar.hpp): the night's plan (ofm_intraday --plan) carried over each share's 5-minute bars as they
 // finish, each position's SAR and stop with them, and the buys: a share whose SAR turned up at its latest bar, worth
 // its round trip, as many as free slots. Pure logic (no IBKR): the program streams the bars and places the orders

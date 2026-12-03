@@ -1,5 +1,5 @@
-// The live PSAR book's session (apps/psar_live): the book (include/intraday/live.hpp) run against a venue through one
-// market's session. The venue is IBKR (psar_live: IBKR's C++ client) or a simulation (tests/psar/session_check.cpp:
+// The live PSAR book's session (apps/ofm_bridge): the book (include/intraday/live.hpp) run against a venue through one
+// market's session. The venue is IBKR (bridge/psar_venue.hpp: IBKR's C++ client) or a simulation (tests/psar/session_check.cpp:
 // a whole day replayed, its clock simulated): the same loop either way.
 //   the shares qualified at once; the 5-minute bars streamed for the positions and the shares nearest a SAR turn up
 //   (at most `most`, moved as they change);

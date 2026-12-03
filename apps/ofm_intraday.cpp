@@ -34,7 +34,7 @@
 //                [--json out.json] [--trades out.csv] [--plan plan.json]
 //   ofm_intraday --check
 //
-// --plan: what the live book goes on from (apps/psar_live, include/intraday/live.hpp: the same kernels): the learnt
+// --plan: what the live book goes on from (apps/ofm_bridge, include/intraday/live.hpp: the same kernels): the learnt
 // choices (each volatility state's period; per period and cell the buy's value before costs and the stop's offset)
 // and each share's running state after its last bar.
 //
@@ -529,7 +529,7 @@ int main(int argc, char** argv) {
     for (std::size_t p = 0; p < NP; ++p) if (used[vs * NP + p]) std::printf(" %g: %zu", STEPS[p], used[vs * NP + p]);
     std::printf("\n");
   }
-  // the plan: what the live book goes on from (apps/psar_live)
+  // the plan: what the live book goes on from (apps/ofm_bridge)
   if (!planOut.empty()) {
     choose(days.size());
     nlohmann::ordered_json pl;

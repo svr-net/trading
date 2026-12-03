@@ -43,7 +43,7 @@ libs() {  # the ldd closure of each file given
 }
 
 # The binaries the container runs (bash for the start scripts and IBC's, busybox for the small tools)
-BIN="bash Xvfb xkbcomp envsubst setpriv openssl curl ps pgrep pkill eod_git"  # eod_git: the store through libgit2
+BIN="bash Xvfb xkbcomp envsubst setpriv openssl curl ps pgrep pkill"
 for b in $BIN; do p=$(command -v "$b"); copy "$p"; libs "$p"; done
 copy "$(command -v busybox)"
 mkdir -p "$R/bin" "$R/usr/bin"
