@@ -447,8 +447,33 @@ class Bridge {
       const bool have = fs::exists(kept) && fs::file_size(kept) > 100;
       rec::pause().clearIfFree();
       std::vector<Row> fresh;
-      const auto r = rec::bars(m, orders(m), daily && have ? "1 M" : "2 Y", fresh);
-      if (r.code != 0) return {false, r.last.empty() ? "failed" : r.last};
+      // a month back for the pool's shares the kept file has a year of; two years for the others (a share new to the
+      // pool: its history, not only its last month)
+      const ojson book = orders(m);
+      ojson shortPool = ojson::array(), longPool = ojson::array();
+      {
+        std::map<std::string, int> days;
+        if (have)
+          for (const auto& row : csv::read(kept.string()))
+            if (row.size() > 1) ++days[row[1]];
+        std::vector<std::string> pool;
+        if (book.contains("pool") && book["pool"].is_array())
+          for (const auto& x : book["pool"])
+            if (x.is_string()) pool.push_back(x.get<std::string>());
+        for (const auto& t : pool) (daily && have && days[t] >= 250 ? shortPool : longPool).push_back(t);
+      }
+      rec::Result r{0, ""};
+      for (const auto& [part, span] : {std::pair<const ojson*, const char*>{&shortPool, "1 M"}, {&longPool, "2 Y"}}) {
+        if (part->empty() && !(part == &shortPool && longPool.empty())) continue;
+        ojson b2 = book;
+        if (!part->empty()) b2["pool"] = *part;
+        std::vector<Row> got;
+        const auto r2 = rec::bars(m, b2, part->empty() ? (daily && have ? "1 M" : "2 Y") : span, got);
+        if (r2.code != 0) return {false, r2.last.empty() ? "failed" : r2.last};
+        if (fresh.empty()) fresh = got;
+        else fresh.insert(fresh.end(), got.begin() + (got.empty() ? 0 : 1), got.end());
+        r.last += (r.last.empty() ? "" : "; ") + r2.last + (part->empty() ? "" : std::string(" (") + span + ")");
+      }
       if (fresh.size() < 2) return {false, r.last + ": no bars from IBKR; the kept file unchanged"};
       // the market's day not over yet (before its report): today's bars are partial (IBKR's bar so far), not kept; the
       // fetch after the report brings the day's own

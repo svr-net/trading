@@ -40,7 +40,7 @@ jobs:
       # Belgian, Spanish and Portuguese taxes made every order a loss after costs; AMS+FRA: Sharpe 1.66 against 1.26, the
       # round trip 0.12% against 0.86%). EU without Oslo (no trading permission at IBKR). Amsterdam back (5 Nov, the live setting with IBKR's
       # fills and costs, 8-year walk-forward): 8.4% a year, Sharpe 1.38 -> 18.2%, Sharpe 1.71.
-      # INDEX: UCITS index ETFs on Xetra (tools/eoddata/index.txt; with Europe's scans); FOREX: currency pairs (forex.txt; research only).
+      # INDEX: UCITS index ETFs on Xetra (IBKR's bars, with Europe's scans); FOREX: currency pairs (forex.txt; research only).
       EXCHANGES: ${{ matrix.market == 'US' && 'NYSE,NASDAQ' || matrix.market == 'APAC' && 'ASX,SGX' || matrix.market == 'EU' && 'AMS,FRA' || matrix.market == 'INDEX' && 'FRA' || matrix.market == 'FOREX' && 'FOREX' || 'LSE' }}
     steps:
       - uses: actions/checkout@v4
@@ -60,20 +60,19 @@ jobs:
           ofm ofm_eod sync --dir data/eoddata | tee -a "$GITHUB_STEP_SUMMARY" || { rm -rf data/eoddata; ofm ofm_eod sync --dir data/eoddata | tee -a "$GITHUB_STEP_SUMMARY"; }
       # The share bars: IBKR's own daily bars (the bridge fetches them into the store after each day's report:
       # ibkr/<MARKET>/daily/yyyy-mm.csv, two years, the open the opening auction's price), put together for the scan,
-      # only the market's exchanges (EXCHANGES). INDEX and FOREX: their named series from the store as they are (no
-      # download; they are no longer updated).
+      # only the market's exchanges (EXCHANGES; INDEX: its Xetra ETFs). FOREX: its named series from the store as they
+      # are (no download; no longer updated).
       - name: The share bars from IBKR (svr-net/eod, ibkr/<MARKET>/daily)
         run: |
           set -o pipefail
           echo 'date,ticker,open,high,low,close,volume' > data/stocks.csv
           case "$MARKET" in
-            INDEX) ofm ofm_eod market --list tools/eoddata/index.txt --out data/stocks.csv | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
             FOREX) ofm ofm_eod market --list tools/eoddata/forex.txt --out data/stocks.csv --inverse | tee -a "$GITHUB_STEP_SUMMARY"; exit 0;;
           esac
           D="data/eoddata/ibkr/$MARKET/daily"
           ls "$D"/????-??.csv > /dev/null 2>&1 || { echo "no IBKR bars for $MARKET in the store ($D)"; exit 1; }
           # EU and APAC tickers are EXCHANGE:CODE: only the market's exchanges
-          case "$MARKET" in EU|APAC) KEEP="^[^,]*,($(echo "$EXCHANGES" | tr ',' '|')):";; *) KEEP='';; esac
+          case "$MARKET" in EU|APAC|INDEX) KEEP="^[^,]*,($(echo "$EXCHANGES" | tr ',' '|')):";; *) KEEP='';; esac
           for f in "$D"/????-??.csv; do tail -n +2 "$f"; done | { if [ -n "$KEEP" ]; then grep -E "$KEEP"; else cat; fi; } | sort -t, -k1,1 -k2,2 -u >> data/stocks.csv
           echo "IBKR bars: $(($(wc -l < data/stocks.csv) - 1)) rows, $(tail -n +2 data/stocks.csv | cut -d, -f2 | sort -u | wc -l) shares, $(tail -n +2 data/stocks.csv | cut -d, -f1 | sort | sed -n '1p;$p' | tr '\n' ' ')" | tee -a "$GITHUB_STEP_SUMMARY"
       # The exchange rates for the budget's currencies (FOREX:EURGBP, GBPUSD, EURAUD), from the store as they are.
