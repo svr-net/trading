@@ -474,7 +474,7 @@ class Model : public strat::Strategy {
  public:
   std::string about() const override { return "no strategy, no filter: every share's next session simulated by the neural nested Monte Carlo, the book and its brackets chosen on it, the tail priced"; }
   strat::Params defaults() const override {
-    return {{"warmup", 260}, {"capsd", 1.5}, {"capmax", 0.03}, {"mcesl", 0.1}};
+    return {{"warmup", 260}, {"mcesl", 0.1}};
   }
   void score(const strat::View& v, const strat::Params&, std::vector<double>& out) const override {
     const std::size_t t = v.t();
@@ -603,16 +603,11 @@ int main(int argc, char** argv) {
 
   // ------------------------------------------------------------------ the walk-forward backtest, before costs
   const std::size_t start = warm;
-  const double capSd = P["capsd"], capMax = P["capmax"];
   const double stopSlip = P["stopslip"];
   const auto slipAt = [&](std::size_t u, std::size_t i) {  // stopslip: the fraction of a stop's level it sells at
     if (!(stopSlip > 0)) return 1.0;
     const double sg = d.sigma[(u > 0 ? u - 1 : 0) * N + i];
     return 1 - stopSlip * (std::isfinite(sg) ? sg : 0.02);
-  };
-  const auto capOf = [&](std::size_t t, std::size_t i) {
-    const double s = d.sigma[t * N + i];
-    return std::min(capMax, capSd * (std::isfinite(s) ? s : 0.02));
   };
   std::vector<double> tradeStops;  // every trade's stop under its price paid (the report's spread)
   // Each trade's own buy limit, take-profit and stop, learnt from its own share's last `tradewindow` sessions to the
@@ -695,7 +690,6 @@ int main(int argc, char** argv) {
     const auto done = [&](const std::array<double, 8>& v) { if (lcOn) lcNew[lk] = v; return tradeMemo[key] = v; };
     std::array<double, 8> out{0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0};
     const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
-    out[3] = c0 * (1 + capOf(t, i));
     // each filled day's result after the order's round trip (commissions, stamp duty, the spread): the choice is the one
     // that pays after its costs (a share that hardly moves pays them on every trade)
     const double cost0 = c0 > 0 ? costs.roundTrip(o.capital, d.tickers[i], c0 / unit) : 0.0;
@@ -1279,13 +1273,6 @@ int main(int argc, char** argv) {
     x.limit = tradeLv(L, i)[3];
     x.value = std::min(o.capital, o.advShare * d.value[L * N + i]);
     if (!(x.value >= o.minOrder)) continue;
-    double n = 0, f = 0;
-    for (std::size_t q = L > 251 ? L - 251 : 0; q < L; ++q) {
-      const double c = d.Cf[q * N + i], O = d.O[(q + 1) * N + i];
-      const double lim = c * (1 + capOf(q, i));
-      if (c > 0 && O > 0) n += 1, f += O <= lim;
-    }
-    x.fill = n > 0 ? f / n : kNaN;
     orders.push_back(x);
   }
   // The Monte Carlo from the last close (a reset on today's real market): each order's expected return over the
@@ -1318,12 +1305,14 @@ int main(int argc, char** argv) {
   std::vector<Order> final;
   for (auto x : orders) {
     x.cost = costs.roundTrip(x.value, d.tickers[x.i], x.close / unit);
-    // tradebracket: the trade's own expected result after its costs, its learnt buy and bracket on the share's replayed
-    // days (a day it would not have filled counting nothing): the rule the backtest buys by
-    x.gross = tradeLv(L, x.i)[2] + x.cost;
-    x.net = x.gross - x.cost;
+    // the trade's own expected result after its costs, its learnt buy and bracket on the share's replayed days (a day
+    // it would not have filled counting nothing: the chance it fills included): the rule the backtest buys by; its
+    // fill: the share of those days its buy filled; before costs: the round trip added back on the filled ones
+    x.pr = tradeProbs(L, x.i, x.cost);
+    x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
+    x.net = tradeLv(L, x.i)[2];
+    x.gross = x.net + (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
     {
-      x.pr = tradeProbs(L, x.i, x.cost);
       Row q;  // its chances calibrated on the strategy's earlier signals (refit on every order decided before)
       q.pfB = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN, q.pgB = x.pr[1] > 0 ? x.pr[6] / x.pr[1] : kNaN;
       q.sigPct = of > 1 ? double(x.rank) / double(of - 1) : 0.0;
@@ -1334,12 +1323,10 @@ int main(int argc, char** argv) {
     }
     if (x.net > 0) final.push_back(x);
   }
-  // tradebracket: the orders ranked by their expected return after costs (the chance the buy fills times its return
-  // over the costs once filled): the backtests (Nov 2026) found the likeliest
-  // gains the smaller ones, so the chances are shown with each order but do not order them
-  const auto expectedNet = [](const Order& x) { return (std::isfinite(x.fill) ? x.fill : 1.0) * x.net; };
+  // The orders ranked by their expected return after costs (its chance to fill included): the backtests (Nov 2026)
+  // found the likeliest gains the smaller ones, so the chances are shown with each order but do not order them.
   const auto finalP = [](const Order& x) { return std::isfinite(x.cFill) && std::isfinite(x.cGain) ? x.cFill * x.cGain : 0.0; };  // the report
-  std::stable_sort(final.begin(), final.end(), [&](const Order& a, const Order& b) { return expectedNet(a) > expectedNet(b); });
+  std::stable_sort(final.begin(), final.end(), [](const Order& a, const Order& b) { return a.net > b.net; });
 
   prof.check = clock() - cCheck;
   if (std::getenv("X_PROFILE"))
@@ -1436,7 +1423,7 @@ int main(int argc, char** argv) {
     f << ",\"orders\":[";
     for (std::size_t q = 0; q < final.size(); ++q) {
       const auto& x = final[q];
-      const double fill = std::isfinite(x.fill) ? x.fill : 1.0;
+      const double ifFilled = std::isfinite(x.fill) && x.fill > 0 ? x.net / x.fill : x.net;  // its return once bought
       f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"rank\":" << x.rank + 1 << ",\"of\":" << of << ",\"entry\":\"open\",\"entryDay\":" << (tradeLv(L, x.i)[4] > 0 ? "true" : "false") << ",\"limit\":" << jnum(x.limit / x.close - 1)
         << ",\"days\":" << holdOf(L, x.i) << ",\"holdDays\":" << jnum(holdDays)
         // the bracket as fractions of the last close (the page publishes no prices)
@@ -1444,7 +1431,7 @@ int main(int argc, char** argv) {
         << ",\"stopRel\":" << (stopOf(L, x.i) > 0 ? jnum(stopOf(L, x.i) / d.Cf[L * N + x.i] - 1) : "null")
         << ",\"probs\":" << (x.pr[1] > 0 ? "{\"days\":" + jnum(x.pr[0]) + ",\"fill\":" + jnum(x.cFill) + ",\"auction\":" + jnum(x.pr[2] / x.pr[1]) + ",\"take\":" + jnum(x.pr[3] / x.pr[1]) + ",\"stop\":" + jnum(x.pr[4] / x.pr[1]) + ",\"gain\":" + jnum(x.pr[5] / x.pr[1]) + ",\"netGain\":" + jnum(x.cGain) + ",\"meanIfFilled\":" + jnum(x.pr[7] / x.pr[1]) + ",\"fillReplay\":" + jnum(x.pr[1] / x.pr[0]) + ",\"netGainReplay\":" + jnum(x.pr[6] / x.pr[1]) + ",\"signal\":" + jnum(x.cSig) + ",\"final\":" + jnum(x.cFill * x.cGain) + "}" : std::string("null"))
         << ",\"gross\":" << jnum(x.gross)
-        << ",\"cost\":" << jnum(x.cost) << ",\"ifFilled\":" << jnum(x.net) << ",\"fill\":" << jnum(x.fill) << ",\"expected\":" << jnum(fill * x.net)
+        << ",\"cost\":" << jnum(x.cost) << ",\"ifFilled\":" << jnum(ifFilled) << ",\"fill\":" << jnum(x.fill) << ",\"expected\":" << jnum(x.net)
         << ",\"amount\":" << jnum(x.value, "%.0f") << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]);
       f
         << ",\"score\":" << jnum(score[x.i]) << ",\"reason\":" << jstr(strategy->reason(last, P, x.i));
@@ -1493,11 +1480,11 @@ int main(int argc, char** argv) {
     f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << k << ",\"book\":\"hold\",\"days\":" << holdN << ",\"orders\":[";
     for (std::size_t q = 0; q < final.size(); ++q) {
       const auto& x = final[q];
-      const double fill = std::isfinite(x.fill) ? x.fill : 1.0;
+      const double ifFilled = std::isfinite(x.fill) && x.fill > 0 ? x.net / x.fill : x.net;  // its return once bought
       f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"close\":" << jnum(x.close) << ",\"entry\":\"open\",\"entryDay\":" << (tradeLv(L, x.i)[4] > 0 ? "true" : "false") << ",\"open\":true,\"limit\":" << jnum(x.limit)
         << ",\"bracketTake\":" << (takeOf(L, x.i) > 0 ? jnum(takeOf(L, x.i)) : "null") << ",\"bracketStop\":" << (stopOf(L, x.i) > 0 ? jnum(stopOf(L, x.i)) : "null")
-        << ",\"exitAbove\":null,\"days\":" << holdOf(L, x.i) << ",\"holdDays\":" << jnum(holdDays) << ",\"expected\":" << jnum(fill * x.net)
-        << ",\"ifFilled\":" << jnum(x.net) << ",\"gross\":" << jnum(x.gross) << ",\"fill\":" << jnum(std::isfinite(x.fill) ? x.fill : 0.0) << ",\"capital\":" << jnum(x.value, "%.2f")
+        << ",\"exitAbove\":null,\"days\":" << holdOf(L, x.i) << ",\"holdDays\":" << jnum(holdDays) << ",\"expected\":" << jnum(x.net)
+        << ",\"ifFilled\":" << jnum(ifFilled) << ",\"gross\":" << jnum(x.gross) << ",\"fill\":" << jnum(std::isfinite(x.fill) ? x.fill : 0.0) << ",\"capital\":" << jnum(x.value, "%.2f")
         << ",\"maxCapital\":" << jnum(o.advShare * d.value[L * N + x.i], "%.2f") << ",\"cost\":" << jnum(x.cost)
         << ",\"costAmount\":" << jnum(x.cost * x.value, "%.4g") << ",\"stampFree\":" << (costs.stampFree.count(d.tickers[x.i]) ? "true" : "false") << ",\"rank\":" << x.rank + 1
         << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << "}";

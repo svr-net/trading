@@ -30,9 +30,10 @@ n=$(wc -l < "$W/cut.tr")
 head -n "$n" "$W/$first.tr" | cmp -s - "$W/cut.tr" || { echo "FAIL: an order changed with later data (look-ahead)"; exit 1; }
 grep -q "held up to 2 sessions" "$W/$first.out" || { cat "$W/$first.out"; echo "FAIL: the held book did not run"; exit 1; }
 jq -e '.costs.net == true and .costs.atEnd == true
-       and ([.orders[] | .gross] as $g | $g == ($g | sort | reverse))
-       and all(.orders[]; .cost > 0 and .ifFilled > 0 and ((.gross - .cost - .ifFilled) | fabs) < 1e-6)' "$W/$first.json" > /dev/null \
-  || { echo "FAIL: the final orders are not in order of expected return, or a cost is missing"; jq -c '.orders[] | {ticker, gross, cost, ifFilled}' "$W/$first.json"; exit 1; }
+       and ([.orders[] | .expected] as $e | $e == ($e | sort | reverse))
+       and all(.orders[]; .cost > 0 and .expected > 0 and .fill > 0 and .fill <= 1
+                          and ((.gross - .expected - .fill * .cost) | fabs) < 1e-4 * .gross and ((.ifFilled * .fill - .expected) | fabs) < 1e-4 * .expected)' "$W/$first.json" > /dev/null \
+  || { echo "FAIL: the final orders are not in order of expected return, or a cost or fill is off"; jq -c '.orders[] | {ticker, gross, cost, fill, expected, ifFilled}' "$W/$first.json"; exit 1; }
 jq -e 'all(.orders[]; .bracketStop != null and .bracketStop > 0)' "$W/$first.orders" > /dev/null \
   || { echo "FAIL: an order without a stop"; jq -c '.orders[] | {ticker, bracketTake, bracketStop}' "$W/$first.orders"; exit 1; }
 echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop"
