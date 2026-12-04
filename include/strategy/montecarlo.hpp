@@ -33,11 +33,12 @@ struct McSpec {
 
 // A candidate's trade as it would be placed after t0's close, its levels as fractions of that close: the buy limit
 // (allDay: working all session after the auction, else the auction only), the take-profit and the stop (0: none),
-// the fraction of the stop's level a stop sells at (its slip), and its round trip at the broker (a fraction of the
-// order, paid when it fills).
+// the fraction of the stop's level a stop sells at (its slip), its round trip at the broker (a fraction of the
+// order, paid when it fills), and its holding period (sessions: sold at the close of its last).
 struct McOrder {
   double lim = 0, take = 0, stop = 0, slip = 1, cost = 0;
   bool allDay = false;
+  std::size_t hold = 1;
 };
 
 // A share's drift adjustment for a reset (a factor on each simulated day's bar): exp(market's mean daily log move
@@ -86,7 +87,8 @@ inline void mcDays(std::size_t t0, std::size_t T, const McSpec& s, std::uint64_t
 // traded as the order says. The first day: bought at the open under the limit, else (allDay) at the limit once the
 // low reaches it; the stop then sells at its level (or the open through a gap) with its slip, the take-profit at its
 // level (bought during the day: only when the day closed over it); a day that reached both: the stop. The next days:
-// an open through either level sells there, else the stop, then the take-profit; the horizon's last close otherwise.
+// an open through either level sells there, else the stop, then the take-profit; the close of its holding period's last
+// session (or the horizon's) otherwise.
 // Its return after the round trip (not bought: 0).
 inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::vector<std::size_t>& days, const McOrder& ord, double adj = 1.0,
                      double scale = 1.0, const double* pre = nullptr) {
@@ -118,7 +120,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
       const bool stopped = sl > 0 && l <= sl && !(tH && !late && o >= tk);
       X = stopped ? std::min(sl, E) * ord.slip : tH ? std::max(tk, E) : c, mark = c;
       open = !stopped && !tH;
-      if (!open) break;
+      if (!open || kq >= ord.hold) break;
       continue;
     }
     if (sl > 0 && o <= sl) X = o * ord.slip, open = false;
@@ -126,7 +128,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     else if (sl > 0 && l <= sl) X = sl * ord.slip, open = false;
     else if (tk > 0 && h >= tk) X = tk, open = false;
     else mark = c;
-    if (!open) break;
+    if (!open || kq >= ord.hold) break;
   }
   return in ? (open ? mark : X) / E - 1 - ord.cost : 0.0;
 }
