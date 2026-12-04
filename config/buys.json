@@ -1,5 +1,5 @@
 {
-  "buys": true,
+  "buys": false,
   "markets": {
     "UK": true,
     "EU": true,
