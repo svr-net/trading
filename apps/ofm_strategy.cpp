@@ -632,7 +632,7 @@ int main(int argc, char** argv) {
   // day after the auction), the take-profit over the close, the stop under it (0: none).
   const std::array<double, 10> tE{-1.5, -1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0, 3.0};
   const std::array<double, 8> tA{0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
-  const std::array<double, 8> tB{0.0, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0};
+  const std::array<double, 11> tB{0.0, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0};
   const std::size_t tradeW = std::max<std::size_t>(20, std::size_t(P["tradewindow"]));
   // hold: the sessions a trade is held at most (1: sold at the close of the day it is bought)
   const std::size_t holdN = std::max<std::size_t>(1, std::size_t(P["hold"]));
@@ -652,7 +652,7 @@ int main(int argc, char** argv) {
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-6";
+    const std::string ver = "tradelv-7";
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
