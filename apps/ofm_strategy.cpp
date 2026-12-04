@@ -474,7 +474,7 @@ class Model : public strat::Strategy {
  public:
   std::string about() const override { return "no strategy, no filter: every share's next session simulated by the neural nested Monte Carlo, the book and its brackets chosen on it, the tail priced"; }
   strat::Params defaults() const override {
-    return {{"warmup", 260}, {"capsd", 1.5}, {"capmax", 0.03}, {"mcesl", 0.5}};
+    return {{"warmup", 260}, {"capsd", 1.5}, {"capmax", 0.03}, {"mcesl", 0.1}};
   }
   void score(const strat::View& v, const strat::Params&, std::vector<double>& out) const override {
     const std::size_t t = v.t();
@@ -511,13 +511,14 @@ int main(int argc, char** argv) {
   const auto backend = bf->second();
   strat::Params P = strategy->defaults();
   // The nested Monte Carlo (include/strategy/montecarlo.hpp) with the differential neural network
-  // (include/strategy/neural.hpp): after every close each candidate's next mchorizon sessions (0: one) simulated,
+  // (include/strategy/neural.hpp): after every close each candidate's next `hold` sessions simulated,
   // mcpaths futures from blocks of mcblock real days of the mcwindow sessions before (each share's own mean move taken
   // out and the market's put in), each share's futures shaped (a drift and a volatility scale on its drawn days) by
   // what the network learnt walk-forward. The book: the k candidates with the most expected log growth together less
-  // mcesl times their expected shortfall (the mean of their worst 2.5% of futures): the tail priced (mcChoose). The
-  // simulation buys each at the open under its cap and holds it to the horizon's close, before costs.
-  P.emplace("mcpaths", 500.0), P.emplace("mchorizon", 0.0), P.emplace("mcblock", 5.0), P.emplace("mcwindow", 750.0), P.emplace("mcseed", 1.0);
+  // mcesl times their expected shortfall (the mean of their worst 2.5% of futures): the tail priced (mcChoose). Each
+  // candidate's slot is the trade that would be placed: its learnt buy limit, take-profit and stop, held up to `hold`
+  // sessions, after its round trip; only the candidates whose learnt trade pays after its costs are simulated.
+  P.emplace("mcpaths", 500.0), P.emplace("mcblock", 5.0), P.emplace("mcwindow", 750.0), P.emplace("mcseed", 1.0);
   P.emplace("mcesl", 0.0);
   // mcnnstep: the network learns every that many sessions (0: at the resets only): each day's realised bars become
   // known after its close, and with 1 the network takes them in the same evening (new samples every session, a pass
@@ -877,8 +878,19 @@ int main(int argc, char** argv) {
   };
   const bool staleOpen = P["staleopen"] > 0;
   std::size_t nStale = 0;
+  // The trade a candidate would be placed with after t's close (its learnt buy, take-profit, stop), as the simulation
+  // trades it: its levels as fractions of t's close, the stop's slip, its round trip at the broker.
+  const auto orderOf = [&](std::size_t t, std::size_t i) {
+    strat::McOrder od;
+    const auto lv = tradeLv(t, i);
+    const double c0 = d.Cf[t * N + i];
+    if (!(c0 > 0)) return od;
+    od.lim = lv[3] / c0, od.take = lv[0] / c0, od.stop = lv[1] / c0, od.slip = slipAt(t + 1, i), od.allDay = lv[4] > 0;
+    od.cost = costs.roundTrip(o.capital, d.tickers[i], c0 / unit);
+    return od;
+  };
   strat::McSpec mc;
-  mc.paths = std::max<std::size_t>(20, std::size_t(P["mcpaths"])), mc.horizon = P["mchorizon"] > 0 ? std::size_t(P["mchorizon"]) : 1;
+  mc.paths = std::max<std::size_t>(20, std::size_t(P["mcpaths"])), mc.horizon = holdN;
   mc.block = std::max<std::size_t>(1, std::size_t(P["mcblock"])), mc.window = std::max<std::size_t>(60, std::size_t(P["mcwindow"]));
   mc.seed = std::uint64_t(P["mcseed"]);
   // A share's round trip at the broker for its order at day t, as a fraction of the order (the final orders' costs).
@@ -1029,17 +1041,15 @@ int main(int argc, char** argv) {
     target.clear();
     learn(t, 2);
     std::vector<double> mu, sc;
-    if (!c.empty()) {  // the simulation chooses: every candidate on the same futures
-      std::vector<std::size_t> cand;
-      std::vector<double> caps;
-      const auto add = [&](std::size_t i) {
-        if (std::find(cand.begin(), cand.end(), i) == cand.end()) cand.push_back(i), caps.push_back(capOf(t, i));
-      };
-      for (const auto& [sc_, i] : c) add(i);
+    std::vector<std::size_t> cand;  // the candidates whose learnt trade pays after its costs, each with its order
+    std::vector<strat::McOrder> ords;
+    for (const auto& [sc_, i] : c)
+      if (tradeLv(t, i)[2] > 0) cand.push_back(i), ords.push_back(orderOf(t, i));
+    if (!cand.empty()) {  // the simulation chooses: every candidate's trade on the same futures
       strat::McReset rr;
       shapesFor(t, cand, mu, sc);
       const double cs = clock();
-      strat::mcRun(d, t, cand, caps, k, mc, t, *backend, rr, mu, sc);
+      strat::mcRun(d, t, cand, ords, k, mc, t, *backend, rr, mu, sc);
       prof.select += clock() - cs;
       std::vector<std::size_t> simBook;
       {
@@ -1095,9 +1105,6 @@ int main(int argc, char** argv) {
     for (std::size_t rank = 0; rank < target.size() && free > 0; ++rank) {
       const std::size_t i = target[rank];
       if (carry.count(i)) continue;
-      // tradebracket: an order whose learnt buy and bracket did not pay after its costs on the share's replayed days is
-      // not placed (as the live orders: the same rule, the same numbers)
-      if (!(tradeLv(t, i)[2] > 0)) continue;
       Row r;
       r.t = t, r.i = i, r.rank = rank, r.expected = learnt.expected(rank);
       r.limit = tradeLv(t, i)[3];
@@ -1245,10 +1252,10 @@ int main(int argc, char** argv) {
       const std::size_t t0 = resets[x].first;
       const auto& list = resets[x].second;
       if (t0 + mc.horizon >= T || list.empty()) continue;
-      std::vector<double> caps;
-      for (std::size_t i : list) caps.push_back(capOf(t0, i));
-      strat::mcRun(d, t0, list, caps, k, mc, t0, *backend, rr, resetMu[x], resetSc[x]);
-      const double real = strat::mcReal(d, t0, list, caps, k, mc);
+      std::vector<strat::McOrder> ords;
+      for (std::size_t i : list) ords.push_back(orderOf(t0, i));
+      strat::mcRun(d, t0, list, ords, k, mc, t0, *backend, rr, resetMu[x], resetSc[x]);
+      const double real = strat::mcReal(d, t0, list, ords, k, mc);
       double below = 0, m = 0;
       for (double b : rr.book) below += b < real ? 1.0 : b == real ? 0.5 : 0.0, m += b;
       m /= double(rr.book.size());
@@ -1282,16 +1289,16 @@ int main(int argc, char** argv) {
     orders.push_back(x);
   }
   // The Monte Carlo from the last close (a reset on today's real market): each order's expected return over the
-  // horizon (its slot's mean over the paths, with the stop and the buy-back), its 5% and 95%, its chances of a loss
-  // and of a stop; and the book's.
+  // horizon (its trade's mean over the paths, after its round trip), its 5% and 95%, its chance of a loss; and the
+  // book's.
   double mcNext[5] = {kNaN, kNaN, kNaN, kNaN, kNaN};  // mean, 5%, 50%, 95%, chance of a loss
   if (!target.empty()) {
-    std::vector<double> caps;
-    for (std::size_t i : target) caps.push_back(capOf(L, i));
+    std::vector<strat::McOrder> ords;
+    for (std::size_t i : target) ords.push_back(orderOf(L, i));
     strat::McReset rr;
     std::vector<double> mu, sc;
     shapesFor(L, target, mu, sc);
-    strat::mcRun(d, L, target, caps, k, mc, L, *backend, rr, mu, sc);
+    strat::mcRun(d, L, target, ords, k, mc, L, *backend, rr, mu, sc);
     for (auto& x : orders) {
       const std::size_t j = std::size_t(std::find(target.begin(), target.end(), x.i) - target.begin());
       std::vector<double> v(rr.share.begin() + long(j * mc.paths), rr.share.begin() + long((j + 1) * mc.paths));

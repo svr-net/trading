@@ -3,16 +3,17 @@
 //   outer  resets on the real market: after each close t0 the simulation is reset to the real daily OHLCV up to t0's
 //          close: the real prices, the real tradable shares and the candidates of the day.
 //   inner  `paths` futures of H sessions from t0, each built from blocks of `block` whole real days drawn from the
-//          `window` sessions up to t0 (never later): every share takes its own bar of the drawn day (open and close
-//          relative to its close before), so the cross-section (a market fall on the same day for all) and the short
-//          runs of volatility are kept. On each path each candidate's slot is bought at the first open under its cap
-//          and marked to the last close.
+//          `window` sessions up to t0 (never later): every share takes its own bar of the drawn day (open, high, low
+//          and close relative to its close before), so the cross-section (a market fall on the same day for all) and the
+//          short runs of volatility are kept. On each path each candidate's slot is the trade that would be placed: its
+//          buy limit (in the opening auction, or all day), its take-profit and stop fixed at the buy, held up to the
+//          horizon's last close, its round trip at the broker paid (McOrder).
 //   real   the one real future after t0 through the same simulator: where it falls among the simulated ones
 //          (its percentile, and whether inside the 5-95% band) says whether the simulation is honest.
 //
 // The fused kernel: one path's draw and every share's slot on it in one pass, run in parallel over the paths by the
 // chosen back end. The random numbers are counter-based (a hash of the seed, the reset and the path), so every back
-// end draws the same paths and gives the same results. No costs: they come off the final orders only.
+// end draws the same paths and gives the same results.
 #pragma once
 
 #include <algorithm>
@@ -28,6 +29,15 @@ namespace strat {
 struct McSpec {
   std::size_t paths = 500, horizon = 21, block = 5, window = 750;
   std::uint64_t seed = 1;
+};
+
+// A candidate's trade as it would be placed after t0's close, its levels as fractions of that close: the buy limit
+// (allDay: working all session after the auction, else the auction only), the take-profit and the stop (0: none),
+// the fraction of the stop's level a stop sells at (its slip), and its round trip at the broker (a fraction of the
+// order, paid when it fills).
+struct McOrder {
+  double lim = 0, take = 0, stop = 0, slip = 1, cost = 0;
+  bool allDay = false;
 };
 
 // A share's drift adjustment for a reset (a factor on each simulated day's bar): exp(market's mean daily log move
@@ -72,67 +82,92 @@ inline void mcDays(std::size_t t0, std::size_t T, const McSpec& s, std::uint64_t
 
 // A share's slot on a path: from the real close of t0, the drawn days' bars on the path's price (adj: the drift
 // adjustment; scale: the network's volatility scale, each drawn day's relative bar raised to it; pre: those bars as
-// ratios to their day's previous close raised to `scale`, 2 a day: open, close; null: computed here); bought at the
-// first open under the cap, then marked to each close. Its return over the horizon (not bought: 0).
-inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::vector<std::size_t>& days, double cap, double adj = 1.0, double scale = 1.0,
-                     const double* pre = nullptr) {
+// ratios to their day's previous close raised to `scale`, 4 a day: open, high, low, close; null: computed here),
+// traded as the order says. The first day: bought at the open under the limit, else (allDay) at the limit once the
+// low reaches it; the stop then sells at its level (or the open through a gap) with its slip, the take-profit at its
+// level (bought during the day: only when the day closed over it); a day that reached both: the stop. The next days:
+// an open through either level sells there, else the stop, then the take-profit; the horizon's last close otherwise.
+// Its return after the round trip (not bought: 0).
+inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::vector<std::size_t>& days, const McOrder& ord, double adj = 1.0,
+                     double scale = 1.0, const double* pre = nullptr) {
   const std::size_t N = d.N;
-  double last = d.Cf[t0 * N + i];
-  if (!(last > 0)) return 0.0;
-  bool in = false;
-  double w = 1, mark = 0;
+  const double c0 = d.Cf[t0 * N + i];
+  if (!(c0 > 0)) return 0.0;
+  const double lim = ord.lim * c0, tk = ord.take * c0, sl = ord.stop * c0;
+  double last = c0, E = 0, X = 0, mark = 0;
+  bool in = false, open = false;
   std::size_t kq = 0;
   for (std::size_t q : days) {
-    const double* r2 = pre && scale != 1.0 ? pre + 2 * kq : nullptr;
+    const double* r4 = pre && scale != 1.0 ? pre + 4 * kq : nullptr;
     ++kq;
     const double pc = q > 0 ? d.Cf[(q - 1) * N + i] : 0.0, C = d.C[q * N + i];
     if (!(pc > 0 && C > 0 && d.O[q * N + i] > 0 && d.H[q * N + i] > 0 && d.L[q * N + i] > 0)) continue;  // no bar that day: flat
     const double base = last * adj;  // the day's bar on the path's price
     const auto bar = [&](double x) { return scale == 1.0 ? base * x / pc : base * std::pow(x / pc, scale); };
-    const double o = r2 ? base * r2[0] : bar(d.O[q * N + i]), c = r2 ? base * r2[1] : bar(C);
-    if (!in && o <= last * (1 + cap)) in = true, mark = o;  // bought at the open, under the cap
-    if (in) w *= c / mark, mark = c;
+    const double o = r4 ? base * r4[0] : bar(d.O[q * N + i]), h = r4 ? base * r4[1] : bar(d.H[q * N + i]), l = r4 ? base * r4[2] : bar(d.L[q * N + i]),
+                 c = r4 ? base * r4[3] : bar(C);
     last = c;
+    if (!in) {  // the buy: its first session only
+      if (kq > 1) return 0.0;
+      bool late = false;
+      if (o <= lim) E = o;
+      else if (ord.allDay && l <= lim) E = lim, late = true;
+      else return 0.0;
+      in = true;
+      const bool tH = tk > 0 && (late ? tk > E && c >= tk : h >= tk);
+      const bool stopped = sl > 0 && l <= sl && !(tH && !late && o >= tk);
+      X = stopped ? std::min(sl, E) * ord.slip : tH ? std::max(tk, E) : c, mark = c;
+      open = !stopped && !tH;
+      if (!open) break;
+      continue;
+    }
+    if (sl > 0 && o <= sl) X = o * ord.slip, open = false;
+    else if (tk > 0 && o >= tk) X = o, open = false;
+    else if (sl > 0 && l <= sl) X = sl * ord.slip, open = false;
+    else if (tk > 0 && h >= tk) X = tk, open = false;
+    else mark = c;
+    if (!open) break;
   }
-  return w - 1;
+  return in ? (open ? mark : X) / E - 1 - ord.cost : 0.0;
 }
 
-// Real day q's bar of share i as ratios to its previous close raised to scale (2: open, close); zeros without a
-// previous close.
-inline void mcBar2(const Data& d, std::size_t i, std::size_t q, double scale, double* o2) {
+// Real day q's bar of share i as ratios to its previous close raised to scale (4: open, high, low, close); zeros
+// without a previous close.
+inline void mcBar4(const Data& d, std::size_t i, std::size_t q, double scale, double* o4) {
   const std::size_t N = d.N;
   const double pc = q > 0 ? d.Cf[(q - 1) * N + i] : 0.0;
   if (!(pc > 0)) {
-    o2[0] = o2[1] = 0.0;
+    o4[0] = o4[1] = o4[2] = o4[3] = 0.0;
     return;
   }
-  o2[0] = std::pow(d.O[q * N + i] / pc, scale), o2[1] = std::pow(d.C[q * N + i] / pc, scale);
+  o4[0] = std::pow(d.O[q * N + i] / pc, scale), o4[1] = std::pow(d.H[q * N + i] / pc, scale);
+  o4[2] = std::pow(d.L[q * N + i] / pc, scale), o4[3] = std::pow(d.C[q * N + i] / pc, scale);
 }
 
-// The fused kernel's table: a share's bars (mcBar2) over every real day a reset's paths draw from, computed once a
+// The fused kernel's table: a share's bars (mcBar4) over every real day a reset's paths draw from, computed once a
 // reset and read by every path, instead of raising each drawn day's bar to the network's scale again on each path
 // (the days repeat: a few hundred real days serve thousands of path days). The same numbers.
 struct McTable {
   std::size_t lo = 1, hi = 0;  // the days held (none: lo > hi)
-  std::vector<double> r;       // 2 a day, from lo
+  std::vector<double> r;       // 4 a day, from lo
 };
 inline void mcTable(const Data& d, std::size_t t0, std::size_t i, double scale, const McSpec& s, McTable& out) {
   out.lo = 1, out.hi = 0, out.r.clear();
   if (scale == 1.0) return;  // mcSlot needs no ratios then
   const std::size_t hi = t0 > 1 ? t0 : 1, lo = hi > s.window ? hi - s.window : 1;  // as mcDays
-  out.lo = lo, out.hi = hi, out.r.resize(2 * (hi - lo + 1));
-  for (std::size_t q = lo; q <= hi; ++q) mcBar2(d, i, q, scale, &out.r[2 * (q - lo)]);
+  out.lo = lo, out.hi = hi, out.r.resize(4 * (hi - lo + 1));
+  for (std::size_t q = lo; q <= hi; ++q) mcBar4(d, i, q, scale, &out.r[4 * (q - lo)]);
 }
 
 // A path's bars for share i as mcSlot's `pre`, read from the reset's table where it holds the day (any other day
 // computed here).
 inline void mcRatios(const Data& d, std::size_t i, const std::vector<std::size_t>& days, double scale, std::vector<double>& out, const McTable* tab = nullptr) {
-  out.assign(2 * days.size(), 0.0);
+  out.assign(4 * days.size(), 0.0);
   if (scale == 1.0) return;  // mcSlot computes these itself then
   for (std::size_t k = 0; k < days.size(); ++k) {
     const std::size_t q = days[k];
-    if (tab && q >= tab->lo && q <= tab->hi) std::copy_n(&tab->r[2 * (q - tab->lo)], 2, &out[2 * k]);
-    else mcBar2(d, i, q, scale, &out[2 * k]);
+    if (tab && q >= tab->lo && q <= tab->hi) std::copy_n(&tab->r[4 * (q - tab->lo)], 4, &out[4 * k]);
+    else mcBar4(d, i, q, scale, &out[4 * k]);
   }
 }
 
@@ -144,7 +179,7 @@ struct McReset {
 
 // mu, scale: each listed share's shape from the network (empty: the plain Monte Carlo): a daily log drift added to
 // the drawn days and their scale.
-inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>& list, const std::vector<double>& caps, std::size_t k, const McSpec& s,
+inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>& list, const std::vector<McOrder>& orders, std::size_t k, const McSpec& s,
                   std::uint64_t resetKey, const Backend& b, McReset& r, const std::vector<double>& mu = {}, const std::vector<double>& scale = {}) {
   const std::size_t P = s.paths, S = list.size();
   r.book.assign(P, 0.0), r.share.assign(S * P, 0.0);
@@ -162,7 +197,7 @@ inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>&
       double sum = 0;
       for (std::size_t j = 0; j < S; ++j) {
         mcRatios(d, list[j], days, sc[j], pre, &tab[j]);
-        const double x = mcSlot(d, t0, list[j], days, caps[j], adj[j], sc[j], pre.data());
+        const double x = mcSlot(d, t0, list[j], days, orders[j], adj[j], sc[j], pre.data());
         r.share[j * P + p] = x, sum += x;
       }
       r.book[p] = sum / double(std::max<std::size_t>(1, k));
@@ -171,17 +206,17 @@ inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>&
 }
 
 // The real future after t0 through the same simulator: the book's return.
-inline double mcReal(const Data& d, std::size_t t0, const std::vector<std::size_t>& list, const std::vector<double>& caps, std::size_t k, const McSpec& s) {
+inline double mcReal(const Data& d, std::size_t t0, const std::vector<std::size_t>& list, const std::vector<McOrder>& orders, std::size_t k, const McSpec& s) {
   std::vector<std::size_t> days;
   mcDays(t0, d.T, s, 0, true, days);
   double sum = 0;
-  for (std::size_t j = 0; j < list.size(); ++j) sum += mcSlot(d, t0, list[j], days, caps[j]);
+  for (std::size_t j = 0; j < list.size(); ++j) sum += mcSlot(d, t0, list[j], days, orders[j]);
   return sum / double(std::max<std::size_t>(1, k));
 }
 
 // The book the simulation chooses: of the candidates (their slot returns on the same paths, share[j * paths + p]),
 // the k that together give the most value: the mean over the paths of log(1 + book), the book's slots 1/k each (an
-// unbought slot cash), less esl times its expected shortfall (the mean loss of its worst 2.5% of futures, a fraction
+// unbought slot cash), after each trade's round trip, less esl times its expected shortfall (the mean loss of its worst 2.5% of futures, a fraction
 // of the book): the tail priced, not only the mean. Greedy: each step adds the candidate that raises it most; ties to
 // the earlier candidate (the higher score). The paths keep the days the market moved together, so shares that fall
 // together add less than their means. Returns candidate positions.
