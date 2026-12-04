@@ -470,9 +470,9 @@ Share Ib::qualifyOne(const Share& s) {
   return pick(r->details, s);
 }
 
-// Today's finished 5-minute bars: the latest session's bars, the last one (still forming) left out.
-std::vector<std::array<double, 4>> Ib::todayBars5(const Share& s) {
-  const auto all = intradayBars(s, "", "1 D", 30);
+// Today's finished bars of `minutes` (1 or 5): the latest session's bars, the last one (still forming) left out.
+std::vector<std::array<double, 4>> Ib::todayBars(const Share& s, int minutes) {
+  const auto all = minutes == 1 ? history(s, "", "1 D", "1 min", 30, "1-minute bars") : intradayBars(s, "", "1 D", 30);
   std::vector<std::array<double, 4>> out;
   if (all.empty()) return out;
   const auto dayOf = [](const std::string& t) { return t.substr(0, t.find_first_of(" \t")); };

@@ -55,7 +55,7 @@ class Ib : public Broker {
   int place(const Share& s, const NewOrder& o) override;
   void cancel(int orderId) override;
   Fate fate(int orderId, int seconds) override;
-  std::vector<std::array<double, 4>> todayBars5(const Share& s) override;
+  std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes) override;
   bool modify(const Ord& o, double limit, double aux) override { return modify(o.orderId, limit, aux); }
   void sleep(double seconds) override;
 

@@ -8,15 +8,18 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 
 - **Candidates:** at every close, every share with a year of IBKR daily bars that trades at least 100,000 a day
   (`minvalue`: an order has to be able to fill).
-- **The book:** the nested Monte Carlo (`include/strategy/montecarlo.hpp`) simulates each candidate's next session
-  from blocks of real days (a differential network, `neural.hpp`, shapes the futures; it adds little so far) and keeps
-  the shares with the most expected log growth together, less 0.5 times their expected shortfall.
+- **The book:** each candidate's own trade is learnt first (below); the nested Monte Carlo (`include/strategy/montecarlo.hpp`)
+  then simulates those trades, for the candidates whose trade pays after its costs, over the next `hold` sessions from
+  blocks of real days (a differential network, `neural.hpp`, shapes the futures): each bought at its limit, sold at its
+  take-profit, its stop or the last close, after its round trip. The book is the 5 with the most expected log growth
+  together, less 0.1 times their expected shortfall (`mcesl`).
 - **Each trade's buy and bracket:** its buy limit (in the opening auction or all day), take-profit and stop are learnt
   on its own share's last 250 sessions, replayed after the trade's round-trip costs; an order is placed only when that
   pays.
 - **Held up to 2 sessions (`hold`):** the bracket is fixed at the buy and always has a stop; it works at IBKR from the
-  fill (good till cancelled, kept working by the bridge's 5-minute checks); the trade sells at the take-profit, the
-  stop, or the close of its second session.
+  fill (good till cancelled, kept working by the bridge's checks); the trade sells at the take-profit, the stop, or the
+  close of its second session. The checks come every 5 minutes at the positions' normal volatility, from 2 to 15
+  minutes as it rises or falls (on 1-minute bars under 5 minutes).
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
   The scan also replays every trade on its real 5-minute bars (`include/scan/intraday.hpp`): the better measure of what
   a trade makes; a market whose trades lose there places nothing.

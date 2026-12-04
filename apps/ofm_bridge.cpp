@@ -129,6 +129,7 @@ class Bridge {
   std::string portfolioNote;
   std::set<std::string> reading;
   std::map<std::string, std::pair<std::string, bool>> liveHold;  // market -> (day, is a hold book)
+  std::map<std::string, double> protectEvery;                    // market -> the minutes to its hold book's next check
   struct Gateway {
     std::optional<bool> ok;
     int fails = 0, closed = 0, restarts = 0;
@@ -290,6 +291,10 @@ class Bridge {
     std::string lastLine;
     try {
       lastLine = h.run(bk);
+      if (h.state().contains("protectEvery") && h.state()["protectEvery"].is_number()) {
+        std::lock_guard<std::mutex> l(m_);
+        protectEvery[m] = h.state()["protectEvery"].get<double>();
+      }
     } catch (...) {
       mirror.changed();
       throw;
@@ -334,7 +339,7 @@ class Bridge {
       std::string acted;
       for (const auto& x : r.lines)
         if (x.find("bought back") != std::string::npos || x.find("NO STOP") != std::string::npos || x.find("partly filled") != std::string::npos ||
-            x.find("sigma") != std::string::npos)
+            x.find("sigma") != std::string::npos || x.find("checks every") != std::string::npos)
           acted += (acted.empty() ? "" : "; ") + x;
       return {r.code == 0, acted.empty() ? "" : acted};
     });
@@ -651,6 +656,10 @@ class Bridge {
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
     w.holdBook = w.automatic && liveIsHold(m);
+    {
+      std::lock_guard<std::mutex> l(m_);
+      if (const auto it = protectEvery.find(m); it != protectEvery.end()) w.protectEvery = it->second;
+    }
     w.weekends = !env("AUTO_WEEKENDS", "").empty();
     w.barsDaily = env("BARS_DAILY", "1") != "0", w.intradayOn = env("INTRADAY", "1") != "0", w.barsSaturday = env("AUTO_BARS", "06:00");
     std::lock_guard<std::mutex> l(m_);

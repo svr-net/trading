@@ -56,6 +56,16 @@ inline const std::map<std::string, OpenAt>& marketOpen() {
                                                {"APAC", {"Australia/Sydney", 10, 0}}, {"INDEX", {"Europe/Berlin", 9, 0}}};
   return v;
 }
+// Each market's regular session in minutes (its daily volatility spread over them: a bar's normal volatility).
+inline int sessionMinutes(const std::string& market) {
+  static const std::map<std::string, int> v{{"UK", 510}, {"EU", 510}, {"US", 390}, {"APAC", 360}, {"INDEX", 510}};
+  const auto it = v.find(market);
+  return it == v.end() ? 390 : it->second;
+}
+// The protection's checks: every kCheckBase minutes at the normal volatility, sooner when it is higher, later when it is
+// lower (the interval as the square of normal over realised: the price's expected move between checks kept), within
+// [kCheckMin, kCheckMax] (IBKR's pacing: a bars request per position a check).
+constexpr double kCheckBase = 5, kCheckMin = 2, kCheckMax = 15;
 inline const std::map<std::string, OpenAt>& auctionEnd() {
   static const std::map<std::string, OpenAt> v{{"ASX", {"Australia/Sydney", 10, 12}}, {"SGX", {"Asia/Singapore", 9, 2}}};
   return v;
@@ -470,13 +480,32 @@ class Holds {
     }
   }
 
-  // The 5-minute checks (protect runs every 5 minutes through the session): each of today's bought positions under the
-  // rule the scan learnt (the orders file's "intraday", kept at the placing), on the share's last finished 5-minute bar,
-  // the rule the backtest replays (include/scan/intraday.hpp): sold at once when `cut` sigma under the buy (its bracket
+  // The checks (protect, every 5 minutes through the session at the normal volatility; protectEvery sets the next):
+  // each of today's bought positions under the rule the scan learnt (the orders file's "intraday", kept at the
+  // placing), on the share's last finished bar (5-minute; 1-minute when the checks come sooner than 5 minutes), the
+  // rule the backtest replays on 5-minute bars (include/scan/intraday.hpp): sold at once when `cut` sigma under the buy (its bracket
   // cancelled first); the take-profit lowered to `takeCap` sigma over the buy; the stop raised to the buy from `be` sigma
   // over it, or trailed `trail` sigma under the bar's close from `trailAt` sigma. The bracket's legs changed in place
   // (their ids kept: still one-cancels-other); a stop only rises, a take-profit only falls.
+  // The next check's interval from the positions' realised volatility over the last 30 minutes against their normal
+  // (their daily volatility spread over the session): the most volatile position sets it (kCheckBase: none measured).
   void intraday() {
+    const double every = st_.contains("protectEvery") && st_["protectEvery"].is_number() ? st_["protectEvery"].get<double>() : kCheckBase;
+    const int barMin = every < kCheckBase ? 1 : 5;
+    double next = 0, worst = 0;  // 0: no position measured (kCheckBase then)
+    struct SetNext {  // the interval kept whichever way the checks end
+      Holds* h;
+      double& next;
+      double& worst;
+      double every;
+      ~SetNext() {
+        if (!(next > 0)) next = kCheckBase;
+        h->st_["protectEvery"] = next;
+        if (std::fabs(next - every) > 0.25)
+          h->lines_.push_back("checks every " + g(std::round(next * 10) / 10) + " minutes (" +
+                              (worst > 0 ? "volatility " + g(std::round(worst * 10) / 10) + " times its normal)" : "no position measured)"));
+      }
+    } setNext{this, next, worst, every};
     const ojson rule = st_.contains("intraday") && st_["intraday"].is_object() ? st_["intraday"] : ojson::object();
     if (rule.value("day", "") != today_) return;
     const auto val = [&](const char* k, double d) { return rule.contains(k) && rule[k].is_number() ? rule[k].get<double>() : d; };
@@ -500,8 +529,20 @@ class Holds {
       const double sigma = has(plan, "sigma") ? num(plan, "sigma") : 0;
       if (v[0] <= 0 || qty <= 1e-9 || !(sigma > 0)) continue;
       const double entry = v[1] / v[0];
-      const auto bars = ib_.todayBars5(shares[sym]);
+      const auto bars = ib_.todayBars(shares[sym], barMin);
       if (bars.empty()) continue;
+      {  // its realised volatility over the last 30 minutes against its normal: the next check's interval
+        const std::size_t n = std::min<std::size_t>(bars.size(), 30 / std::size_t(barMin) + 1);
+        double s2 = 0, k = 0;
+        for (std::size_t q = bars.size() - n + 1; q < bars.size(); ++q)
+          if (bars[q - 1][3] > 0 && bars[q][3] > 0) s2 += std::pow(std::log(bars[q][3] / bars[q - 1][3]), 2), k += 1;
+        if (k >= 3) {
+          const double ratio = std::sqrt(s2 / k) / (sigma * std::sqrt(double(barMin) / double(sessionMinutes(market_))));
+          worst = std::max(worst, ratio);
+          const double mine = ratio > 0 ? std::clamp(kCheckBase / (ratio * ratio), kCheckMin, kCheckMax) : kCheckMax;
+          next = next > 0 ? std::min(next, mine) : mine;
+        }
+      }
       const double c = bars.back()[3], z = (c / entry - 1) / sigma;
       std::optional<Ord> take, stop;
       for (const auto& o : stopsOf(sym)) {
@@ -515,7 +556,7 @@ class Holds {
       if (cut > 0 && z <= -cut) {
         cancelStops(sym);
         ib_.place(where, NewOrder::of("SELL", "MKT", qty, 0, 0, stopRef_ + "X-" + today_, "DAY"));
-        lines_.push_back(sym + ": " + g(z) + " sigma under the buy at the 5-minute check: sold (" + std::to_string((long long)qty) + ", its bracket cancelled)");
+        lines_.push_back(sym + ": " + g(z) + " sigma under the buy at the " + std::to_string(barMin) + "-minute check: sold (" + std::to_string((long long)qty) + ", its bracket cancelled)");
         continue;
       }
       if (cap > 0 && take) {

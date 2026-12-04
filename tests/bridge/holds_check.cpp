@@ -206,6 +206,38 @@ static std::string bracketIntraday() {
   return out;
 }
 
+// The checks follow the volatility: a position moving 4 times its normal is checked every 2 minutes on 1-minute bars;
+// a calm one every 15 minutes (5 at the normal: the expected move between checks kept)
+static std::string adaptiveChecks() {
+  at("America/New_York", 9, 20);
+  FakeBroker b;
+  const fs::path st = dir / "holds-US-adaptive.json";
+  ojson o = bracketOrder();
+  o["sigma"] = 0.01;
+  ojson bk = book("uk", 2, 5, ojson::array({o}));
+  bk["intraday"] = ojson{{"cut", 5.0}, {"takeCap", 0.0}, {"be", 0.0}, {"trailAt", 0.0}, {"trail", 1.0}};
+  run(b, "US", "place", st, bk);
+  T* buy = b.find("BRK B", "BUY");
+  b.fill(buy, buy->order.qty, 482);
+  std::vector<std::array<double, 4>> wild, calm;
+  for (int q = 0; q < 8; ++q) {
+    const double c = 482 * (q % 2 ? 1.005 : 0.995);  // +-0.5% a 5-minute bar: about 4.4 times its normal (0.11%)
+    wild.push_back({c, c, c, c});
+  }
+  for (int q = 0; q < 31; ++q) {
+    const double c = 482 * (q % 2 ? 1.0001 : 0.9999);  // +-0.01% a minute: a fraction of its normal
+    calm.push_back({c, c, c, c});
+  }
+  b.bars5["BRK B"] = wild, b.bars1["BRK B"] = calm;
+  at("America/New_York", 10, 40);
+  const std::string fast = run(b, "US", "protect", st, ojson());
+  check(bridge::num(state(st), "protectEvery") == 2 && b.barsAsked.back() == 5 && contains(fast, "checks every 2 minutes"), "volatile: checked every 2 minutes: " + fast);
+  at("America/New_York", 10, 42);
+  const std::string slow = run(b, "US", "protect", st, ojson());
+  check(b.barsAsked.back() == 1 && bridge::num(state(st), "protectEvery") == 15 && contains(slow, "checks every 15 minutes"), "then 1-minute bars; calm: every 15 minutes: " + slow);
+  return fast + "\n" + slow;
+}
+
 // Held over two sessions under its bracket: good till cancelled; kept at the first close (not sold, the bracket
 // working); the 5-minute protection places a bracket that is no longer working again (both levels, one cancelling the
 // other, once); sold in the closing auction of its second session, its bracket cancelled first.
@@ -482,6 +514,7 @@ int main() {
   show(strategyBook(), "strategy book: held with no exit level, sold at the open when the strategy drops it; OK");
   show(euBook(), "Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
   show(bracketBook(), "intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");
+  show(adaptiveChecks(), "the checks follow the volatility: every 2 minutes on 1-minute bars when it is 4 times its normal, every 15 when calm; OK");
   show(bracketHold(), "held over two sessions: its bracket good till cancelled, kept at the first close, placed again by the 5-minute protection when it stopped working, sold at the second close; OK");
   show(bracketIntraday(), "the 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser 2 sigma down sold (its bracket cancelled), nothing changed without a rule; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");

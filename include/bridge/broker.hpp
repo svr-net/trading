@@ -133,8 +133,8 @@ class Broker {
   // Places the order (its id set here) and returns its id.
   virtual int place(const Share& s, const NewOrder& o) = 0;
   virtual void cancel(int orderId) = 0;
-  // The share's finished 5-minute bars of today (open, high, low, close), oldest first; none by default.
-  virtual std::vector<std::array<double, 4>> todayBars5(const Share&) { return {}; }
+  // The share's finished bars of today of `minutes` (1 or 5: open, high, low, close), oldest first; none by default.
+  virtual std::vector<std::array<double, 4>> todayBars(const Share&, int /*minutes*/) { return {}; }
   // A working order changed in place, its id kept (a bracket's legs stay one-cancels-other): its limit and stop prices.
   virtual bool modify(const Ord&, double /*limit*/, double /*aux*/) { return false; }
   // Where the order stands after up to `seconds` (order_fate).

@@ -122,12 +122,16 @@ class FakeBroker : public Broker {
   }
   void sleep(double) override {}
 
-  // today's finished 5-minute bars by symbol, as a check sets them; each change in place: id, limit, stop
-  std::map<std::string, std::vector<std::array<double, 4>>> bars5;
+  // today's finished 5-minute and 1-minute bars by symbol, as a check sets them (the minutes asked recorded); each
+  // change in place: id, limit, stop
+  std::map<std::string, std::vector<std::array<double, 4>>> bars5, bars1;
+  std::vector<int> barsAsked;
   std::vector<std::array<double, 3>> modified;
-  std::vector<std::array<double, 4>> todayBars5(const Share& s) override {
-    const auto it = bars5.find(s.symbol);
-    return it == bars5.end() ? std::vector<std::array<double, 4>>{} : it->second;
+  std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes) override {
+    barsAsked.push_back(minutes);
+    const auto& m = minutes == 1 ? bars1 : bars5;
+    const auto it = m.find(s.symbol);
+    return it == m.end() ? std::vector<std::array<double, 4>>{} : it->second;
   }
   bool modify(const Ord& w, double limit, double aux) override {
     for (auto& t : trades)
