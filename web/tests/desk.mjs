@@ -76,10 +76,18 @@ await step('held under their bracket: bought, the take-profit and stop working, 
 await step("a chart: a held share's bars as moves from its last close, its take-profit and stop on it", async () => {
   await page.click('#held tbody td.link');
   await page.waitForFunction(() => /3 daily bars from IBKR, as moves from the last close \(no prices published\) · the levels the same way/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => { const t = document.getElementById('params-trade').textContent;
+    return /Paid.*349\.500/.test(t) && /Session.*2 of 2/.test(t) && /Stop at IBKR.*302\.400/.test(t); }, null, { timeout: 15000 });
   await page.click('#chart-close');
 });
 await step('the next session: how long each order may be held', async () => {
   await page.waitForFunction(() => /Held up to/.test(document.getElementById('next').textContent), null, { timeout: 15000 });
+});
+await step("an order's parameters beside its chart: its learnt trade and the model's", async () => {
+  await page.click('#next tbody td.link');
+  await page.waitForFunction(() => { const t = document.getElementById('params-trade').textContent, m = document.getElementById('params-model').textContent;
+    return /Buy limit from the close/.test(t) && /Take-profit/.test(t) && /Chance the buy fills/.test(t) && /Expected after costs/.test(t) && (/Held at most/.test(m) || /does not carry/.test(m)); }, null, { timeout: 15000 });
+  await page.click('#chart-close');
 });
 await step('another market (EU): nothing held there, and back', async () => {
   await page.click('#markets button[data-m="EU"]');

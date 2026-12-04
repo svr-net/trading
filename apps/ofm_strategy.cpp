@@ -1409,6 +1409,12 @@ int main(int argc, char** argv) {
       << ",\"asOf\":" << jstr(d.days[L]) << ",\"decided\":" << jstr(d.days[decided]) << ",\"stocks\":" << stocks << ",\"book\":\"hold\",\"slots\":" << k << ",\"days\":" << holdN
       << ",\"costs\":{\"broker\":\"IBKR\",\"market\":" << jstr(M) << ",\"net\":true,\"atEnd\":true,\"capital\":" << jnum(o.capital) << ",\"stamp\":" << (uk ? "0.005" : "0")
       << ",\"stampFree\":" << costs.stampFree.size() << ",\"venues\":" << (costs.venue.empty() ? "false" : "true") << "}";
+    f << ",\"params\":{";  // every parameter the model ran with (the page's parameters panel)
+    {
+      std::size_t q = 0;
+      for (const auto& [pk, pv] : P) f << (q++ ? "," : "") << jstr(pk) << ":" << jnum(pv);
+    }
+    f << "}";
     f << ",\"backtest\":{\"from\":" << jstr(dailyDays.empty() ? "" : dailyDays.front()) << ",\"to\":" << jstr(dailyDays.empty() ? "" : dailyDays.back())
       << ",\"annualReturn\":" << jnum(annual) << ",\"sharpe\":" << jnum(sharpe) << ",\"maxDrawdown\":" << jnum(dd) << ",\"orders\":" << rows.size()
       << ",\"trades\":" << nFilled << ",\"avgTrade\":" << jnum(nFilled ? sumTrade / nFilled : 0.0) << ",\"winRate\":" << jnum(nFilled ? nWin / nFilled : 0.0)
@@ -1433,6 +1439,14 @@ int main(int argc, char** argv) {
         << ",\"gross\":" << jnum(x.gross)
         << ",\"cost\":" << jnum(x.cost) << ",\"ifFilled\":" << jnum(ifFilled) << ",\"fill\":" << jnum(x.fill) << ",\"expected\":" << jnum(x.net)
         << ",\"amount\":" << jnum(x.value, "%.0f") << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]);
+      {  // its learnt trade in its own daily volatilities: the buy limit from the close, the take-profit over it, the stop under it
+        const auto lv = tradeLv(L, x.i);
+        const double c0 = d.Cf[L * N + x.i], s0 = d.sigma[L * N + x.i];
+        const bool ok = c0 > 0 && std::isfinite(s0) && s0 > 0;
+        f << ",\"learnt\":{\"limitSd\":" << (ok ? jnum((lv[3] / c0 - 1) / s0) : "null") << ",\"takeSd\":" << (ok && lv[0] > 0 ? jnum((lv[0] / c0 - 1) / s0) : "null")
+          << ",\"stopSd\":" << (ok && lv[1] > 0 ? jnum((1 - lv[1] / c0) / s0) : "null") << ",\"allDay\":" << (lv[4] > 0 ? "true" : "false")
+          << ",\"stopSlip\":" << (ok ? jnum(stopSlip * s0) : "null") << ",\"window\":" << tradeW << "}";
+      }
       f
         << ",\"score\":" << jnum(score[x.i]) << ",\"reason\":" << jstr(strategy->reason(last, P, x.i));
       f << ",\"mc\":{\"p5\":" << jnum(x.p5) << ",\"p95\":" << jnum(x.p95) << ",\"pLoss\":" << jnum(x.pLoss) << ",\"horizon\":" << mc.horizon << "}";

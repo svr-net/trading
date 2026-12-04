@@ -202,11 +202,75 @@ async function chartsOf(m) {
   if (!(m in state.charts)) { try { state.charts[m] = (await eodJson(`charts/${m}.json`)) || {}; } catch { state.charts[m] = {}; } }
   return state.charts[m];
 }
+// ---- the parameters of the selected share, beside its chart: its trade as the model learnt it (the next session's
+// order, from the page's data/<market>.json) or as it is held (the bridge's hold book), the 5-minute rule the scan
+// learnt for the market, and every parameter the model ran with there (no prices: levels as moves from the close)
+const PARAMS = {
+  hold: 'Held at most (sessions)', minvalue: 'Least traded value a day', mcesl: 'Tail penalty (expected shortfall)', stopslip: 'Stop slip (daily volatilities)',
+  tradewindow: 'Learnt on (sessions)', staleopen: 'Days without a known open left out', mcpaths: 'Simulated futures', mcwindow: 'Futures drawn from (sessions)',
+  mcblock: 'Block of real days', mcnnstep: 'Network learns every (sessions)', mcnndrift: 'Network relearns when worse by', mcseed: 'Random seed', warmup: 'History needed (sessions)',
+};
+const code = (x) => x.split(':').pop().replace(' ', '.');
+function renderParams(markets, ticker) {
+  const m = markets.find((x) => (state.next[x]?.orders || []).some((o) => code(o.ticker) === code(ticker)) || state.holds[x]?.positions?.[code(ticker)]) || markets[0];
+  const nx = state.next[m] || {}, o = (nx.orders || []).find((x) => code(x.ticker) === code(ticker)), h = state.holds[m]?.positions?.[code(ticker)];
+  const sd = (v) => (v == null ? '' : ` (${num(v, 2)} σ)`);
+  const rows = [];
+  const add = (k, v) => rows.push([[k], [v, 'num']]);
+  if (o) {
+    const L = o.learnt || {};
+    add('Rank', `${o.rank} of ${o.of}`);
+    add('Buy limit from the close', `${pct(o.limit, 2)}${sd(L.limitSd)}`);
+    add('Buy works', o.entryDay ? 'the opening auction, then all day' : 'the opening auction only');
+    add('Take-profit', o.takeRel == null ? 'none' : `${pct(o.takeRel, 2)}${sd(L.takeSd)}`);
+    add('Stop', o.stopRel == null ? 'none' : `${pct(o.stopRel, 2)}${L.stopSd == null ? '' : ` (${num(-L.stopSd, 2)} σ)`}`);
+    if (L.stopSlip != null) add('Stop sells under its level by', pct(L.stopSlip, 2));
+    add('Held at most', o.days > 1 ? `${o.days} sessions` : 'the day');
+    add('Daily volatility', pct(o.sigma, 2));
+    add('Chance the buy fills', pct(o.fill, 0));
+    add('Expected after costs', pct(o.expected, 2));
+    add('Once bought, after costs', pct(o.ifFilled, 2));
+    add('Round trip at IBKR', pct(o.cost, 2));
+    if (o.probs) {
+      add('Take-profit reached (once bought)', pct(o.probs.take, 0));
+      add('Stop reached (once bought)', pct(o.probs.stop, 0));
+      add('Chance of a net gain', pct(o.probs.final, 0));
+    }
+    if (o.mc) {
+      add(`Simulated over ${o.mc.horizon} sessions, 5% to 95%`, `${pct(o.mc.p5, 2)} to ${pct(o.mc.p95, 2)}`);
+      add('Simulated chance of a loss', pct(o.mc.pLoss, 0));
+    }
+    if (L.window) add('Learnt on its last', `${L.window} sessions`);
+  }
+  if (h) {
+    add('Held since', h.since || '–');
+    add('Paid', num(h.entry, 3));
+    add('Session', `${Math.min((h.closes || 0) + 1, h.days || 1)} of ${h.days || 1}`);
+    add('Take-profit at IBKR', h.bracketTake ? num(h.bracketTake, 3) : 'none');
+    add('Stop at IBKR', h.bracketStop ? num(h.bracketStop, 3) : 'none');
+  }
+  const r = nx.intraday;
+  if (r && (o || h)) {
+    const parts = [];
+    if (r.cut > 0) parts.push(`sold ${num(r.cut, 1)} σ under the buy`);
+    if (r.takeCap > 0) parts.push(`take-profit at most +${num(r.takeCap, 1)} σ`);
+    if (r.be > 0) parts.push(`stop to the buy from +${num(r.be, 1)} σ`);
+    if (r.trailAt > 0) parts.push(`stop trailed ${num(r.trail, 1)} σ from +${num(r.trailAt, 1)} σ`);
+    add('The checks\' rule (first session)', parts.length ? parts.join('; ') : 'the fixed bracket');
+    add('Checks', 'every 5 minutes at its normal volatility, 2 to 15 as it changes');
+  }
+  table($('params-trade'), [['Parameter'], ['Value', 'num']], rows, 'Not on the next session\'s list and not held: no trade parameters.');
+  const P = nx.params || {};
+  table($('params-model'), [['Parameter'], ['Value', 'num']],
+    Object.keys(P).sort((a, b) => (PARAMS[a] ? 0 : 1) - (PARAMS[b] ? 0 : 1) || a.localeCompare(b)).map((k) => [[PARAMS[k] || k], [String(P[k]), 'num']]),
+    'This market\'s data does not carry the model\'s parameters yet (the next scan writes them).');
+  $('params-note').textContent = `${m}${nx.asOf ? ` · decided after the close of ${nx.asOf}` : ''}: levels as moves from the last close, σ the share's daily volatility (no prices published)`;
+}
 async function openChart(markets, ticker, levels) {
   $('chart-card').hidden = false;
   $('chart-title').textContent = ticker;
   $('chart-note').textContent = 'Loading…';
-  const code = (x) => x.split(':').pop().replace(' ', '.');
+  renderParams(markets, ticker);
   for (const m of markets) {
     const all = await chartsOf(m);
     const key = Object.keys(all).find((k) => k === ticker || code(k) === code(ticker));
@@ -324,7 +388,6 @@ function renderHistory() {
   box.replaceChildren();
   if (!histData) return;
   const m = state.market;
-  const code = (x) => x.split(':').pop().replace(' ', '.');
   const ratio = (a, b) => { const r = a / b; const s = [1, 0.01, 100].reduce((p, x) => (Math.abs(Math.log(r / x)) < Math.abs(Math.log(r / p)) ? x : p), 1); return r / s; };
   const perDay = {};
   let n = 0, wins = 0, placed = 0;

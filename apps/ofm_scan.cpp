@@ -929,6 +929,7 @@ int cmdRun(const std::vector<std::string>& args) {
   if (tryOJson("report/ofm.json", rj)) {  // the page's report carries the expected return, the budget and the edge
     rj["expected"] = expectedJ;
     rj["budget"] = {{"total", total}, {"trades", nxt}, {"amount", total / nxt}, {"share", share}, {"currency", mcur}};
+    rj["intraday"] = book["intraday"];  // the 5-minute rule learnt for the book (the page's parameters panel)
     writeFile("report/ofm.json", rj.dump());
   }
   std::cout << "strategies: " << market << " live " << s["name"].get<std::string>() << " (budget " << g(total) << ", " << nxt << " trades of " << g(total / nxt) << "): " << describe << "\n";
