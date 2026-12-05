@@ -10,7 +10,7 @@
      "stopslip": 0.1,
      "staleopen": 1,
      "mcnnstep": 5,
-     "mcesl": 0.5,
+     "mcesl": 0.1,
      "minvalue": 100000,
      "hold": 2
     }
