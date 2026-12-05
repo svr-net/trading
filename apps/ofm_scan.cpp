@@ -285,6 +285,7 @@ ojson intradayRule(const std::string& market, const std::string& tradeLog, const
     t.day = t.date;
     t.entry = num(p[col["entry"]]), t.limit = num(p[col["limit"]]), t.take = num(p[col["take"]]), t.stop = num(p[col["stop"]]);
     t.sigma = num(p[col["sigma"]]), t.cost = num(p[col["cost"]]), t.dayEntry = p[col["dayentry"]] == "1", t.close = closeOf[{t.ticker, t.day}];
+    if (col.count("close")) t.prev = num(p[col["close"]]);  // the decision's close (the 30-minute check's gap)
     if (!(t.entry > 0 && t.sigma > 0 && t.close > 0)) continue;
     const auto c = t.ticker.find(':');
     const std::string sym = c == std::string::npos ? t.ticker : t.ticker.substr(c + 1);
@@ -320,6 +321,16 @@ ojson intradayRule(const std::string& market, const std::string& tradeLog, const
   std::snprintf(line, sizeof line, "intraday: %zu trades on %zu days with 5-minute bars; out of sample after costs: the fixed bracket %+.3f%% a trade, the rule learnt before each day %+.3f%% (t %+.2f); next session: %s",
                 L.trades, L.days, 100 * f.mean, 100 * c.mean, t, L.rule.name().c_str());
   lines.push_back(line);
+  {  // the 30-minute check, on the fixed bracket, learnt before each day: out of sample against the fixed bracket
+    const auto k = intraday::scoreOf(L.checked);
+    std::vector<double> dk;
+    for (std::size_t q = 0; q < L.fixed.size(); ++q) dk.push_back(L.checked[q] - L.fixed[q]);
+    const auto dks = intraday::scoreOf(dk);
+    const double tk = dks.sd > 0 ? dks.mean / (dks.sd / std::sqrt(double(dks.n))) : 0.0;
+    std::snprintf(line, sizeof line, "intraday: the 30-minute check learnt before each day: %+.3f%% a trade (t %+.2f against the fixed bracket; %zu trades checked, %zu sold at the check)",
+                  100 * k.mean, tk, L.checks, L.checkSold);
+    lines.push_back(line);
+  }
   ojson out = L.rule.json();
   out["name"] = L.rule.name(), out["trades"] = L.trades, out["days"] = L.days;
   out["outOfSample"] = {{"fixed", f.mean}, {"rule", c.mean}, {"t", t}};

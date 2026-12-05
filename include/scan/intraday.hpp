@@ -14,6 +14,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -63,6 +64,7 @@ inline std::vector<Rule> grid() {
 struct Trade {
   std::string date, day, ticker;  // traded on `day` (the trade log's date)
   double entry = 0, limit = 0, take = 0, stop = 0, sigma = 0, cost = 0, close = 0;
+  double prev = 0;           // the close before its buy (its decision's)
   bool dayEntry = false;
   std::vector<Bar> bars;     // its sessions' 5-minute bars, one after the other
   std::size_t later = 0;     // held over the night: the first bar of its next session (0: sold the same day)
@@ -125,6 +127,58 @@ inline double replay(const Trade& t, const Rule& r, double slip) {
   return t.close / E - 1;
 }
 
+// The 30-minute check (`nb` bars after the open): a trade bought in the opening auction and not yet sold by its bracket
+// is sold at that bar's close when what it is expected to make from there is a loss. Its inputs, in its daily
+// volatilities: {1, its return since the buy, the bars' range over the buy, the opening gap from the close before}.
+constexpr std::size_t kCheckBars = 6;
+struct CheckIn {
+  bool ok = false;
+  std::array<double, 4> x{};
+  double c = 0;  // the check bar's close: the sale's price
+};
+inline CheckIn checkIn(const Trade& t, std::size_t nb = kCheckBars) {
+  CheckIn r;
+  const double E = t.entry, s = t.sigma;
+  if (t.dayEntry && t.limit > 0 && std::fabs(E - t.limit) < 1e-9 * std::max(1.0, E)) return r;  // bought during the day
+  if (t.bars.size() <= nb || !(t.prev > 0 && E > 0 && s > 0) || (t.later > 0 && t.later <= nb)) return r;
+  double hi = E, lo = E;
+  for (std::size_t b = 0; b < nb; ++b) {
+    auto p = path(t.bars[b]);
+    if (b == 0) p[0] = E;
+    for (double v : p) {
+      if ((t.stop > 0 && v <= t.stop) || (t.take > 0 && v >= t.take)) return r;  // sold by its bracket first
+      hi = std::max(hi, v), lo = std::min(lo, v);
+    }
+  }
+  r.c = t.bars[nb - 1].c;
+  if (!(r.c > 0)) return r;
+  r.x = {1.0, (r.c / E - 1) / s, (hi - lo) / E / s, (E / t.prev - 1) / s};
+  r.ok = true;
+  return r;
+}
+// Ridge regression of y on x (4 inputs, the first the constant, not penalised).
+inline std::array<double, 4> ridge4(const std::vector<std::array<double, 4>>& X, const std::vector<double>& y, double lam = 1.0) {
+  double A[4][5] = {};
+  for (std::size_t k = 0; k < X.size(); ++k)
+    for (int a = 0; a < 4; ++a) {
+      for (int b = 0; b < 4; ++b) A[a][b] += X[k][a] * X[k][b];
+      A[a][4] += X[k][a] * y[k];
+    }
+  for (int a = 1; a < 4; ++a) A[a][a] += lam;
+  for (int c = 0; c < 4; ++c) {  // Gauss-Jordan
+    int piv = c;
+    for (int r = c + 1; r < 4; ++r) if (std::fabs(A[r][c]) > std::fabs(A[piv][c])) piv = r;
+    for (int k = 0; k < 5; ++k) std::swap(A[c][k], A[piv][k]);
+    if (std::fabs(A[c][c]) < 1e-12) return {};
+    for (int r = 0; r < 4; ++r) {
+      if (r == c) continue;
+      const double f = A[r][c] / A[c][c];
+      for (int k = c; k < 5; ++k) A[r][k] -= f * A[c][k];
+    }
+  }
+  return {A[0][4] / A[0][0], A[1][4] / A[1][1], A[2][4] / A[2][2], A[3][4] / A[3][3]};
+}
+
 struct Score {
   double mean = 0, sd = 0, score = 0;
   std::size_t n = 0;
@@ -162,7 +216,9 @@ inline Rule best(const std::vector<const Trade*>& trades, const std::vector<Rule
 struct Learnt {
   Rule rule;                         // on every trade: the next session's
   std::vector<double> fixed, chosen;  // out of sample, each trade's result after costs: the fixed bracket, the rule learnt before its day
-  std::size_t trades = 0, days = 0;
+  std::vector<double> checked;        // the same with the 30-minute check learnt before its day (on the fixed bracket)
+  std::array<double, 4> check{};      // the check's weights for the next session (all 0: none)
+  std::size_t trades = 0, days = 0, checks = 0, checkSold = 0;
 };
 
 // Walk-forward: each day's trades under the rule learnt on the trades of the `window` days before it. Every trade's
@@ -179,6 +235,24 @@ inline Learnt learn(std::vector<Trade>& all, double slip, std::size_t window = 2
       const double v = replay(all[k], rules[q], slip);
       res[k][q] = (std::isfinite(v) ? v : replay(all[k], Rule{}, slip)) - all[k].cost;
     }
+  // the 30-minute check: each trade's inputs, and what it makes from the check bar on under the fixed bracket (before
+  // costs: they are paid either way); fitted on the trades [lo, hi) that have them (50 at least, else none)
+  std::vector<CheckIn> chk(all.size());
+  for (std::size_t k = 0; k < all.size(); ++k) chk[k] = checkIn(all[k]);
+  const auto restOf = [&](std::size_t k) { return (1 + res[k][off] + all[k].cost) / (chk[k].c / all[k].entry) - 1; };
+  const auto checkOn = [&](std::size_t lo, std::size_t hi) {
+    std::vector<std::array<double, 4>> X;
+    std::vector<double> y;
+    for (std::size_t k = lo; k < hi; ++k)
+      if (chk[k].ok) X.push_back(chk[k].x), y.push_back(restOf(k));
+    return X.size() >= 50 ? ridge4(X, y) : std::array<double, 4>{};
+  };
+  const auto sells = [&](const std::array<double, 4>& w, std::size_t k) {
+    if (!chk[k].ok || (w[0] == 0 && w[1] == 0 && w[2] == 0 && w[3] == 0)) return false;
+    double v = 0;
+    for (int a = 0; a < 4; ++a) v += w[a] * chk[k].x[a];
+    return v < 0;
+  };
   // the best rule on the trades [lo, hi): the highest mean over sd among the rules that beat the fixed bracket on the
   // same trades by a paired t of at least minT (one rule out of many always looks better on a few trades); else fixed
   const auto bestOn = [&](std::size_t lo, std::size_t hi) {
@@ -209,12 +283,19 @@ inline Learnt learn(std::vector<Trade>& all, double slip, std::size_t window = 2
     const std::string first = d >= window ? days[d - window] : "";
     while (lo < hi && all[lo].day < first) ++lo;
     const std::size_t q = bestOn(lo, hi);
-    for (std::size_t k = hi; k < all.size() && all[k].day == days[d]; ++k) L.fixed.push_back(res[k][off]), L.chosen.push_back(res[k][q]);
+    const auto w = checkOn(lo, hi);
+    for (std::size_t k = hi; k < all.size() && all[k].day == days[d]; ++k) {
+      L.fixed.push_back(res[k][off]), L.chosen.push_back(res[k][q]);
+      const bool sold = sells(w, k);
+      L.checked.push_back(sold ? chk[k].c / all[k].entry - 1 - all[k].cost : res[k][off]);
+      L.checks += chk[k].ok && (w[0] != 0 || w[1] != 0), L.checkSold += sold;
+    }
   }
   std::size_t from = 0;
   const std::string first = days.size() > window ? days[days.size() - window] : "";
   while (from < all.size() && all[from].day < first) ++from;
   L.rule = rules[bestOn(from, all.size())];
+  L.check = checkOn(from, all.size());
   return L;
 }
 
