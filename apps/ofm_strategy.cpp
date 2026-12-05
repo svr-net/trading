@@ -530,7 +530,11 @@ int main(int argc, char** argv) {
   P.emplace("stopslip", 0.0);
   // staleopen: 1 leaves out a day whose open is exactly the previous close (no known open: not bought, nor learnt
   // from). tradewindow: the sessions each trade's buy and bracket are learnt on.
-  P.emplace("staleopen", 0.0), P.emplace("tradewindow", 250.0);
+  // tradehalflife: H > 0 weighs each replayed day by 0.5^(age / H sessions) in the learning (the recent days count
+  // most: a share's behaviour that changed is learnt sooner); 0: every day of the window alike; -1: learnt for the
+  // market walk-forward among none, 125, 60 and 30 sessions (each one's learnt trades replayed on the days after them,
+  // once known; the one with the best record over the last `hlwindow` sessions is used).
+  P.emplace("staleopen", 0.0), P.emplace("tradewindow", 250.0), P.emplace("tradehalflife", 0.0), P.emplace("hlwindow", 60.0);
   // minvalue: a share is a candidate only when its median daily traded value (the market's currency, the last 20
   // sessions) is at least this: an order has to be able to fill (a share that barely trades fills only a sliver of its
   // slot, its costs still paid). Not a filter of the model's: whether the trade can be done at all.
@@ -617,6 +621,10 @@ int main(int argc, char** argv) {
   // mean log return less its standard error, per session held, is the trade's (re-learnt at every decision).
   // take, stop, expected, buy limit, works all day; the choice (mode, limit, bracket; mode -1: none); its holding period
   std::function<std::array<double, 9>(std::size_t, std::size_t)> tradeLv;
+  // the recency half-lives the learning may use (tradehalflife), each a learner of its own (tradeLvK)
+  const std::vector<double> hlGrid = P["tradehalflife"] < 0 ? std::vector<double>{0.0, 125.0, 60.0, 30.0} : std::vector<double>{P["tradehalflife"]};
+  const std::size_t nHL = hlGrid.size();
+  std::function<std::array<double, 9>(std::size_t, std::size_t, std::size_t)> tradeLvK;
   const auto takeOf = [&](std::size_t t, std::size_t i) { return tradeLv(t, i)[0]; };
   const auto stopOf = [&](std::size_t t, std::size_t i) { return tradeLv(t, i)[1]; };
   std::size_t nTakeThin = 0;
@@ -631,7 +639,7 @@ int main(int argc, char** argv) {
   // The grids, in the trade's daily volatilities: the buy's limit from the close (and whether it works through the
   // day after the auction), the take-profit over the close, the stop under it (0: none).
   const std::array<double, 10> tE{-1.5, -1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0, 3.0};
-  const std::array<double, 9> tA{0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
+  const std::array<double, 8> tA{0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
   const std::array<double, 11> tB{0.0, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0};
   const std::size_t tradeW = std::max<std::size_t>(20, std::size_t(P["tradewindow"]));
   // hold: the sessions a trade may be held at most; each trade learns its own holding period, 1 to hold sessions (1:
@@ -654,7 +662,7 @@ int main(int argc, char** argv) {
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-8";
+    const std::string ver = "tradelv-9";
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
@@ -668,7 +676,7 @@ int main(int argc, char** argv) {
       std::fclose(f);
     }
   }
-  const auto lcKey = [&](std::size_t t, std::size_t i) {
+  const auto lcKey = [&](std::size_t t, std::size_t i, double hl) {
     std::uint64_t h = lcGlobal;
     const std::size_t q0 = t + 1 > tradeW + 2 ? t - tradeW - 2 : 0;
     for (std::size_t q = q0; q <= t; ++q) {
@@ -678,14 +686,15 @@ int main(int argc, char** argv) {
     }
     h = fnv(h, d.days[q0].data(), 4);
     h = fnv(h, d.days[t].data(), d.days[t].size());
+    h = fnv(h, &hl, sizeof hl);
     return fnv(h, &tradeW, sizeof tradeW);
   };
-  tradeLv = [&](std::size_t t, std::size_t i) -> std::array<double, 9> {
-    const std::size_t key = t * N + i;
+  tradeLvK = [&](std::size_t t, std::size_t i, std::size_t hk) -> std::array<double, 9> {
+    const std::size_t key = (t * N + i) * nHL + hk;
     if (auto it = tradeMemo.find(key); it != tradeMemo.end()) return it->second;
     std::uint64_t lk = 0;
     if (lcOn) {
-      lk = lcKey(t, i);
+      lk = lcKey(t, i, hlGrid[hk]);
       if (auto it = lcOld.find(lk); it != lcOld.end()) { ++lcHits; lcNew[lk] = it->second; return tradeMemo[key] = it->second; }
       ++lcMiss;
     }
@@ -698,7 +707,8 @@ int main(int argc, char** argv) {
     if (!(c0 > 0 && std::isfinite(s0) && s0 > 0) || t < tradeW + 1) return done(out);
     const std::size_t nA = tA.size(), nB = tB.size(), nX = nA * nB, nEn = tE.size(), nH = holdN, nXH = nX * nH;
     std::vector<double> sm(2 * nEn * nXH, 0.0), s2(2 * nEn * nXH, 0.0), sd(2 * nEn * nXH, 0.0), fc(2 * nEn * nXH, 0.0), yB(nXH), yL(nXH), dB(nXH, 1.0), dL(nXH, 1.0);
-    std::vector<double> nh(nH, 0.0);  // the replayed days each holding period has (its last session at most t)
+    std::vector<double> nh(nH, 0.0), nw(nH, 0.0), nw2(nH, 0.0);  // each holding period's replayed days (their last session at most t): their count, weights' sum and squares' sum
+    const double halfLife = hlGrid[hk];
     // Every (take, stop) bought on day q at E (late: during the day, under the open), held 1 to holdN sessions under
     // the bracket fixed at its buy (y: the holding periods one after another, each the result once sold): a later
     // session's open through the stop sells at the open (with the stop's slip), its open over the take-profit at the
@@ -739,9 +749,10 @@ int main(int argc, char** argv) {
       const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i];
       if (!(c > 0 && std::isfinite(s) && s > 0 && O > 0 && H > 0 && Lw > 0 && C > 0)) continue;
       if (P["staleopen"] > 0 && O == d.C[(q - 1) * N + i]) continue;  // no known open that day
+      const double w = halfLife > 0 ? std::pow(0.5, double(t - q) / halfLife) : 1.0;  // the day's weight (its age)
       const auto add = [&](std::size_t off, const std::vector<double>& y, const std::vector<double>& held) {
         for (std::size_t kx = 0; kx < nXH; ++kx)
-          if (q + kx / nX <= t) sm[off + kx] += y[kx], s2[off + kx] += y[kx] * y[kx], sd[off + kx] += held[kx], fc[off + kx] += 1;
+          if (q + kx / nX <= t) sm[off + kx] += w * y[kx], s2[off + kx] += w * y[kx] * y[kx], sd[off + kx] += w * held[kx], fc[off + kx] += w;
       };
       bool base = false;
       for (std::size_t e = 0; e < nEn; ++e) {
@@ -758,7 +769,7 @@ int main(int argc, char** argv) {
         }
       }
       for (std::size_t h = 0; h < nH; ++h)
-        if (q + h <= t) nh[h] += 1;
+        if (q + h <= t) nh[h] += 1, nw[h] += w, nw2[h] += w * w;
     }
     if (nh[0] < 20) return done(out);
     double best = -1e300;
@@ -772,23 +783,96 @@ int main(int argc, char** argv) {
       // to 27% in the UK's backtest)
       if (hq > 0 && !(tB[bq] > 0 && tB[bq] * s0 < 1)) continue;
       if (mq == 1 && tA[aq] > 0 && tA[aq] <= tE[eq]) continue;
-      const double n = nh[hq];
-      if (n < 20) continue;
+      if (nh[hq] < 20) continue;
+      const double n = nw[hq], neff = nw[hq] * nw[hq] / nw2[hq];  // the weights' sum; the effective number of days
       // the record per session its slot is taken (a trade held 5 sessions against 5 trades of one): a filled
       // trade's sessions on average, 1 when it never filled
       const double per = fc[kq] > 0 ? std::max(1.0, sd[kq] / fc[kq]) : 1.0;
-      const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m), sc = (m - std::sqrt(v / n)) / per;
+      const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m), sc = (m - std::sqrt(v / neff)) / per;
       if (sc > best) best = sc, bk = kq;
     }
     const std::size_t md = bk / nXH / nEn, e = bk / nXH % nEn, hz = bk % nXH / nX, kx = bk % nX, a = kx / nB, b = kx % nB;
     out[0] = tA[a] > 0 ? c0 * (1 + tA[a] * s0) : 0.0;
     out[1] = tB[b] > 0 && tB[b] * s0 < 1 ? c0 * (1 - tB[b] * s0) : 0.0;
-    out[2] = std::expm1(sm[bk] / nh[hz]);
+    out[2] = std::expm1(sm[bk] / nw[hz]);
     out[3] = c0 * (1 + tE[e] * s0);
     out[4] = md == 1 ? 1.0 : 0.0;
     out[5] = double(md), out[6] = double(e), out[7] = double(kx), out[8] = double(hz + 1);
     return done(out);
   };
+  // A learnt trade (decided after dd's close) replayed on the real days after it: its return after its round trip, the
+  // way the backtest trades it (not bought: 0).
+  const auto realized = [&](std::size_t dd, std::size_t i, const std::array<double, 9>& lv) -> double {
+    const std::size_t q = dd + 1;
+    if (q >= T) return kNaN;
+    const double c0 = d.Cf[dd * N + i], O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i];
+    if (!(c0 > 0 && O > 0 && H > 0 && Lw > 0 && C > 0)) return kNaN;
+    if (P["staleopen"] > 0 && O == d.C[dd * N + i]) return 0.0;  // no known open: not bought
+    const double lim = lv[3], tk = lv[0], sl = lv[1];
+    double E;
+    bool late = false;
+    if (O <= lim) E = O;
+    else if (lv[4] > 0 && Lw <= lim) E = lim, late = true;
+    else return 0.0;
+    const double sl0 = slipAt(q, i);
+    const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= o.capital));
+    const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && O >= tk);
+    double X = stopped ? std::min(sl, E) * sl0 : tH ? std::max(tk, E) : C, mark = C;
+    bool open = !stopped && !tH;
+    const std::size_t last = q + std::max<std::size_t>(1, std::size_t(lv[8])) - 1;
+    for (std::size_t j = q; open && j < last && j + 1 < T;) {
+      ++j;
+      const double Oj = d.O[j * N + i], Hj = d.H[j * N + i], Lj = d.L[j * N + i], Cj = d.Cf[j * N + i];
+      if (!(Oj > 0 && Hj > 0 && Lj > 0 && Cj > 0)) continue;
+      const double sj = slipAt(j, i);
+      if (sl > 0 && Oj <= sl) X = Oj * sj, open = false;
+      else if (tk > 0 && Oj >= tk) X = Oj, open = false;
+      else if (sl > 0 && Lj <= sl) X = sl * sj, open = false;
+      else if (tk > 0 && Hj >= tk && valueOver(j, i, tk) >= o.capital) X = tk, open = false;
+      else mark = Cj;
+    }
+    return (open ? mark : X) / E - 1 - costs.roundTrip(o.capital, d.tickers[i], c0 / unit);
+  };
+  // The half-life in force after t's close (tradehalflife -1): each candidate's learnt trades on every scored share
+  // whose trade pays after its costs, replayed on the days after them; the candidate whose trades known by t's close
+  // (bought at most hold sessions before) and decided within the last hlwindow sessions have the best mean less its
+  // standard error (30 at least; none: no weighting). No later day is ever read.
+  std::vector<std::vector<std::pair<std::size_t, double>>> hlRec(nHL);
+  std::size_t hlNext = start;
+  std::map<std::size_t, std::size_t> hlDay;
+  std::vector<std::size_t> hlUsed(nHL, 0);
+  const std::size_t hlW = std::max<std::size_t>(10, std::size_t(P["hlwindow"]));
+  const auto hlAt = [&](std::size_t t) -> std::size_t {
+    if (nHL == 1) return 0;
+    if (const auto it = hlDay.find(t); it != hlDay.end()) return it->second;
+    for (; hlNext + holdN <= t && hlNext + 1 < T; ++hlNext) {
+      const std::size_t dd = hlNext;
+      const strat::View v(d, dd, &in[dd * N], *backend);
+      std::vector<double> sc;
+      strategy->score(v, P, sc);
+      for (std::size_t i = 0; i < N; ++i) {
+        if (!in[dd * N + i] || !std::isfinite(sc[i])) continue;
+        for (std::size_t hk = 0; hk < nHL; ++hk) {
+          const auto lv = tradeLvK(dd, i, hk);
+          if (!(lv[2] > 0)) continue;
+          const double r = realized(dd, i, lv);
+          if (std::isfinite(r)) hlRec[hk].emplace_back(dd, r);
+        }
+      }
+    }
+    std::size_t best = 0;
+    double bestSc = -1e300;
+    for (std::size_t hk = 0; hk < nHL; ++hk) {
+      double n = 0, s1 = 0, s2 = 0;
+      for (const auto& [dd, r] : hlRec[hk])
+        if (dd + holdN <= t && dd + hlW >= t) n += 1, s1 += r, s2 += r * r;
+      if (n < 30) continue;
+      const double m = s1 / n, sc = m - std::sqrt(std::max(0.0, s2 / n - m * m) / n);
+      if (sc > bestSc) bestSc = sc, best = hk;
+    }
+    return hlDay[t] = best;
+  };
+  tradeLv = [&](std::size_t t, std::size_t i) { return tradeLvK(t, i, hlAt(t)); };
   // the trade's learnt holding period (sessions; 1: sold the day it is bought)
   const auto holdOf = [&](std::size_t t, std::size_t i) -> std::size_t { return tradeLv(t, i)[5] >= 0 ? std::size_t(tradeLv(t, i)[8]) : 1; };
   // The chosen buy and bracket's probabilities on the same replayed days (cost: the order's round trip, applied only
@@ -1045,6 +1129,7 @@ int main(int argc, char** argv) {
     ranked(*strategy, P, t, c);
     of = c.size(), decided = t;
     target.clear();
+    ++hlUsed[hlAt(t)];
     learn(t, 2);
     std::vector<double> mu, sc;
     std::vector<std::size_t> cand;  // the candidates whose learnt trade pays after its costs, each with its order
@@ -1365,6 +1450,13 @@ int main(int argc, char** argv) {
   std::printf("strategy:   take-profits not counted for want of volume over them (the value traded over the level under the order's): %zu\n", nTakeThin);
   std::printf("strategy:   each trade's own buy and bracket, learnt from its share's last %zu sessions in its own daily volatility (buy limit, auction or all day, take-profit and stop as one choice): buy limit %s vol from the close, %zu bought during the day at it; take-profit %s vol over the close, stop %s vol under (0: none); the stop under the price paid (%%) %s\n",
                 tradeW, tradeEs.empty() ? "none" : bracketSpread(tradeEs).c_str(), tradeDayEntries, tradeAs.empty() ? "none" : bracketSpread(tradeAs).c_str(), tradeBs.empty() ? "none" : bracketSpread(tradeBs).c_str(), tradeStops.empty() ? "none" : bracketSpread(tradeStops).c_str());
+  if (nHL > 1) {
+    std::string used;
+    for (std::size_t hk = 0; hk < nHL; ++hk)
+      used += (hk ? ", " : "") + (hlGrid[hk] > 0 ? jnum(hlGrid[hk]) + " sessions " : std::string("none ")) + std::to_string(hlUsed[hk]) + " days";
+    std::printf("strategy:   the learning's recency learnt walk-forward (each half-life's trades replayed on the days after them, the best of the last %zu sessions used): half-life %s; now %s\n",
+                hlW, used.c_str(), hlGrid[hlAt(T - 1)] > 0 ? (jnum(hlGrid[hlAt(T - 1)]) + " sessions").c_str() : "none");
+  }
   if (holding)
   {
     std::map<std::size_t, std::size_t> byH;
