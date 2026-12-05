@@ -27,6 +27,9 @@ on:
       backfill:
         description: "Backfill these markets' 5-minute bars now (e.g. UK; config/intraday-backfill.json): a full run at any time, no automatic trading"
         default: ''
+      repeat:
+        description: "With backfill: this many more backfill runs after this one, each started by the one before as it ends (0: none)"
+        default: '0'
   # The automatic days are paused while the 5-minute backfill has IBKR to itself (4 Dec 2026, a paper account). To trade
   # again, put back:
   #   schedule:
@@ -262,3 +265,14 @@ jobs:
             jq '[.workflow_runs[] | select(.run_started_at and .updated_at) | ((.updated_at | fromdate) - (.run_started_at | fromdate)) / 60] | add // 0 | floor')
           echo "IBKR gateway: $mins minutes of GitHub Actions since $since (free for a public repository)" | tee -a "$GITHUB_STEP_SUMMARY"
           # (bridge/cloud/usage.json: written in the day's rounds, through the bridge's libgit2 clone)
+      # A backfill run with repeat > 0 starts the next one as it ends (queued behind it: one gateway run at a time).
+      - name: The next backfill run
+        if: ${{ always() && inputs.backfill != '' && inputs.repeat != '' && inputs.repeat != '0' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BACKFILL: ${{ inputs.backfill }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          n=$((REPEAT - 1))
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/dispatches" -f ref=main -f "inputs[backfill]=$BACKFILL" -f "inputs[repeat]=$n" &&
+            echo "the next backfill of $BACKFILL started ($n more after it)" | tee -a "$GITHUB_STEP_SUMMARY"
