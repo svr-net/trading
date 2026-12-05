@@ -344,6 +344,8 @@ class Holds {
     pos["days"] = !has(plan, "days") || num(plan, "days") == 0 ? days : (long long)num(plan, "days");
     if (has(plan, "bracketTake") && num(plan, "bracketTake") > 0) pos["bracketTake"] = num(plan, "bracketTake");
     if (has(plan, "bracketStopAt") && num(plan, "bracketStopAt") > 0) pos["bracketStop"] = num(plan, "bracketStopAt");
+    if (plan.contains("openKeep") && plan.at("openKeep").is_object()) pos["openKeep"] = plan.at("openKeep");
+    if (has(plan, "scale") && num(plan, "scale") != 0) pos["scale"] = num(plan, "scale");
     return pos;
   }
 
@@ -434,8 +436,39 @@ class Holds {
   }
 
   void protect() {
+    openReset();
     guard();
     intraday();
+  }
+
+  // The daily opening reset of the positions held from an earlier session (the engine's openKeep: the opens at which
+  // holding on still pays, from the share's own days when the trade was decided): once the session's first 5-minute
+  // bar is in, an open outside the range has the position's bracket cancelled and the position sold at the next price;
+  // inside it, the bracket works on. Once a session.
+  void openReset() {
+    const auto& mo = marketOpen().at(market_);
+    if (clock()() < localToday(mo.zone, mo.hour, mo.minute) + std::chrono::minutes(6)) return;  // the session's first bar not finished
+    for (const auto& sym : keys(map("positions"))) {
+      if (!held_.count(sym)) continue;
+      ojson& pos = map("positions")[sym];
+      if (!pos.is_object() || !pos.contains("openKeep") || !pos["openKeep"].is_object()) continue;
+      if (str(pos, "since") == today_ || str(pos, "openChecked") == today_ || str(pos, "exiting") == today_) continue;
+      const Position& h = held_[sym];
+      const auto bars = ib_.todayBars(h.share, 5);
+      if (bars.empty() || !(bars.front()[0] > 0)) continue;  // the session's first bar not in yet: the next check
+      pos["openChecked"] = today_;
+      const double open = bars.front()[0], lo = num(pos["openKeep"], "lo"), hi = num(pos["openKeep"], "hi");
+      if (open >= lo && open <= hi) {
+        lines_.push_back(sym + ": opened at " + g(open) + ", within its range " + g(lo) + "-" + g(hi) + ": kept under its bracket");
+        continue;
+      }
+      const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : h.qty, h.qty);
+      cancelStops(sym);
+      const auto [ok, msg] = sellOut(ib_, h.share, qty, ref_ + "-reset", false);
+      if (ok) pos["exiting"] = today_;
+      lines_.push_back(sym + ": opened at " + g(open) + (lo > hi ? " (no open keeps it)" : ", outside its range " + g(lo) + "-" + g(hi)) +
+                       ": the opening reset sells it: " + msg);
+    }
   }
 
   // The 5-minute protection of the positions held over the night under their bracket (days > 1): each keeps its
@@ -448,7 +481,7 @@ class Holds {
       const ojson pos = asMap(map("positions").value(sym, ojson()));
       const double tk = has(pos, "bracketTake") ? num(pos, "bracketTake") : 0, sl = has(pos, "bracketStop") ? num(pos, "bracketStop") : 0;
       const long long days = has(pos, "days") ? (long long)num(pos, "days") : 0;
-      if ((tk <= 0 && sl <= 0) || days <= 1 || str(pos, "offered") == today_) continue;
+      if ((tk <= 0 && sl <= 0) || days <= 1 || str(pos, "offered") == today_ || str(pos, "exiting") == today_) continue;
       const Position& p = held_[sym];
       const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : p.qty, p.qty);
       if (qty <= 0) continue;
@@ -619,6 +652,11 @@ class Holds {
         if (ok) pos["exiting"] = today_;
         lines_.push_back(sym + ": the model no longer holds it (" + fmtPct(100 * (has(u->second, "expected") ? num(u->second, "expected") : 0)) +
                          "% expected), sold at the open: " + msg);
+      } else if (u->second.contains("openKeep") && u->second.at("openKeep").is_object() && has(u->second.at("openKeep"), "lo") && has(u->second.at("openKeep"), "hi")) {
+        // the daily opening reset's range for today's open, from last evening's data (IBKR's scale)
+        const double sc = has(pos, "scale") && num(pos, "scale") != 0 ? num(pos, "scale") : 1.0;
+        pos["openKeep"] = {{"lo", num(u->second.at("openKeep"), "lo") * sc}, {"hi", num(u->second.at("openKeep"), "hi") * sc}};
+        lines_.push_back(sym + ": kept; today's open is kept within " + g(num(pos["openKeep"], "lo")) + "-" + g(num(pos["openKeep"], "hi")));
       }
     }
     // The book's slots not held: its own positions only (positions with no plan of their own: an earlier book's).
@@ -763,6 +801,10 @@ class Holds {
       if (bracket) {  // the bracket's levels (IBKR's scale): the position keeps them (protect)
         plan["bracketTake"] = std::isnan(takeAt) ? ojson() : ojson(takeAt);
         plan["bracketStopAt"] = std::isnan(stopAt) ? ojson() : ojson(stopAt);
+        // the daily opening reset: the later opens at which it is kept (IBKR's scale)
+        plan["scale"] = scale;
+        if (o.contains("openKeep") && o.at("openKeep").is_object() && has(o.at("openKeep"), "lo") && has(o.at("openKeep"), "hi"))
+          plan["openKeep"] = {{"lo", num(o.at("openKeep"), "lo") * scale}, {"hi", num(o.at("openKeep"), "hi") * scale}};
       }
       plan["qty"] = qty;
       plan["exit"] = has(o, "exit") ? o.at("exit") : ojson("up");

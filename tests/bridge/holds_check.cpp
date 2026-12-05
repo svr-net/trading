@@ -278,6 +278,49 @@ static std::string bracketHold() {
   return placed + first + prot + last;
 }
 
+// The daily opening reset: a position held into its second session is kept under its bracket when the session opens
+// within the engine's range (openKeep), and sold at once, its bracket cancelled, when it opens outside it
+static std::string openResetCheck() {
+  std::string out;
+  for (const std::string kase : {"inside", "outside", "update"}) {
+    at("America/New_York", 9, 20);
+    FakeBroker b;
+    const fs::path st = dir / ("holds-US-reset-" + kase + ".json");
+    ojson o = bracketOrder();
+    o["days"] = 2, o["openKeep"] = kase == "update" ? ojson{{"lo", 400.0}, {"hi", 600.0}} : ojson{{"lo", 470.0}, {"hi", 488.0}};
+    run(b, "US", "place", st, book("uk", 2, 5, ojson::array({o})));
+    T* buy = b.find("BRK B", "BUY");
+    b.fill(buy, buy->order.qty, 482);
+    at("America/New_York", 15, 52);
+    run(b, "US", "close", st, ojson());
+    check(state(st)["positions"]["BRK B"].contains("openKeep"), "the range kept with the position: " + state(st).dump());
+    const std::string next = std::format("{:%F}", sys_days{bridge::parseDay(TODAY).time_since_epoch()} + days(1));
+    const double open = kase == "inside" ? 485.0 : 466.0;
+    b.bars5["BRK B"] = {{open, open + 1, open - 1, open + 0.5}};
+    if (kase == "update") {  // the next morning's placing: last evening's range for today's open; before the open, no reset
+      at("America/New_York", 9, 20);
+      ojson bk = book("uk", 2, 5, ojson::array());
+      bk["updates"] = ojson::array({{{"ticker", "BRK.B"}, {"keep", true}, {"exitAbove", nullptr}, {"openKeep", {{"lo", 470.0}, {"hi", 488.0}}}}});
+      const std::string morning = run(b, "US", "place", st, bk, next);
+      check(bridge::num(state(st)["positions"]["BRK B"]["openKeep"], "lo") == 470.0 && contains(morning, "today's open is kept within") && !contains(morning, "opening reset"),
+            "the evening's range taken; nothing before the open: " + morning);
+    }
+    at("America/New_York", 9, 40);
+    const std::string prot = run(b, "US", "protect", st, ojson(), next);
+    const auto working = [](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "SELL" && t.status != "Cancelled" && t.order.type != "MKT"; };
+    const auto sold = b.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "SELL" && endsWith(t.order.ref, "-reset"); });
+    if (kase == "inside")
+      check(sold.empty() && b.where(working).size() == 2 && contains(prot, "kept under its bracket"), "opened inside its range: kept: " + prot);
+    else  // outside, or (update) outside the evening's narrower range
+      check(sold.size() == 1 && sold[0]->order.qty == buy->order.qty && b.where(working).empty() && contains(prot, "the opening reset sells it"),
+            "opened outside its range: sold, its bracket cancelled: " + prot);
+    const std::string again = run(b, "US", "protect", st, ojson(), next);
+    check(!contains(again, "opening reset") && !contains(again, "placed again"), "once a session, and no bracket placed again: " + again);
+    out += prot + "\n";
+  }
+  return out;
+}
+
 static std::string liquidateBook() {
   FakeBroker b;
   const fs::path st = dir / "holds-US-liq.json";
@@ -517,6 +560,7 @@ int main() {
   show(adaptiveChecks(), "the checks follow the volatility: every 2 minutes on 1-minute bars when it is 4 times its normal, every 15 when calm; OK");
   show(bracketHold(), "held over two sessions: its bracket good till cancelled, kept at the first close, placed again by the 5-minute protection when it stopped working, sold at the second close; OK");
   show(bracketIntraday(), "the 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser 2 sigma down sold (its bracket cancelled), nothing changed without a rule; OK");
+  show(openResetCheck(), "the daily opening reset: kept under its bracket when the session opens within its range, sold at once (its bracket cancelled) outside it; the evening's range taken at the morning placing, nothing before the open; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");
   show(usBook(), "US: BRK.B as BRK B, routed SMART, good only through New York's opening auction; OK");
   show(apacBook(), "Asia-Pacific: ASX until 10:12 Sydney, SGX until 09:02 Singapore in round lots; OK");

@@ -19,7 +19,9 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **Held up to 2 sessions (`hold`), each trade its own period:** learnt with its buy and bracket (1 or 2 sessions,
   scored per session held); the bracket is fixed at the buy and, held overnight, always has a stop; it works at IBKR from the
   fill (good till cancelled, kept working by the bridge's checks); the trade sells at the take-profit, the stop, or the
-  close of its last session. The checks come every 5 minutes at the positions' normal volatility, from 2 to 15
+  close of its last session. Held into a later session, it is re-decided at that session's open (`openreset`): its
+  rest of the session simulated from the open on the share's own real days, it is sold at once when that expects a
+  loss (the range of opens that keep it comes with the evening scan's update to the bridge). The checks come every 5 minutes at the positions' normal volatility, from 2 to 15
   minutes as it rises or falls (on 1-minute bars under 5 minutes).
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
   The scan also replays every trade on its real 5-minute bars (`include/scan/intraday.hpp`): the better measure of what
