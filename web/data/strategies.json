@@ -92,7 +92,8 @@
      "mcnnstep": 5,
      "mcesl": 0.1,
      "minvalue": 100000,
-     "hold": 2
+     "hold": 2,
+     "openreset": 1
     }
    }
   ]
