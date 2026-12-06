@@ -198,6 +198,16 @@ int main() {
       for (const auto& [d, r] : w.days) older = older && d >= "2026-03";
       expect(recent && older && w.requests <= 4, "the walk: months the store holds not asked; the newer ones all fetched (" + std::to_string(w.requests) + " requests)");
     }
+    {
+      Ibkr fake;
+      fake.sessions = weekdays(sys_days{2023y / 1 / 1});
+      fake.most = 1000;
+      std::atomic<int> span{60};
+      // a backfill of a share the store holds whole (the running month too): nothing asked
+      const auto all = [](const std::string&) { return true; };
+      const auto w = rec::walkBack(756, now, all, span, [&](const std::string& e, int s) { return fake.ask(now, e, s); }, [&] { return fake.err; });
+      expect(w.requests == 0 && w.days.empty(), "the walk: a share held whole asks IBKR nothing (" + std::to_string(w.requests) + " requests)");
+    }
   }
   return bad ? 1 : 0;
 }

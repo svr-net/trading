@@ -531,14 +531,14 @@ class Bridge {
           if (d0.size() < lines && d0.insert(t).second) add(t);
       }
       rec::pause().clearIfFree();
-      auto r = rec::intraday(m, list, nDays, [](const std::string& s) { err(s); });
+      auto r = rec::intraday(m, list, nDays, !given.empty(), [](const std::string& s) { err(s); });
       for (int round = 1; !given.empty() && round < 4; ++round) {
         const auto p = r.last.find("none for ");
         if (p == std::string::npos || std::stoi(r.last.substr(p + 9)) < 5) break;
         for (int i = 0; i < 60 && !gatewayPortOpen(); ++i) rec::sleepFor(30);
         rec::sleepFor(180);  // logged in again
         err(m + " backfill: " + r.last + "; asked again (round " + std::to_string(round + 1) + ")");
-        r = rec::intraday(m, list, nDays, [](const std::string& s) { err(s); });
+        r = rec::intraday(m, list, nDays, !given.empty(), [](const std::string& s) { err(s); });
       }
       return {r.code == 0, r.last};
     } catch (const std::exception& e) {
