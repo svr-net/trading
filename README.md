@@ -26,6 +26,11 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
   The scan also replays every trade on its real 5-minute bars (`include/scan/intraday.hpp`): the better measure of what
   a trade makes; a market whose trades lose there places nothing.
+- **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
+  share learns its trades on every day it is tradable at once, before the day loop, through the back end; the
+  learner's grid sums are one fused, branch-free sweep. The scan runs its engines (one per book size, then the final
+  sizes) as actors of their own, at once as the memory allows, the CPU's threads shared out among them
+  (`OFM_THREADS`).
 - **Back ends (`backends/*.cpp`):** `serial` (one thread) and `threads` (the default) give identical results.
 - **No look-ahead by construction:** the model sees the market through a `View` that ends at the close it decides on.
 

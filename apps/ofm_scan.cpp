@@ -27,6 +27,7 @@
 #include <iostream>
 #include <sstream>
 #include <map>
+#include <thread>
 #include <random>
 #include <regex>
 #include <set>
@@ -654,8 +655,14 @@ int cmdRun(const std::vector<std::string>& args) {
       if (l.rfind("MemAvailable", 0) == 0) avail = std::atof(l.substr(l.find(':') + 1).c_str()) * 1024;
   }
   const double per = double(std::max<std::size_t>(1, rows)) * 1000;
-  const std::size_t width = avail > 0 ? std::max<std::size_t>(1, std::min<std::size_t>(slots.size(), std::size_t(0.7 * avail / per))) : slots.size();
-  std::cout << "strategies: " << market << ": " << slots.size() << " budget runs, " << width << " at a time (" << rows << " share-days, " << f("%.1f", avail / 1073741824.0) << " GB free)\n";
+  // The engines are actors of their own (each run a process: its data, its learning, its report), run at once as the
+  // memory allows; the CPU's threads shared out among those running (each engine's share actors spread over its own).
+  const std::size_t cores = std::max(1u, std::thread::hardware_concurrency());
+  const auto widthOf = [&](std::size_t n) { return avail > 0 ? std::max<std::size_t>(1, std::min<std::size_t>(n, std::size_t(0.7 * avail / per))) : n; };
+  const auto threadsOf = [&](std::size_t running) { return std::to_string(std::max<std::size_t>(1, cores / std::max<std::size_t>(1, running))); };
+  const std::size_t width = widthOf(slots.size());
+  std::cout << "strategies: " << market << ": " << slots.size() << " budget runs, " << width << " at a time (" << rows << " share-days, " << f("%.1f", avail / 1073741824.0) << " GB free, "
+            << cores << " threads)\n";
   std::cout.flush();
   {
     std::vector<std::pair<int, Proc>> running;
@@ -665,6 +672,7 @@ int cmdRun(const std::vector<std::string>& args) {
         const int k = slots[next++];
         auto env = senv;
         env["X_NPICK"] = std::to_string(k), env["X_TRADELOG"] = "data/budget/trades-" + std::to_string(k) + ".csv";
+        env["OFM_THREADS"] = threadsOf(std::min(width, slots.size()));
         std::vector<std::string> cmd = engine;
         const auto wa = withCapital(argsM, total / k, std::to_string(k));
         cmd.insert(cmd.end(), wa.begin(), wa.end());
@@ -806,20 +814,37 @@ int cmdRun(const std::vector<std::string>& args) {
   // the market's money is also tried over fewer, larger trades (k, k/2, ... 1). The number kept is the one whose
   // final orders (those still expected to gain after their costs) carry the most expected profit after costs; more
   // trades among equals. Nothing before the final order list sees a cost: the backtests are the same.
-  const auto finalRun = [&](int kk) {  // the expected profit after costs of the final orders at total/kk each (-1: failed)
-    const std::string Kk = std::to_string(kk);
-    auto env = senv;
-    env["X_NPICK"] = Kk;
-    std::vector<std::string> cmd = engine;
-    const auto wa = withCapital(finalArgs, total / kk, "final");
-    cmd.insert(cmd.end(), wa.begin(), wa.end());
-    cmd.insert(cmd.end(), {"--json", "data/budget/final-" + Kk + ".json", "--orders", "data/budget/final-orders-" + Kk + ".json"});
-    if (waitFor(spawn(cmd, env, "data/budget/final-" + Kk + ".txt"))) return -1.0;
-    ojson r;
-    double v = 0;
-    if (tryOJson("data/budget/final-" + Kk + ".json", r) && r.contains("orders"))
-      for (const auto& o : r["orders"]) v += o.value("expected", 0.0) * o.value("amount", 0.0);
-    return v;
+  // Each size's final run an actor of its own, all at once as the memory allows; each one's expected profit after
+  // costs of its final orders at total/kk each (-1: failed).
+  const auto finalRuns = [&](const std::vector<int>& kks) {
+    std::map<int, double> out;
+    const std::size_t w = widthOf(kks.size());
+    std::vector<std::pair<int, Proc>> running;
+    std::size_t next = 0;
+    while (next < kks.size() || !running.empty()) {
+      while (next < kks.size() && running.size() < w) {
+        const int kk = kks[next++];
+        const std::string Kk = std::to_string(kk);
+        auto env = senv;
+        env["X_NPICK"] = Kk, env["OFM_THREADS"] = threadsOf(std::min(w, kks.size()));
+        std::vector<std::string> cmd = engine;
+        const auto wa = withCapital(finalArgs, total / kk, "final-" + Kk);
+        cmd.insert(cmd.end(), wa.begin(), wa.end());
+        cmd.insert(cmd.end(), {"--json", "data/budget/final-" + Kk + ".json", "--orders", "data/budget/final-orders-" + Kk + ".json"});
+        running.emplace_back(kk, spawn(cmd, env, "data/budget/final-" + Kk + ".txt"));
+      }
+      const auto [kk, p] = running.front();
+      running.erase(running.begin());
+      double v = -1.0;
+      if (!waitFor(p)) {
+        ojson r;
+        v = 0;
+        if (tryOJson("data/budget/final-" + std::to_string(kk) + ".json", r) && r.contains("orders"))
+          for (const auto& o : r["orders"]) v += o.value("expected", 0.0) * o.value("amount", 0.0);
+      }
+      out[kk] = v;
+    }
+    return out;
   };
   if (total > 0) {
     const bool fit = b.value("fit_costs", true);
@@ -828,8 +853,9 @@ int cmdRun(const std::vector<std::string>& args) {
     int best = nxt;
     double bestV = -1;
     std::string tried;
+    const auto values = finalRuns(tries);
     for (int kk : tries) {
-      const double v = finalRun(kk);
+      const double v = values.at(kk);
       if (v < 0) {
         std::cout << readFile("data/budget/final-" + std::to_string(kk) + ".txt");
         die("the live strategy " + s["name"].get<std::string>() + "'s final run at " + thousands(total / kk) + " a trade failed");

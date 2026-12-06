@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 #include <thread>
 #include <vector>
 
@@ -70,8 +71,11 @@ class Pool {
   }
 
  private:
+  // OFM_THREADS: the threads this process may use (the scan runs several engines at once, each its share of the CPU:
+  // spin-waiting workers must never outnumber the cores); unset: every CPU thread.
   Pool() {
-    const std::size_t w = std::max(1u, std::thread::hardware_concurrency());
+    std::size_t w = std::max(1u, std::thread::hardware_concurrency());
+    if (const char* e = std::getenv("OFM_THREADS"); e && std::atoi(e) > 0) w = std::min(w, std::size_t(std::atoi(e)));
     for (std::size_t q = 1; q < w; ++q) workers_.emplace_back([this] { loop(); });
   }
 

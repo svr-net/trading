@@ -688,32 +688,35 @@ int main(int argc, char** argv) {
     h = fnv(h, d.days[t].data(), d.days[t].size());
     return fnv(h, &tradeW, sizeof tradeW);
   };
-  tradeLv = [&](std::size_t t, std::size_t i) -> std::array<double, 9> {
-    const std::size_t key = t * N + i;
-    if (auto it = tradeMemo.find(key); it != tradeMemo.end()) return it->second;
-    std::uint64_t lk = 0;
-    if (lcOn) {
-      lk = lcKey(t, i);
-      if (auto it = lcOld.find(lk); it != lcOld.end()) { ++lcHits; lcNew[lk] = it->second; return tradeMemo[key] = it->second; }
-      ++lcMiss;
-    }
-    const auto done = [&](const std::array<double, 9>& v) { if (lcOn) lcNew[lk] = v; return tradeMemo[key] = v; };
+  // A share's learner is an actor of its own: its scratch (the grid's sums, kept from one decision to the next) and
+  // the share's own days, read only; it writes nothing another share reads, so every share learns at once (below,
+  // before the day loop) and the numbers are the same as one after another.
+  struct LvScratch {
+    std::vector<double> sm, s2, sd, fc, yB, yL, qB, qL, dB, dL, nh;
+  };
+  const bool staleOpenLv = P["staleopen"] > 0;
+  const auto learnLv = [&](std::size_t t, std::size_t i, LvScratch& w) -> std::array<double, 9> {
     std::array<double, 9> out{0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
     const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
     // each filled day's result after the order's round trip (commissions, stamp duty, the spread): the choice is the one
     // that pays after its costs (a share that hardly moves pays them on every trade)
     const double cost0 = c0 > 0 ? costs.roundTrip(o.capital, d.tickers[i], c0 / unit) : 0.0;
-    if (!(c0 > 0 && std::isfinite(s0) && s0 > 0) || t < tradeW + 1) return done(out);
+    if (!(c0 > 0 && std::isfinite(s0) && s0 > 0) || t < tradeW + 1) return out;
     const std::size_t nA = tA.size(), nB = tB.size(), nX = nA * nB, nEn = tE.size(), nH = holdN, nXH = nX * nH;
-    std::vector<double> sm(2 * nEn * nXH, 0.0), s2(2 * nEn * nXH, 0.0), sd(2 * nEn * nXH, 0.0), fc(2 * nEn * nXH, 0.0), yB(nXH), yL(nXH), dB(nXH, 1.0), dL(nXH, 1.0);
-    std::vector<double> nh(nH, 0.0);  // the replayed days each holding period has (its last session at most t)
+    // the grid's sums, one per (mode, limit, holding period, take, stop), each over the replayed days in turn; the days
+    // filled, one per (mode, limit, holding period): the same for every bracket. y: a day's results, q: their squares.
+    auto &sm = w.sm, &s2 = w.s2, &sd = w.sd, &fc = w.fc, &yB = w.yB, &yL = w.yL, &qB = w.qB, &qL = w.qL, &dB = w.dB, &dL = w.dL;
+    sm.assign(2 * nEn * nXH, 0.0), s2.assign(2 * nEn * nXH, 0.0), sd.assign(2 * nEn * nXH, 0.0), fc.assign(2 * nEn * nH, 0.0);
+    yB.assign(nXH, 0.0), yL.assign(nXH, 0.0), qB.assign(nXH, 0.0), qL.assign(nXH, 0.0), dB.assign(nXH, 1.0), dL.assign(nXH, 1.0);
+    auto& nh = w.nh;  // the replayed days each holding period has (its last session at most t)
+    nh.assign(nH, 0.0);
     // Every (take, stop) bought on day q at E (late: during the day, under the open), held 1 to holdN sessions under
     // the bracket fixed at its buy (y: the holding periods one after another, each the result once sold): a later
     // session's open through the stop sells at the open (with the stop's slip), its open over the take-profit at the
     // open; else the stop first (a daily bar does not say which came first), then the take-profit (when the value
     // traded over it covers the order); the last session's close otherwise. Only the periods whose last session is at
     // most t (no later data).
-    const auto holdVec = [&](std::size_t q, double c, double s, double E, bool late, std::vector<double>& y, std::vector<double>& held) {
+    const auto holdVec = [&](std::size_t q, double c, double s, double E, bool late, std::vector<double>& y, std::vector<double>& y2, std::vector<double>& held) {
       const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i], sl0 = slipAt(q, i);
       for (std::size_t a = 0; a < nA; ++a)
         for (std::size_t b = 0; b < nB; ++b) {
@@ -737,7 +740,8 @@ int main(int argc, char** argv) {
               else if (tk > 0 && Hj >= tk && valueOver(j, i, tk) >= o.capital) X = tk, open = false;
               else mark = Cj;
             }
-            y[h * nX + a * nB + b] = std::log(std::max(1e-6, (open ? mark : X) / E - cost0));
+            const double r = std::log(std::max(1e-6, (open ? mark : X) / E - cost0));
+            y[h * nX + a * nB + b] = r, y2[h * nX + a * nB + b] = r * r;
             held[h * nX + a * nB + b] = double(j - q + 1);  // the sessions its slot was taken
           }
         }
@@ -746,10 +750,20 @@ int main(int argc, char** argv) {
       const double c = d.Cf[(q - 1) * N + i], s = d.sigma[(q - 1) * N + i];
       const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i];
       if (!(c > 0 && std::isfinite(s) && s > 0 && O > 0 && H > 0 && Lw > 0 && C > 0)) continue;
-      if (P["staleopen"] > 0 && O == d.C[(q - 1) * N + i]) continue;  // no known open that day
-      const auto add = [&](std::size_t off, const std::vector<double>& y, const std::vector<double>& held) {
-        for (std::size_t kx = 0; kx < nXH; ++kx)
-          if (q + kx / nX <= t) sm[off + kx] += y[kx], s2[off + kx] += y[kx] * y[kx], sd[off + kx] += held[kx], fc[off + kx] += 1;
+      if (staleOpenLv && O == d.C[(q - 1) * N + i]) continue;  // no known open that day
+      // the day into one (mode, limit)'s sums: each holding period whose last session is known, its brackets in one
+      // contiguous sweep (the fused kernel: no branch or division inside, so it vectorises)
+      const auto add = [&](std::size_t off, const std::vector<double>& y, const std::vector<double>& y2, const std::vector<double>& held) {
+        for (std::size_t h = 0; h < nH && q + h <= t; ++h) {
+          double* __restrict m1 = &sm[off + h * nX];
+          double* __restrict m2 = &s2[off + h * nX];
+          double* __restrict md_ = &sd[off + h * nX];
+          const double* __restrict ya = &y[h * nX];
+          const double* __restrict yq = &y2[h * nX];
+          const double* __restrict ha = &held[h * nX];
+          for (std::size_t x = 0; x < nX; ++x) m1[x] += ya[x], m2[x] += yq[x], md_[x] += ha[x];
+          fc[off / nX + h] += 1;
+        }
       };
       bool base = false;
       for (std::size_t e = 0; e < nEn; ++e) {
@@ -757,18 +771,18 @@ int main(int argc, char** argv) {
         for (std::size_t md = 0; md < 2; ++md) {
           const std::size_t off = (md * nEn + e) * nXH;
           if (O <= lim) {  // bought in the auction
-            if (!base) holdVec(q, c, s, O, false, yB, dB), base = true;
-            add(off, yB, dB);
+            if (!base) holdVec(q, c, s, O, false, yB, qB, dB), base = true;
+            add(off, yB, qB, dB);
           } else if (md == 1 && Lw <= lim) {  // works through the day: bought at its limit once the price came down to it
-            holdVec(q, c, s, lim, true, yL, dL);
-            add(off, yL, dL);
+            holdVec(q, c, s, lim, true, yL, qL, dL);
+            add(off, yL, qL, dL);
           }  // else not bought: the day counts as nothing (0)
         }
       }
       for (std::size_t h = 0; h < nH; ++h)
         if (q + h <= t) nh[h] += 1;
     }
-    if (nh[0] < 20) return done(out);
+    if (nh[0] < 20) return out;
     double best = -1e300;
     std::size_t bk = 0;
     for (std::size_t kq = 0; kq < sm.size(); ++kq) {
@@ -784,7 +798,8 @@ int main(int argc, char** argv) {
       if (n < 20) continue;
       // the record per session its slot is taken (a trade held 5 sessions against 5 trades of one): a filled
       // trade's sessions on average, 1 when it never filled
-      const double per = fc[kq] > 0 ? std::max(1.0, sd[kq] / fc[kq]) : 1.0;
+      const double nf = fc[kq / nX];
+      const double per = nf > 0 ? std::max(1.0, sd[kq] / nf) : 1.0;
       const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m), sc = (m - std::sqrt(v / n)) / per;
       if (sc > best) best = sc, bk = kq;
     }
@@ -795,7 +810,22 @@ int main(int argc, char** argv) {
     out[3] = c0 * (1 + tE[e] * s0);
     out[4] = md == 1 ? 1.0 : 0.0;
     out[5] = double(md), out[6] = double(e), out[7] = double(kx), out[8] = double(hz + 1);
-    return done(out);
+    return out;
+  };
+  // A share-day the actors did not learn (none should be asked): learnt here, in turn.
+  LvScratch lvOwn;
+  tradeLv = [&](std::size_t t, std::size_t i) -> std::array<double, 9> {
+    const std::size_t key = t * N + i;
+    if (auto it = tradeMemo.find(key); it != tradeMemo.end()) return it->second;
+    std::uint64_t lk = 0;
+    if (lcOn) {
+      lk = lcKey(t, i);
+      if (auto it = lcOld.find(lk); it != lcOld.end()) { ++lcHits; lcNew[lk] = it->second; return tradeMemo[key] = it->second; }
+      ++lcMiss;
+    }
+    const auto v = learnLv(t, i, lvOwn);
+    if (lcOn) lcNew[lk] = v;
+    return tradeMemo[key] = v;
   };
   // the trade's learnt holding period (sessions; 1: sold the day it is bought)
   const auto holdOf = [&](std::size_t t, std::size_t i) -> std::size_t { return tradeLv(t, i)[5] >= 0 ? std::size_t(tradeLv(t, i)[8]) : 1; };
@@ -1006,7 +1036,7 @@ int main(int argc, char** argv) {
   };
   // X_PROFILE: each stage's wall time, to stderr (the work's own clock; never in the results)
   struct Prof {
-    double feat = 0, train = 0, sample = 0, select = 0, check = 0;
+    double learn = 0, feat = 0, train = 0, sample = 0, select = 0, check = 0;
   } prof;
   const auto clock = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
   // The network's inputs at day t: the share's own and the market's.
@@ -1116,6 +1146,40 @@ int main(int argc, char** argv) {
     shapesFor(t, target, mu, sc);
     resetMu.push_back(mu), resetSc.push_back(sc);
   };
+  {  // the actors: every share learns its trades on every day it is tradable, all shares at once across the threads
+    const double c0 = clock();
+    struct Got {
+      std::vector<std::pair<std::size_t, std::array<double, 9>>> lv;
+      std::vector<std::pair<std::uint64_t, std::array<double, 9>>> lc;
+      std::size_t hits = 0, miss = 0;
+    };
+    std::vector<Got> got(N);
+    backend->parallelFor(N, [&](std::size_t a, std::size_t e) {
+      LvScratch w;
+      for (std::size_t i = a; i < e; ++i) {
+        Got& g = got[i];
+        for (std::size_t t = start; t < T; ++t) {
+          if (!in[t * N + i]) continue;
+          std::array<double, 9> v;
+          if (lcOn) {
+            const std::uint64_t lk = lcKey(t, i);
+            if (const auto it = lcOld.find(lk); it != lcOld.end()) v = it->second, ++g.hits;
+            else v = learnLv(t, i, w), ++g.miss;
+            g.lc.emplace_back(lk, v);
+          } else {
+            v = learnLv(t, i, w);
+          }
+          g.lv.emplace_back(t * N + i, v);
+        }
+      }
+    });
+    for (auto& g : got) {
+      for (const auto& [key, v] : g.lv) tradeMemo.emplace(key, v);
+      for (const auto& [lk, v] : g.lc) lcNew[lk] = v;
+      lcHits += g.hits, lcMiss += g.miss;
+    }
+    prof.learn = clock() - c0;
+  }
   for (std::size_t t = start; t + 1 < T; ++t) {
     decide(t);
     const std::size_t u = t + 1;
@@ -1387,8 +1451,8 @@ int main(int argc, char** argv) {
 
   prof.check = clock() - cCheck;
   if (std::getenv("X_PROFILE"))
-    std::fprintf(stderr, "profile: features %.2fs, network training %.2fs, samples %.2fs, selection %.2fs, the check and orders %.2fs\n",
-                 prof.feat, prof.train, prof.sample, prof.select, prof.check);
+    std::fprintf(stderr, "profile: the share actors' learning %.2fs, features %.2fs, network training %.2fs, samples %.2fs, selection %.2fs, the check and orders %.2fs\n",
+                 prof.learn, prof.feat, prof.train, prof.sample, prof.select, prof.check);
   // An order's daily opening reset for the bridge (openreset, held over the night): the range of later opens at which it
   // is kept, {"lo","hi"} as prices or (rel) as moves from the last close; lo > hi: sold at the next open whatever it
   // is; null: no reset.
