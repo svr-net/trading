@@ -44,7 +44,7 @@ jobs:
             git push -q "$BARS" main
             echo "seeded: $(find . -name '*.json' | wc -l) month files from svr-net/eod $rev" | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            git clone -q --depth 1 "$BARS" bars
+            git clone -q --filter=blob:none "$BARS" bars  # every commit (the first names the seed), the files of the last only
             rev=$(git -C bars log --reverse --format=%s | head -1 | sed -n 's/.* at \([0-9a-f]\{40\}\)$/\1/p')
             [ -n "$rev" ] || { echo "the new store's first commit names no commit of svr-net/eod"; exit 1; }
             git clone -q --shallow-since="2 days ago" --filter=blob:none --sparse "$EOD" eod
