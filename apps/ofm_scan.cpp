@@ -264,7 +264,7 @@ ojson intradayRule(const std::string& market, const std::string& tradeLog, const
   }
   for (auto& [k, v] : days) std::sort(v.begin(), v.end());
   const char* ir = std::getenv("OFM_INTRADAY");
-  const fs::path root = ir && *ir ? ir : "data/eoddata/intraday";
+  const fs::path root = ir && *ir ? ir : "data/intraday";  // the 5-minute store's market exchanges (svr-net/eod-intraday)
   const std::vector<std::string> plain = market == "UK" ? std::vector<std::string>{"LSE"} : market == "US" ? std::vector<std::string>{"NYSE", "NASDAQ"} : std::vector<std::string>{};
   const auto num = [](const std::string& x) { return x.empty() || x == "null" || x == "nan" ? 0.0 : std::atof(x.c_str()); };
   std::vector<intraday::Trade> all;

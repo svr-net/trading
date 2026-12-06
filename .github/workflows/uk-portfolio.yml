@@ -61,6 +61,20 @@ jobs:
       # The share bars: IBKR's own daily bars (the bridge fetches them into the store after each day's report:
       # ibkr/<MARKET>/daily/yyyy-mm.csv, two years, the open the opening auction's price), put together for the scan,
       # only the market's exchanges (EXCHANGES; INDEX: its Xetra ETFs).
+      - name: The market's 5-minute bars (svr-net/eod-intraday, only its exchanges' folders)
+        env:
+          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
+        run: |
+          set -eo pipefail
+          # a partial, sparse clone: only the files of the market's exchanges are fetched (the store holds every market's)
+          case "$MARKET" in
+            UK) ex="LSE";;
+            US) ex="NYSE NASDAQ";;
+            *) ex=$({ echo "$EXCHANGES" | tr ',' '\n'; jq -r --arg m "$MARKET" '.markets[$m].tickers[]? | select(contains(":")) | split(":")[0]' config/intraday-backfill.json; } | sort -u | tr '\n' ' ');;
+          esac
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod-intraday.git" data/intraday
+          git -C data/intraday sparse-checkout set $ex
+          echo "5-minute bars ($ex): $(find data/intraday -name '*.json' | wc -l) month files of $(find data/intraday -mindepth 2 -maxdepth 2 -type d | wc -l) shares" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: The share bars from IBKR (svr-net/eod, ibkr/<MARKET>/daily)
         run: |
           set -o pipefail

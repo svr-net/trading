@@ -2,7 +2,7 @@
 // EOD_CLONE, the one apps/eod_git and the gateway workflow share), never file by file through GitHub's API: reads from
 // the clone (fetched first when older than EOD_FRESH seconds; GitHub not answering: the clone's copy, said stale), a
 // write one commit of any number of files, pushed. IBKR's daily bars are kept one file a month
-// (ibkr/MARKET/daily/yyyy-mm.csv).
+// (ibkr/MARKET/daily/yyyy-mm.csv); the 5-minute bars in a store of their own (svr-net/eod-intraday).
 #pragma once
 
 #include <algorithm>
@@ -65,6 +65,23 @@ inline eod::git::Bare& clone() {
                           std::stoll(env("EOD_FRESH", "30")));
   return b;
 }
+
+// The 5-minute bars' own store (svr-net/eod-intraday: <EXCHANGE>/<SYMBOL>/<yyyy-mm>.json), apart from the rest so a
+// scan fetches only its market's exchanges: its clone INTRADAY_CLONE (else the cache's eod-intraday.git), INTRADAY_URL
+// another remote (the checks' stand-in).
+inline eod::git::Bare& barsClone() {
+  static eod::git::Bare b(env("INTRADAY_CLONE", (fs::path(cacheRoot()) / "eod-intraday.git").string()),
+                          env("INTRADAY_URL", "https://github.com/svr-net/eod-intraday.git"), std::stoll(env("EOD_FRESH", "30")));
+  return b;
+}
+// One file of the 5-minute bars' store (none: not there).
+inline std::optional<std::string> getBars(const std::string& path) {
+  const auto g = barsClone().get(path);
+  if (!g.stale.empty()) std::cerr << "bridge: 5-minute store " << path << ": " << g.stale << "; the clone's copy is used" << std::endl;
+  return g.body;
+}
+// Several files of the 5-minute bars' store in one commit, pushed.
+inline void putBars(const std::vector<std::pair<std::string, std::optional<std::string>>>& files, const std::string& message) { barsClone().put(files, message); }
 
 // One file of the store.
 inline Read read(const std::string& path) {

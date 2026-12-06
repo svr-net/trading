@@ -1,5 +1,5 @@
 {
- "about": "5-minute bars backfilled from IBKR into svr-net/eod (intraday/<EXCHANGE>/<SYMBOL>/<yyyy-mm>.json): the real bars the scans replay the trades on and the intraday learning reads. The IBKR gateway workflow sends each market's list to the bridge (POST /intraday) at each session's start; months already held are skipped. UK: the shares trading at least 100,000 a day (the model's candidates: minvalue), most traded first (3 Dec 2026, from IBKR's daily bars). EU: Amsterdam and Xetra, three years.",
+ "about": "5-minute bars backfilled from IBKR into their own store svr-net/eod-intraday (<EXCHANGE>/<SYMBOL>/<yyyy-mm>.json; a scan fetches only its exchanges): the real bars the scans replay the trades on and the intraday learning reads. The IBKR gateway workflow sends each market's list to the bridge (POST /intraday) at each session's start; months already held are skipped. UK: the shares trading at least 100,000 a day (the model's candidates: minvalue), most traded first (3 Dec 2026, from IBKR's daily bars). EU: Amsterdam and Xetra, three years.",
  "markets": {
   "UK": {
    "days": 756,

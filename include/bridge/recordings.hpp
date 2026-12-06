@@ -1,5 +1,5 @@
 // IBKR's bars into the store: each market's daily bars (the orders file's pool,
-// kept a file a month at ibkr/<MARKET>/daily/), and the 5-minute bars (intraday/<EXCHANGE>/<SYMBOL>/<yyyy-MM>.json: a
+// kept a file a month at ibkr/<MARKET>/daily/), and the 5-minute bars (their own store svr-net/eod-intraday, <EXCHANGE>/<SYMBOL>/<yyyy-MM>.json: a
 // share's months in one commit), with IBKR's pacing shared by every fetch: BARS_PARALLEL requests at once, BARS_GAP
 // seconds between two requests' starts (a pacing error doubles it, at most 12; clean answers bring it back), the 5-minute
 // bars INTRADAY_SPAN sessions a request (walkBack). A fetch waits while a step holds the gateway (Pause). Also the IBKR
@@ -313,7 +313,7 @@ inline DayRows byDay(const std::vector<Bar>& bars) {
 // running now, held when the store has any of its days (a backfill leaves its newest days to the day's fetch).
 inline bool haveMonth(const std::string& dir, const std::string& month, bool current = false) {
   try {
-    const auto b = store::get(dir + month + ".json");
+    const auto b = store::getBars(dir + month + ".json");
     if (!b || b->empty()) return false;
     const ojson j = ojson::parse(*b);
     if (!j.contains("days") || !j["days"].is_object() || j["days"].empty()) return false;
@@ -429,7 +429,7 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
       const std::string ex = colon != std::string::npos ? t.substr(0, colon) : market == "UK" ? "LSE" : (q.primaryExchange.empty() ? q.exchange : q.primaryExchange);
       std::string sym = colon != std::string::npos ? t.substr(colon + 1) : t;
       std::replace(sym.begin(), sym.end(), ' ', '.');
-      const std::string dir = "intraday/" + ex + "/" + sym + "/";
+      const std::string dir = ex + "/" + sym + "/";
       const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
       const std::string thisMonth = std::format("{:%Y-%m}", now);
       const auto held = [&](const std::string& mo) { return mo < thisMonth ? haveMonth(dir, mo) : backfill && haveMonth(dir, mo, true); };
@@ -456,10 +456,10 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
       std::vector<std::pair<std::string, std::optional<std::string>>> out;
       for (const auto& [mo, ds] : months) {
         const std::string path = dir + mo + ".json";
-        out.emplace_back(path, mergeMonth(store::get(path), ds));
+        out.emplace_back(path, mergeMonth(store::getBars(path), ds));
       }
       try {
-        store::putAll(out, market + " 5-minute bars " + sym + " (" + std::to_string(out.size()) + " months)");
+        store::putBars(out, market + " 5-minute bars " + sym + " (" + std::to_string(out.size()) + " months)");
         files += int(out.size());
       } catch (const std::exception& e) {
         std::lock_guard<std::mutex> l(m);

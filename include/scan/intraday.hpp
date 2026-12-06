@@ -1,4 +1,4 @@
-// The intraday rule: the backtest's trades replayed on their day's 5-minute bars (svr-net/eod intraday/<EXCHANGE>/
+// The intraday rule: the backtest's trades replayed on their day's 5-minute bars (their own store svr-net/eod-intraday: <EXCHANGE>/
 // <SYMBOL>/<yyyy-mm>.json), and the 5-minute rule that does best on them after costs, learnt walk-forward. The bridge's
 // 5-minute checks apply the same rule (the orders file's "intraday"), so the backtest and the live trades agree.
 //

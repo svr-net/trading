@@ -93,7 +93,7 @@ jobs:
           stop=$((now + 340 * 60)); [ "$stop" -gt "$end" ] && stop=$end
           echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$stop" >> "$GITHUB_OUTPUT"
           echo "running until $(TZ=Europe/London date -d @$stop +%H:%M) London"
-      # The store's clone (eod_git: a bare clone of svr-net/eod, about 660 MB) kept between runs in the Actions cache: a
+      # The stores' clones (bare: svr-net/eod, and the 5-minute bars' svr-net/eod-intraday) kept between runs in the Actions cache: a
       # run fetches only what is new instead of cloning it all. One copy a day (eod-git-<date>); the newest restored.
       - name: The day's key for the store's clone
         if: steps.t.outputs.go
@@ -121,13 +121,16 @@ jobs:
           set -eu
           key=$(openssl rand -hex 16); echo "::add-mask::$key"; echo "KEY=$key" >> "$GITHUB_ENV"
           mkdir -p history eodgit
-          # fetches into a kept clone add the files' older versions (libgit2 collects no garbage): past 1.5 GB, cloned afresh
-          [ "$(du -sm eodgit | cut -f1)" -gt 1500 ] && { echo "the store's clone grew past 1.5 GB: cloned afresh"; sudo rm -rf eodgit; mkdir -p eodgit; }
+          # fetches into a kept clone add the files' older versions (libgit2 collects no garbage): the store's past 1.5 GB,
+          # the 5-minute store's (svr-net/eod-intraday) past 4 GB, cloned afresh
+          [ -d eodgit/eod.git ] && [ "$(du -sm eodgit/eod.git | cut -f1)" -gt 1500 ] && { echo "the store's clone grew past 1.5 GB: cloned afresh"; sudo rm -rf eodgit/eod.git; }
+          [ -d eodgit/eod-intraday.git ] && [ "$(du -sm eodgit/eod-intraday.git | cut -f1)" -gt 4000 ] && { echo "the 5-minute store's clone grew past 4 GB: cloned afresh"; sudo rm -rf eodgit/eod-intraday.git; }
           sudo chown -R 1000:1000 eodgit  # the bridge's user writes the clone
           echo "the store's clone: $([ -d eodgit/eod.git ] && echo "restored ($(du -sh eodgit | cut -f1)), fetched for what is new" || echo "none kept: cloned at the bridge's first read")"
           docker run -d --name ibkr -e TWS_USERID -e TWS_PASSWORD -e TRADING_MODE=paper -e BRIDGE_KEY="$key" -e EOD_TOKEN \
             -e AUTO_MARKETS="$AUTO" -e TZ=Europe/London -e BARS_GAP="${BARS_GAP:-2.5}" -e BARS_PARALLEL="${BARS_PARALLEL:-4}" \
-            -v "$PWD/history:/data/history" -v "$PWD/eodgit:/data/eodgit" -e EOD_CLONE=/data/eodgit/eod.git ghcr.io/svr-net/trading-ibkr:latest > /dev/null
+            -v "$PWD/history:/data/history" -v "$PWD/eodgit:/data/eodgit" -e EOD_CLONE=/data/eodgit/eod.git \
+            -e INTRADAY_CLONE=/data/eodgit/eod-intraday.git ghcr.io/svr-net/trading-ibkr:latest > /dev/null
           # logged in: IBKR itself answers with the account's values (the gateway's port opens before the login ends)
           for i in $(seq 1 48); do
             n=$(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 30 -H "X-Bridge-Key: $key" http://bridge/portfolio | jq '(.account // {}) | length' 2>/dev/null || echo 0)
