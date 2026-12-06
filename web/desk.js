@@ -2,7 +2,7 @@
 // bridge's records in svr-net/eod (bridge/cloud/: the account, each market's day, the runs and the history), published
 // with the page (store/, eod.js): no key in the browser. The next session's trades and their chances come from the
 // page's published results (data/<market>.json, no prices); the positions held under their bracket from the bridge's state.
-import { eodJson, eodLines, runs, ago, pill } from './eod.js?v=4';
+import { eodJson, runs, ago, pill } from './eod.js?v=5';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 // Each market's regular session in its own time zone (the bridge trades the opening and the closing auction).
@@ -363,63 +363,28 @@ async function refreshHistory() {
   try { histData = await readHistory(); } catch (e) { $('hist-summary').textContent = `History not available: ${e.message}`; return; }
   renderHistory();
 }
-// The history by day and market, newest first: the bridge's on GitHub Actions (bridge/cloud/history.jsonl) after the
-// bridge's state (bridge/state.json), a newer record of the same kind replacing an older one.
-async function readHistory() {
-  const lines = [];
-  const nas = await eodJson('bridge/state.json').catch(() => null);
-  const old = nas?.files?.['history.jsonl'];
-  if (old) for (const l of old.split('\n')) { try { if (l.trim()) lines.push(JSON.parse(l)); } catch { /* skipped */ } }
-  lines.push(...await eodLines('bridge/cloud/history.jsonl'));
-  const days = new Map();
-  for (const r of lines) {
-    if (!r.date || !r.market) continue;
-    const k = `${r.date} ${r.market}`;
-    if (!days.has(k)) days.set(k, { date: r.date, market: r.market, orders: [], trades: [], model: [] });
-    const d = days.get(k);
-    if (r.kind === 'placed') d.orders = r.orders || [];
-    else if (r.kind === 'result') d.trades = r.trades || [];
-    else if (r.kind === 'model') d.model = r.trades || [];
-  }
-  return { days: [...days.values()].sort((a, b) => (a.date === b.date ? (a.market < b.market ? 1 : -1) : a.date < b.date ? 1 : -1)) };
-}
+// The history, ready to show (store/desk/history.json: the bridge's records merged by day and market by the C++
+// tools when the page is published); the page only formats it.
+const readHistory = async () => (await eodJson('desk/history.json')) || {};
 function renderHistory() {
   const box = $('hist-days');
   box.replaceChildren();
   if (!histData) return;
-  const m = state.market;
-  const ratio = (a, b) => { const r = a / b; const s = [1, 0.01, 100].reduce((p, x) => (Math.abs(Math.log(r / x)) < Math.abs(Math.log(r / p)) ? x : p), 1); return r / s; };
-  const perDay = {};
-  let n = 0, wins = 0, placed = 0;
-  const total = {};
-  for (const d of (histData.days || []).filter((x) => x.market === m && x.date)) {
-    const day = (perDay[d.date] = perDay[d.date] || { rows: [], orders: 0, bought: 0, pnl: {} });
-    day.orders += d.orders.length; placed += d.orders.length;
-    const traded = Object.fromEntries(d.trades.map((t) => [code(t.ticker), t]));
-    const model = Object.fromEntries((d.model || []).map((t) => [code(t.ticker), t]));
-    const reported = d.trades.length > 0 || (d.model || []).length > 0;
-    for (const name of new Set([...d.orders.map((o) => code(o.ticker)), ...Object.keys(traded)])) {
-      const t = traded[name], mo = model[name], filled = t && t.bought > 0;
-      if (filled) { n += 1; if (t.ret > 0) wins += 1; day.bought += 1; day.pnl[t.currency] = (day.pnl[t.currency] || 0) + t.pnl; total[t.currency] = (total[t.currency] || 0) + t.pnl; }
-      const gap = filled && mo && mo.filled > 0 ? ratio(t.buy, mo.entry) - 1 : null;
-      const modelSays = mo ? (mo.filled > 0 ? pct(mo.ret, 2) : 'no buy') : '';
-      const yours = filled && t.ret != null ? pct(t.ret, 2) : filled ? 'open' : reported ? 'no buy' : 'waiting';
-      day.rows.push([[name], [`${yours}${modelSays ? ` (model ${modelSays})` : ''}`, `num ${filled && t.ret != null ? tone(t.ret) : ''}`],
-        [gap == null ? '' : pct(gap, 2), `num ${gap == null ? '' : gap <= 0 ? 'pos' : 'neg'}`],
-        [filled ? `${signed(t.pnl)} (fees ${num(t.commission)})` : '', `num ${filled ? tone(t.pnl) : ''}`]]);
-    }
-  }
-  const dates = Object.keys(perDay).filter((x) => perDay[x].orders > 0 || perDay[x].bought > 0).sort().reverse();
-  const money = (o) => Object.entries(o).map(([c, v]) => `${signed(v)} ${c}`).join(', ');
-  $('hist-summary').textContent = dates.length ? `${dates.length} trading days · ${placed} orders · ${n} bought · ${n ? Math.round(100 * wins / n) : 0}% of them gained · total ${money(total) || '0'}` : 'Nothing yet: each trading day with an order appears here once it is over.';
-  for (const date of dates) {
-    const day = perDay[date], tot = Object.values(day.pnl).reduce((a, b) => a + b, 0);
+  const h = histData[state.market] || { days: [], orders: 0, bought: 0, gained: 0, total: {} };
+  const money = (o) => Object.entries(o || {}).map(([c, v]) => `${signed(v)} ${c}`).join(', ');
+  const ret = (r) => (r.state === 'closed' ? pct(r.ret, 2) : r.state === 'open' ? 'open' : r.state);
+  const model = (r) => (r.model == null ? '' : ` (model ${typeof r.model === 'number' ? pct(r.model, 2) : r.model})`);
+  $('hist-summary').textContent = h.days.length ? `${h.days.length} trading days · ${h.orders} orders · ${h.bought} bought · ${Math.round(100 * h.gained)}% of them gained · total ${money(h.total) || '0'}` : 'Nothing yet: each trading day with an order appears here once it is over.';
+  for (const day of h.days) {
     const f = el('details'), s = el('summary');
-    s.append(el('span', new Date(`${date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }), 'when'),
-      el('span', `${day.orders} order${day.orders === 1 ? '' : 's'} · ${day.bought} bought`, 'cnt'), el('span', money(day.pnl) || '–', `money ${tone(tot)}`));
+    s.append(el('span', new Date(`${day.date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }), 'when'),
+      el('span', `${day.orders} order${day.orders === 1 ? '' : 's'} · ${day.bought} bought`, 'cnt'), el('span', money(day.pnl) || '–', `money ${tone(day.net)}`));
     const wrap = el('div', null, 'table-scroll'), t = el('table');
     wrap.append(t);
-    table(t, [['Share'], ['Return (model)', 'num'], ['Paid vs model', 'num'], ['Profit (fees)', 'num']], day.rows, '');
+    table(t, [['Share'], ['Return (model)', 'num'], ['Paid vs model', 'num'], ['Profit (fees)', 'num']], day.rows.map((r) => [[r.share],
+      [`${ret(r)}${model(r)}`, `num ${r.state === 'closed' ? tone(r.ret) : ''}`],
+      [r.gap == null ? '' : pct(r.gap, 2), `num ${r.gap == null ? '' : r.gap <= 0 ? 'pos' : 'neg'}`],
+      [r.pnl == null ? '' : `${signed(r.pnl)} (fees ${num(r.commission)})`, `num ${r.pnl == null ? '' : tone(r.pnl)}`]]), '');
     f.append(s, wrap);
     box.append(f);
   }

@@ -5,8 +5,9 @@ name: Pages
 # The data is the bridge's records in the private store svr-net/eod, read with the EOD_TOKEN secret and published
 # under store/ for the page to read without a key. Only what the page shows, and no price series (the data licence):
 #   bridge/cloud/            the account, each market's day, the runs, the Actions minutes
-#   bridge/state.json        only the order history and the hold books (holds-<MARKET>.json: the positions held
-#                            under their bracket)
+#   bridge/state.json        only the hold books (holds-<MARKET>.json: the positions held under their bracket)
+#   desk/history.json        each market's history by day, ready to show (the C++ tools' ofm_scan desk, from the
+#                            bridge's records)
 #   charts/<MARKET>.json     the shares on the desk (positions, held, today's, the next session's
 #                            orders): their last 90 daily bars as moves from the last close (no prices)
 on:
@@ -47,6 +48,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/ofm-tools
       - name: The desk's data from svr-net/eod
         env:
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
@@ -56,9 +58,13 @@ jobs:
           # only these paths' contents from the store (a sparse, blobless clone)
           git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod
           git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json
-          mkdir -p site/store/bridge
+          mkdir -p site/store/bridge site/store/desk
           cp -r eod/bridge/cloud site/store/bridge/
-          jq '{files: (.files // {} | with_entries(select(.key == "history.jsonl" or (.key | test("^holds-[A-Z]+\\.json$")))))}' \
+          # the history ready to show, worked out by the C++ tools from the bridge's records (the page only formats it)
+          ofm ofm_scan desk eod
+          cp eod/desk/history.json site/store/desk/history.json
+          rm -f site/store/bridge/cloud/history.jsonl
+          jq '{files: (.files // {} | with_entries(select(.key | test("^holds-[A-Z]+\\.json$"))))}' \
             eod/bridge/state.json > site/store/bridge/state.json
           # the desk's charts: from the last five months of each market's IBKR daily bars
           months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)

@@ -12,8 +12,6 @@ export async function eod(path) {
   return r.text();
 }
 export const eodJson = async (path) => { const t = await eod(path); return t == null ? null : JSON.parse(t); };
-export const eodLines = async (path) => ((await eod(path)) || '').split('\n').filter((l) => l.trim())
-  .map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
 
 // The bridge's runs, newest first (bridge/cloud/runs.json); null when not read.
 export const runs = async () => (await eodJson('bridge/cloud/runs.json')) || [];

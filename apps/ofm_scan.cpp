@@ -14,6 +14,8 @@
 //   ofm_scan mail  report/ofm.json web/data/track.json [--print] the daily report by SMTP (SMTP_SERVER, SMTP_PORT,
 //                  SMTP_USERNAME, SMTP_PASSWORD, MAIL_TO, MAIL_FROM); without SMTP_SERVER printed, nothing sent
 //   ofm_scan index report/strategies.json web/data/strategies.json   the market's entry in the page's index
+//   ofm_scan desk  STORE   the desk's history, ready to show: STORE/desk/history.json from the bridge's records published
+//                  with the page (STORE/bridge/state.json's history.jsonl, then STORE/bridge/cloud/history.jsonl)
 //   ofm_scan test  the money split's checks
 #include <fcntl.h>
 #include <signal.h>
@@ -30,6 +32,7 @@
 #include <thread>
 #include <random>
 #include <regex>
+#include <optional>
 #include <set>
 
 #include "eod/common.hpp"
@@ -1090,6 +1093,132 @@ int cmdIndex(const std::vector<std::string>& a) {  // the market's entry in the 
 
 // ------------------------------------------------------------------ test
 
+// ------------------------------------------------------------------ the desk's history (the page only shows it)
+
+// A share's code as the desk shows it: the symbol without its exchange, a space as a dot (BT A -> BT.A).
+std::string deskCode(const std::string& t) {
+  std::string c = t.substr(t.find(':') == std::string::npos ? 0 : t.find(':') + 1);
+  if (const auto sp = c.find(' '); sp != std::string::npos) c[sp] = '.';
+  return c;
+}
+
+// The bridge's records (one JSON object a line, oldest first) by market and day: each day's orders placed, trades
+// made and the model's trades (a later record of a kind replacing an earlier one); per market, the days with an order
+// or a buy, newest first, each share's row (its return, the model's, the price paid against the model's, its profit
+// and fees) and the totals. The page formats and shows it: nothing is worked out there.
+ojson deskHistory(const std::vector<ojson>& lines) {
+  struct Day {
+    ojson orders = ojson::array(), trades = ojson::array(), model = ojson::array();
+  };
+  std::map<std::string, std::map<std::string, Day>> by;  // market -> date -> its records
+  for (const auto& r : lines) {
+    if (!r.is_object() || !r.contains("date") || !r.contains("market") || !r["date"].is_string() || !r["market"].is_string()) continue;
+    const std::string date = r["date"], market = r["market"], kind = r.value("kind", std::string());
+    if (date.empty() || market.empty()) continue;
+    Day& d = by[market][date];
+    if (kind == "placed") d.orders = r.contains("orders") && r["orders"].is_array() ? r["orders"] : ojson::array();
+    else if (kind == "result") d.trades = r.contains("trades") && r["trades"].is_array() ? r["trades"] : ojson::array();
+    else if (kind == "model") d.model = r.contains("trades") && r["trades"].is_array() ? r["trades"] : ojson::array();
+  }
+  // a price paid against the model's: the ratio in the same unit (pence against pounds: the nearest of 1, 0.01, 100)
+  const auto ratio = [](double a, double b) {
+    const double r = a / b;
+    double best = 1;
+    for (double x : {1.0, 0.01, 100.0})
+      if (std::abs(std::log(r / x)) < std::abs(std::log(r / best))) best = x;
+    return r / best;
+  };
+  const auto num = [](const ojson& o, const char* k) { return o.contains(k) && o[k].is_number() ? std::optional<double>(o[k].get<double>()) : std::nullopt; };
+  ojson out = ojson::object();
+  for (const auto& [market, days] : by) {
+    std::size_t n = 0, wins = 0, placed = 0;
+    std::map<std::string, double> total;
+    ojson list = ojson::array();
+    for (auto it = days.rbegin(); it != days.rend(); ++it) {
+      const Day& d = it->second;
+      std::map<std::string, const ojson*> traded, model;
+      for (const auto& t : d.trades)
+        if (t.contains("ticker") && t["ticker"].is_string()) traded[deskCode(t["ticker"])] = &t;
+      for (const auto& t : d.model)
+        if (t.contains("ticker") && t["ticker"].is_string()) model[deskCode(t["ticker"])] = &t;
+      const bool reported = !d.trades.empty() || !d.model.empty();
+      std::vector<std::string> names;  // the orders' shares, then any other share traded
+      std::set<std::string> seen;
+      for (const auto& o : d.orders)
+        if (o.contains("ticker") && o["ticker"].is_string() && seen.insert(deskCode(o["ticker"])).second) names.push_back(deskCode(o["ticker"]));
+      for (const auto& t : d.trades)
+        if (t.contains("ticker") && t["ticker"].is_string() && seen.insert(deskCode(t["ticker"])).second) names.push_back(deskCode(t["ticker"]));
+      std::size_t bought = 0;
+      std::map<std::string, double> pnl;
+      ojson rows = ojson::array();
+      for (const auto& name : names) {
+        const ojson* t = traded.count(name) ? traded[name] : nullptr;
+        const ojson* mo = model.count(name) ? model[name] : nullptr;
+        const bool filled = t && num(*t, "bought").value_or(0) > 0;
+        ojson row{{"share", name}};
+        if (filled) {
+          ++n, ++bought;
+          const auto ret = num(*t, "ret");
+          if (ret && *ret > 0) ++wins;
+          const std::string cur = t->value("currency", std::string());
+          const double p = num(*t, "pnl").value_or(0);
+          pnl[cur] += p, total[cur] += p;
+          row["state"] = ret ? "closed" : "open";
+          if (ret) row["ret"] = *ret;
+          row["pnl"] = p, row["commission"] = num(*t, "commission").value_or(0), row["currency"] = cur;
+        } else {
+          row["state"] = reported ? "no buy" : "waiting";
+        }
+        if (mo) {
+          const bool mf = num(*mo, "filled").value_or(0) > 0;
+          row["model"] = mf ? ojson(num(*mo, "ret").value_or(0)) : ojson("no buy");
+          const auto buy = t ? num(*t, "buy") : std::nullopt, entry = num(*mo, "entry");
+          if (filled && mf && buy && entry && *entry > 0) row["gap"] = ratio(*buy, *entry) - 1;
+        }
+        rows.push_back(row);
+      }
+      placed += d.orders.size();
+      if (d.orders.empty() && bought == 0) continue;  // a day without an order or a buy is not shown
+      double all = 0;
+      ojson pj = ojson::object();
+      for (const auto& [c, v] : pnl) pj[c] = v, all += v;
+      list.push_back({{"date", it->first}, {"orders", d.orders.size()}, {"bought", bought}, {"pnl", pj}, {"net", all}, {"rows", rows}});
+    }
+    ojson tj = ojson::object();
+    for (const auto& [c, v] : total) tj[c] = v;
+    out[market] = {{"days", list}, {"orders", placed}, {"bought", n}, {"gained", n ? double(wins) / double(n) : 0.0}, {"total", tj}};
+  }
+  return out;
+}
+
+std::vector<ojson> jsonLines(const std::string& text) {
+  std::vector<ojson> v;
+  std::istringstream in(text);
+  for (std::string l; std::getline(in, l);) {
+    if (l.find_first_not_of(" \t\r") == std::string::npos) continue;
+    try {
+      v.push_back(ojson::parse(l));
+    } catch (...) {
+    }
+  }
+  return v;
+}
+
+int cmdDesk(const std::vector<std::string>& a) {
+  if (a.size() < 2) die("desk STORE");
+  const std::string store = a[1];
+  std::vector<ojson> lines;
+  ojson st;
+  if (tryOJson(store + "/bridge/state.json", st) && st.contains("files") && st["files"].contains("history.jsonl") && st["files"]["history.jsonl"].is_string())
+    lines = jsonLines(st["files"]["history.jsonl"].get<std::string>());
+  for (auto& x : jsonLines(fs::exists(store + "/bridge/cloud/history.jsonl") ? readFile(store + "/bridge/cloud/history.jsonl") : std::string())) lines.push_back(std::move(x));
+  fs::create_directories(store + "/desk");
+  const ojson h = deskHistory(lines);
+  writeFile(store + "/desk/history.json", h.dump());
+  for (auto it = h.begin(); it != h.end(); ++it) std::cout << "desk history " << it.key() << ": " << it.value()["days"].size() << " days\n";
+  return 0;
+}
+
 int cmdTest() {
   std::mt19937_64 rng(3);
   std::normal_distribution<double> z(0, 1);
@@ -1207,6 +1336,31 @@ int cmdTest() {
     check(L.rule.off(), "intraday: nothing to gain: the fixed bracket kept");
     std::cout << "intraday: the replay on known paths (stops, trails, cuts, a limit buy, the close); a rule learnt only when it clearly pays; OK\n";
   }
+  {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
+    const auto L = jsonLines(
+        R"({"kind":"placed","date":"2026-11-20","market":"UK","orders":[{"ticker":"LSE:BBB"},{"ticker":"LSE:BT A"}]})"
+        "\n"
+        R"({"kind":"result","date":"2026-11-20","market":"UK","trades":[{"ticker":"BBB","bought":5,"buy":120,"ret":0.02,"pnl":12,"currency":"GBP","commission":3}]})"
+        "\n"
+        R"({"kind":"model","date":"2026-11-20","market":"UK","trades":[{"ticker":"BBB","filled":1,"entry":1.2,"ret":0.015}]})"
+        "\n"
+        R"({"kind":"result","date":"2026-11-27","market":"UK","trades":[{"ticker":"AAA","bought":10,"buy":349.5,"ret":-0.01,"pnl":-35,"currency":"GBP","commission":3}]})"
+        "\n"
+        R"({"kind":"result","date":"2026-11-27","market":"UK","trades":[{"ticker":"AAA","bought":10,"buy":349.5,"ret":-0.02,"pnl":-70,"currency":"GBP","commission":3}]})"
+        "\n"
+        R"({"kind":"placed","date":"2026-11-28","market":"EU","orders":[]})"
+        "\n");
+    const ojson h = deskHistory(L);
+    const ojson& uk = h["UK"];
+    check(uk["days"].size() == 2 && uk["days"][0]["date"] == "2026-11-27" && uk["orders"] == 2 && uk["bought"] == 2 && uk["total"]["GBP"].get<double>() == -58.0,
+          "desk: the days newest first, a later record replacing an earlier one, the totals");
+    const ojson& dy = uk["days"][1];
+    check(dy["rows"].size() == 2 && dy["rows"][0]["share"] == "BBB" && std::fabs(dy["rows"][0]["gap"].get<double>()) < 1e-12 && dy["rows"][1]["share"] == "BT.A" &&
+              dy["rows"][1]["state"] == "no buy" && dy["rows"][0]["model"].get<double>() == 0.015,
+          "desk: a day's rows (the price paid against the model's in the same unit, a share not bought)");
+    check(h["EU"]["days"].empty(), "desk: a day without an order or a buy is not shown");
+    std::cout << "desk: the history merged by day, newest first, ready to show; OK\n";
+  }
   return 0;
 }
 
@@ -1220,6 +1374,7 @@ int main(int argc, char** argv) {
     if (a[0] == "track") return cmdTrack(a);
     if (a[0] == "mail") return cmdMail(a);
     if (a[0] == "index") return cmdIndex(a);
+    if (a[0] == "desk") return cmdDesk(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());

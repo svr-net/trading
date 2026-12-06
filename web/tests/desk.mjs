@@ -1,7 +1,7 @@
 // Browser test of the trading desk (web/index.html) in headless Chromium against scripted data: node web/tests/desk.mjs
 // The desk's data is published with the page (store/: the bridge's records from svr-net/eod), read without a key: the
 // connection pill from the bridge's runs, the account's tiles and positions, a market's Today, the positions held under
-// their bracket, the history (the bridge's state copy and its records), an old day, and the data not reachable.
+// their bracket, the history (as the C++ tools publish it), an old day, and the data not reachable.
 // No page errors, no key asked for, and no request leaves for anywhere but this server.
 // Environment: PLAYWRIGHT_MODULE (path to playwright's index.mjs), CHROMIUM_PATH.
 import http from 'node:http';
@@ -29,10 +29,14 @@ const files = {
   'bridge/cloud/account.json': JSON.stringify({ at: now, account: { 'NetLiquidation:GBP': '10234.5', 'TotalCashValue:GBP': '6000', '$LEDGER-UnrealizedPnL:BASE': '15.25', '$LEDGER-UnrealizedPnL:EUR': '3' },
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }] }),
-  'bridge/state.json': JSON.stringify({ files: { 'history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-20', market: 'UK', trades: [{ ticker: 'BBB', bought: 5, buy: 120, ret: 0.02, pnl: 12, currency: 'GBP', commission: 3 }] })}\n`,
-    'holds-UK.json': JSON.stringify({ positions: { AAA: { conId: 1, qty: 10, entry: 349.5, since: '2026-12-02', closes: 1, days: 2, bracketTake: 372.1, bracketStop: 302.4 } } }) } }),
+  'bridge/state.json': JSON.stringify({ files: { 'holds-UK.json': JSON.stringify({ positions: { AAA: { conId: 1, qty: 10, entry: 349.5, since: '2026-12-02', closes: 1, days: 2, bracketTake: 372.1, bracketStop: 302.4 } } }) } }),
   'charts/UK.json': JSON.stringify({ AAA: [['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01], ['2026-12-01', -0.01, 0.01, -0.012, 0.0]] }),
-  'bridge/cloud/history.jsonl': `${JSON.stringify({ kind: 'result', date: '2026-11-27', market: 'UK', trades: [{ ticker: 'AAA', bought: 10, buy: 349.5, ret: -0.01, pnl: -35, currency: 'GBP', commission: 3 }] })}\n`,
+  // the history as the C++ tools publish it (ofm_scan desk, from the bridge's records: BBB's day in its state copy, AAA's in
+  // bridge/cloud/history.jsonl)
+  'desk/history.json': JSON.stringify({ UK: { days: [
+    { date: '2026-11-27', orders: 0, bought: 1, pnl: { GBP: -35 }, net: -35, rows: [{ share: 'AAA', state: 'closed', ret: -0.01, pnl: -35, commission: 3, currency: 'GBP' }] },
+    { date: '2026-11-20', orders: 0, bought: 1, pnl: { GBP: 12 }, net: 12, rows: [{ share: 'BBB', state: 'closed', ret: 0.02, pnl: 12, commission: 3, currency: 'GBP' }] }],
+  orders: 0, bought: 2, gained: 0.5, total: { GBP: -23 } } }),
 };
 const outside = [];
 
@@ -95,7 +99,7 @@ await step('another market (EU): nothing held there, and back', async () => {
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /AAA/.test(document.getElementById('held').textContent), null, { timeout: 10000 });
 });
-await step('the history: the bridge\'s state and its records', async () => {
+await step('the history, as the C++ tools publish it', async () => {
   await page.click('#menu-toggle');
   await page.click('.views button[data-view="history"]');
   await page.waitForFunction(() => document.querySelectorAll('#hist-days details').length === 2 && /2 trading days/.test(document.getElementById('hist-summary').textContent), null, { timeout: 15000 }).catch(async (e) => { throw new Error(`${e.message.split('\n')[0]}: ${await page.$eval('#hist-summary', (x) => x.textContent)}`); });
