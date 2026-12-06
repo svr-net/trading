@@ -65,6 +65,9 @@ class Ib : public Broker {
   std::vector<Bar> bars(const Share& s, const std::string& duration, int seconds);
   // The share's 5-minute bars (TRADES, regular hours) over `duration` to `end` ("" now; "yyyymmdd-hh:mm:ss" UTC).
   std::vector<Bar> intradayBars(const Share& s, const std::string& end, const std::string& duration, int seconds);
+  // The share's 5-minute quotes (BID_ASK, regular hours) over `duration` to now: each bar's open the time-averaged bid,
+  // its close the time-averaged ask (its high the highest ask, its low the lowest bid).
+  std::vector<Bar> quoteBars(const Share& s, const std::string& duration, int seconds);
   // The calling thread's last bars request's IBKR error (code: message), "" when it had bars.
   static std::string& barsError();
   // The free delayed quote (frozen when the market is shut): its fields by name, after up to `seconds`, once any of `want` has come.
@@ -92,7 +95,7 @@ class Ib : public Broker {
   std::unique_ptr<Impl> impl_;
   void open(const std::string& host, int port, int clientId);
   std::vector<Bar> history(const Share& s, const std::string& end, const std::string& duration, const std::string& size, int seconds,
-                           const std::string& what);
+                           const std::string& what, const std::string& show = "TRADES");
   Share qualifyOne(const Share& s);
   bool replace(int id);
 };

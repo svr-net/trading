@@ -43,6 +43,19 @@ int main() {
   const auto bd = rec::byDay(ib);
   expect(bd.size() == 2 && bd.at("2026-12-01").size() == 2 && bd.at("2026-12-01")[1][0] == "09:35" && bd.at("2026-12-01")[1][5] == 0.0 && bd.at("2026-12-01")[0][4] == 1.0,
          "IBKR's 5-minute bars by day: [time, high, low, close, open, volume], a zone or a double space read, no volume as 0");
+  {  // the quoted spreads: each bar's open the time-averaged bid, its close the time-averaged ask
+    const std::vector<Bar> q{{"20261204 08:00:00", 99, 102, 98, 101, 0},  {"20261204 08:05:00", 99.5, 101, 99, 100.5, 0}, {"20261204 08:10:00", 99.9, 100.5, 99.5, 100.1, 0},
+                             {"20261204 08:15:00", 99.95, 100.2, 99.9, 100.05, 0}, {"20261204 12:00:00", 99.95, 100.1, 99.9, 100.05, 0}, {"20261203 12:00:00", 0, 1, 0, 1, 0}};
+    const auto sp = rec::spreadsByDay(q);
+    const auto& d = sp.at("2026-12-04");
+    const double s0 = 2.0 / 100, s1 = 1.0 / 100, s2 = 0.2 / 100;
+    expect(sp.size() == 1 && d.bars == 5 && std::fabs(d.open - (s0 + s1 + s2) / 3) < 1e-12 && std::fabs(d.day - s2) < 1e-12,
+           "the quoted spreads: the first 15 minutes' mean and the session's median, a day without a bid left out");
+    const std::string held = "date,ticker,open,day,bars\n2026-12-03,AAA,0.01,0.005,100\n2026-12-04,AAA,0.9,0.9,1\n";
+    const auto mgd = rec::mergeSpreads(held, {{{"2026-12-04", "AAA"}, d}, {{"2026-12-04", "BBB"}, d}});
+    expect(mgd.rfind("date,ticker,open,day,bars\n2026-12-03,AAA,0.01,0.005,100\n2026-12-04,AAA,0.0106667,0.002,5\n2026-12-04,BBB,", 0) == 0,
+           "the spreads' month: a share's day measured again replaces the kept one, the others kept, by date then ticker");
+  }
   // the workers
   {
     std::atomic<int> sum{0};

@@ -570,13 +570,14 @@ std::string& Ib::barsError() {
   return e;
 }
 
-std::vector<Bar> Ib::history(const Share& s, const std::string& end, const std::string& duration, const std::string& size, int seconds, const std::string& what) {
+std::vector<Bar> Ib::history(const Share& s, const std::string& end, const std::string& duration, const std::string& size, int seconds, const std::string& what,
+                             const std::string& show) {
   auto& m = *impl_;
   const int id = ++m.reqIds;
   auto r = m.req(id);
   {
     std::lock_guard<std::mutex> g(m.sendM);
-    m.client.reqHistoricalData(id, contractOf(s), end, duration, size, "TRADES", 1, 1, false, TagValueListSPtr());
+    m.client.reqHistoricalData(id, contractOf(s), end, duration, size, show, 1, 1, false, TagValueListSPtr());
   }
   const bool ok = r->wait(seconds);
   m.drop(id);
@@ -595,6 +596,7 @@ std::vector<Bar> Ib::bars(const Share& s, const std::string& duration, int secon
 std::vector<Bar> Ib::intradayBars(const Share& s, const std::string& end, const std::string& duration, int seconds) {
   return history(s, end, duration, "5 mins", seconds, "5-minute bars");
 }
+std::vector<Bar> Ib::quoteBars(const Share& s, const std::string& duration, int seconds) { return history(s, "", duration, "5 mins", seconds, "5-minute quotes", "BID_ASK"); }
 
 int Ib::stream(const Share& s, const std::string& generic, int type) {
   auto& m = *impl_;

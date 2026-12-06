@@ -12,11 +12,13 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -476,6 +478,110 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
                                                  std::to_string(days) + " sessions), " + std::to_string(whole) + " already whole in the store, " +
                                                  std::to_string(files) + " month files kept, " + std::to_string(requests.load()) +
                                                  " requests of up to " + std::to_string(intradaySpan().load()) + " sessions" +
+                                                 (none > 0 ? "; none for " + std::to_string(none) + (w.empty() ? "" : " {" + w + "}") : "")};
+}
+
+// --- the quoted spreads: what a sale that crosses the spread pays (an opening reset, a stop, the checks' exits), from
+// IBKR's BID_ASK 5-minute bars (each bar's time-averaged bid as its open, its time-averaged ask as its close)
+struct DaySpread {
+  double open = NAN, day = NAN;  // the first 15 minutes' mean (an opening reset sells then), the session's median
+  int bars = 0;
+};
+// Each day's spread, as a fraction of the mid, from its quote bars.
+inline std::map<std::string, DaySpread> spreadsByDay(const std::vector<Bar>& bars) {
+  std::map<std::string, std::vector<std::pair<std::string, double>>> by;
+  for (const auto& b : bars) {
+    std::istringstream in(b.time);
+    std::string d, t;
+    in >> d >> t;
+    const double bid = b.open, ask = b.close;
+    if (d.size() != 8 || t.size() < 5 || !(bid > 0 && ask >= bid)) continue;
+    by[d.substr(0, 4) + "-" + d.substr(4, 2) + "-" + d.substr(6, 2)].emplace_back(t.substr(0, 5), (ask - bid) / ((ask + bid) / 2));
+  }
+  std::map<std::string, DaySpread> out;
+  for (auto& [day, v] : by) {
+    std::sort(v.begin(), v.end());
+    DaySpread s;
+    s.bars = int(v.size());
+    const std::size_t n0 = std::min<std::size_t>(3, v.size());
+    double o = 0;
+    for (std::size_t k = 0; k < n0; ++k) o += v[k].second;
+    s.open = o / double(n0);
+    std::vector<double> x;
+    for (const auto& p : v) x.push_back(p.second);
+    std::nth_element(x.begin(), x.begin() + long(x.size() / 2), x.end());
+    s.day = x[x.size() / 2];
+    out[day] = s;
+  }
+  return out;
+}
+// A month's spreads (spreads/<MARKET>/<yyyy-mm>.csv: date,ticker,open,day,bars; the store's, or none) with new ones
+// merged in: a share's day measured again replaces the kept one.
+inline std::string mergeSpreads(const std::optional<std::string>& old, const std::map<std::pair<std::string, std::string>, DaySpread>& rows) {
+  std::map<std::pair<std::string, std::string>, std::string> all;
+  if (old) {
+    std::istringstream in(*old);
+    std::string l;
+    std::getline(in, l);
+    while (std::getline(in, l)) {
+      if (!l.empty() && l.back() == '\r') l.pop_back();
+      const auto a = l.find(','), b = a == std::string::npos ? a : l.find(',', a + 1);
+      if (b != std::string::npos) all[{l.substr(0, a), l.substr(a + 1, b - a - 1)}] = l;
+    }
+  }
+  for (const auto& [k, sp] : rows) all[k] = std::format("{},{},{:.6g},{:.6g},{}", k.first, k.second, sp.open, sp.day, sp.bars);
+  std::string out = "date,ticker,open,day,bars\n";
+  for (const auto& [k, l] : all) out += l + "\n";
+  return out;
+}
+// The shares' quoted spreads over their last `sessions` sessions into the store (one request a share; the months
+// merged with the store's and written in one commit).
+inline Result spreads(const std::string& market, const std::vector<std::string>& tickers, int sessions, const std::function<void(const std::string&)>& progress = {}) {
+  Pause& p = pause();
+  while (p.on()) p.ack(true), sleepFor(2);
+  p.ack(false);
+  std::atomic<int> got{0}, none{0}, done{0};
+  std::mutex m;
+  std::map<std::string, int> why;
+  std::map<std::pair<std::string, std::string>, DaySpread> rows;
+  const int span = std::max(1, std::min(60, sessions));
+  try {
+    auto ib = Ib::connect(clientId(market) + 10);
+    parallel(tickers.size(), p, [&](std::size_t k) {
+      const std::string& t = tickers[k];
+      const Share q = ib->qualify(shareOf(t, market));
+      std::string reason;
+      std::map<std::string, DaySpread> days;
+      if (!q.valid()) reason = "not found at IBKR";
+      else {
+        days = spreadsByDay(pacedBars([&] { return ib->quoteBars(q, std::to_string(span) + " D", std::max(30, 90 * span / 20)); }));
+        if (days.empty()) reason = Ib::barsError().empty() ? "no quotes" : Ib::barsError().substr(0, 60);
+      }
+      std::lock_guard<std::mutex> l(m);
+      if (days.empty()) ++none, ++why[reason];
+      else ++got;
+      for (const auto& [d, sp] : days) rows[{d, t}] = sp;
+      if (progress && ++done % 25 == 0) progress(market + " spreads: " + std::to_string(done.load()) + " of " + std::to_string(tickers.size()) + " shares");
+    });
+  } catch (const std::exception& e) {
+    return {1, market + " spreads: " + e.what()};
+  }
+  std::map<std::string, std::map<std::pair<std::string, std::string>, DaySpread>> byMonth;
+  for (const auto& [k, sp] : rows) byMonth[k.first.substr(0, 7)][k] = sp;
+  std::vector<std::pair<std::string, std::optional<std::string>>> out;
+  for (const auto& [mo, rs] : byMonth) {
+    const std::string path = "spreads/" + market + "/" + mo + ".csv";
+    out.emplace_back(path, mergeSpreads(store::get(path), rs));
+  }
+  try {
+    if (!out.empty()) store::putAll(out, market + " quoted spreads from IBKR (" + std::to_string(got.load()) + " shares)");
+  } catch (const std::exception& e) {
+    return {1, market + " spreads: the store: " + std::string(e.what())};
+  }
+  std::string w;
+  for (const auto& [k, v] : why) w += (w.empty() ? "" : ", ") + k + "=" + std::to_string(v);
+  return {got > 0 || tickers.empty() ? 0 : 1, market + " spreads: " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares (" + std::to_string(span) +
+                                                 " sessions), " + std::to_string(rows.size()) + " share-days, " + std::to_string(out.size()) + " month files" +
                                                  (none > 0 ? "; none for " + std::to_string(none) + (w.empty() ? "" : " {" + w + "}") : "")};
 }
 

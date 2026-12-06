@@ -24,6 +24,9 @@ on:
       bars:
         description: "Fetch these markets' daily bars now, for each market's whole share list (e.g. UK,EU,US,APAC,INDEX): a month back, one market after another; a 90-minute run at any time, no automatic trading"
         default: ''
+      spreads:
+        description: "Measure these markets' quoted spreads now (e.g. UK,EU): IBKR's bid/ask over the last 20 sessions for each market's whole pool, into svr-net/eod spreads/; a 90-minute run at any time, no automatic trading"
+        default: ''
       backfill:
         description: "Backfill these markets' 5-minute bars now (e.g. UK; config/intraday-backfill.json): a full run at any time, no automatic trading"
         default: ''
@@ -57,6 +60,7 @@ jobs:
       PLACE: ${{ inputs.place }}
       BACKFILL: ${{ inputs.backfill }}
       BARS: ${{ inputs.bars }}
+      SPREADS: ${{ inputs.spreads }}
     steps:
       - name: Inside the window?
         id: t
@@ -78,10 +82,10 @@ jobs:
             echo "BARS_GAP=1.2" >> "$GITHUB_ENV"; echo "BARS_PARALLEL=6" >> "$GITHUB_ENV"
             echo "backfill $BACKFILL: until $(TZ=Europe/London date -d @$((now + 340 * 60)) +%H:%M) London, no automatic trading"; exit 0
           fi
-          if [ -n "$BARS" ] && [ -z "${{ github.event.schedule }}" ]; then  # the daily bars asked for: at any time, no automatic trading, 90 minutes
+          if { [ -n "$BARS" ] || [ -n "$SPREADS" ]; } && [ -z "${{ github.event.schedule }}" ]; then  # bars or spreads asked for: at any time, no automatic trading, 90 minutes
             echo "AUTO=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + 90 * 60))" >> "$GITHUB_OUTPUT"
             echo "BARS_GAP=1.2" >> "$GITHUB_ENV"; echo "BARS_PARALLEL=6" >> "$GITHUB_ENV"
-            echo "daily bars $BARS: until $(TZ=Europe/London date -d @$((now + 90 * 60)) +%H:%M) London, no automatic trading"; exit 0
+            echo "${BARS:+daily bars $BARS }${SPREADS:+spreads $SPREADS }: until $(TZ=Europe/London date -d @$((now + 90 * 60)) +%H:%M) London, no automatic trading"; exit 0
           fi
           # the night window (APAC's session, its close, its report and bars): 22:15 to 06:00 UTC, on Sydney's weekdays
           hm=$(date -u +%H%M)
@@ -166,6 +170,10 @@ jobs:
               ms=$(printf '%s' "$BARS" | tr 'a-z ' 'A-Z,' | jq -R -c 'split(",") | map(select(. != ""))')
               echo "daily bars $BARS: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/bars -d "{\"market\": $(echo "$ms" | jq '.[0]'), \"markets\": $ms, \"daily\": true}" | jq -r '.log // .error')"
             fi
+            # spreads: the named markets' quoted spreads now (their whole pools, the last 20 sessions)
+            for M in $(printf '%s' "$SPREADS" | tr 'a-z,' 'A-Z '); do
+              echo "spreads $M: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/spreads -d "{\"market\": \"$M\", \"days\": 20, \"pool\": true}" | jq -r '.log // .error')"
+            done
             # The 5-minute backfill (config/intraday-backfill.json): each market's shares, into svr-net/eod in the background;
             # months the store already holds are skipped, so the day's sessions share the work within IBKR's pacing.
             curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/intraday-backfill.json -o backfill.json 2>/dev/null &&

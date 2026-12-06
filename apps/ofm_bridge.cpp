@@ -120,7 +120,8 @@ class Bridge {
   std::map<std::string, sch::Attempt> attempts;  // "<MARKET> <step> <day>"
   std::set<std::string> running;                // "<MARKET> <step>"
   std::set<std::string> barsRunning;            // markets fetching the day's bars (the schedule's bars and intraday)
-  std::set<std::string> backfilling;            // a market's 5-minute backfill (one at a time; never holds back the day's)
+  std::set<std::string> backfilling;
+  std::set<std::string> spreading;  // a market's quoted spreads fetching (one at a time)            // a market's 5-minute backfill (one at a time; never holds back the day's)
   std::deque<Action> last;
   std::map<std::string, steady_clock::time_point> beats;
   std::map<std::string, std::pair<steady_clock::time_point, ojson>> trades;
@@ -546,6 +547,38 @@ class Bridge {
     }
   }
 
+  // the market's quoted spreads (IBKR's BID_ASK 5-minute bars) over its last `sessions` sessions: the shares given, the
+  // whole pool (the market's data), or else the day's (its orders and candidates); one fetch a market at a time
+  Done fetchSpreads(const std::string& m, int sessions, std::vector<std::string> list, bool wholePool) {
+    for (int i = 0; !claim(spreading, m); ++i) {
+      if (i >= 240) return {false, "waiting: the market's spreads fetching already"};
+      rec::sleepFor(30);
+    }
+    struct Release {
+      Bridge* b;
+      std::string m;
+      ~Release() { b->release(b->spreading, m); }
+    } released{this, m};
+    try {
+      if (list.empty()) {
+        const ojson bk = orders(m);
+        std::set<std::string> seen;
+        for (const char* k : wholePool ? std::vector<const char*>{"pool"} : std::vector<const char*>{"orders", "candidates"})
+          if (bk.contains(k) && bk[k].is_array())
+            for (const auto& o : bk[k]) {
+              const std::string t = o.is_string() ? o.get<std::string>() : o.is_object() && o.contains("ticker") ? o["ticker"].get<std::string>() : "";
+              if (!t.empty() && seen.insert(t).second) list.push_back(t);
+            }
+      }
+      if (list.empty()) return {true, m + " spreads: no shares to measure"};
+      rec::pause().clearIfFree();
+      const auto r = rec::spreads(m, list, sessions, [](const std::string& x) { err(x); });
+      return {r.code == 0, r.last};
+    } catch (const std::exception& e) {
+      return {false, m + " spreads: " + e.what()};
+    }
+  }
+
   // --- the background reads: the endpoints answer at once from the latest snapshot
   void readOnce(const std::string& name, std::function<void()> fn) {
     {
@@ -686,7 +719,12 @@ class Bridge {
         if (!d.ok && d.summary.find("162:") != std::string::npos) markDone(m, "bars");  // IBKR refusing the data: not asked again today
         return d;
       }, true);
-      else if (s == "intraday") job(m, s, [this, m] { return fetchIntraday(m, 1, {}); }, true);
+      else if (s == "intraday") job(m, s, [this, m] {
+        // the day's 5-minute bars, then the day's shares' quoted spreads (the last two sessions; a failure only said)
+        const Done d = fetchIntraday(m, 1, {});
+        const Done q = fetchSpreads(m, 2, {}, false);
+        return Done{d.ok, d.summary + "; " + (q.ok ? "" : "FAILED ") + q.summary};
+      }, true);
       else if (s == "leftovers") job(m, s, [this, m] { return sellLeftovers(m); }, true);
       else if (s == "place") job(m, s, [this, m] { return place(m); }, false);
       else if (s == "close") job(m, s, [this, m] { return closeMarket(m); }, true);
@@ -1067,6 +1105,22 @@ class Bridge {
       }).detach();
       return reply(202, {{"ok", true}, {"log", m + ": fetching " + std::to_string(nDays) + " sessions of 5-minute bars from IBKR in the background (" +
                                                    std::to_string(given.size()) + " shares)"}});
+    }
+    if (r.path == "/spreads") {
+      // the quoted spreads now: {"days": sessions (20), "pool": true for the market's whole pool (else the day's shares),
+      // "tickers": [...] these shares}
+      const int nDays = body.contains("days") && body["days"].is_number() ? std::max(1, std::min(60, body["days"].get<int>())) : 20;
+      const bool pool = body.value("pool", false);
+      std::vector<std::string> given;
+      if (body.contains("tickers") && body["tickers"].is_array())
+        for (const auto& t : body["tickers"])
+          if (t.is_string() && !t.get<std::string>().empty()) given.push_back(t.get<std::string>());
+      std::thread([this, m, nDays, given, pool] {
+        const Done d = fetchSpreads(m, nDays, given, pool);
+        log(m, "spreads", d.ok, d.summary);
+      }).detach();
+      return reply(202, {{"ok", true}, {"log", m + ": fetching " + std::to_string(nDays) + " sessions of quoted spreads from IBKR in the background (" +
+                                                   (given.empty() ? std::string(pool ? "the whole pool" : "the day's shares") : std::to_string(given.size()) + " shares") + ")"}});
     }
     if (r.path == "/test-order") {
       const ojson t = testOrder(m);
