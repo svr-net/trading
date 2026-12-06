@@ -30,13 +30,11 @@ on:
       repeat:
         description: "With backfill: this many more backfill runs after this one, each started by the one before as it ends (0: none)"
         default: '0'
-  # The automatic days are paused while the 5-minute backfill has IBKR to itself (4 Dec 2026, a paper account). To trade
-  # again, put back:
-  #   schedule:
-  #     - cron: '50 5,6,11,16 * * 1-5'   # UTC: the first job at 06:50 London (summer or winter), the next ones queued behind it
-  #     # the night (APAC: Sydney 10:00-16:00 is about 23:00-05:00 UTC): 22:20 and 04:05 UTC, to 06:00 UTC
-  #     - cron: '20 22 * * 0-4'
-  #     - cron: '5 4 * * 1-5'
+  schedule:
+    - cron: '50 5,6,11,16 * * 1-5'   # UTC: the first job at 06:50 London (summer or winter), the next ones queued behind it
+    # the night (APAC: Sydney 10:00-16:00 is about 23:00-05:00 UTC): 22:20 and 04:05 UTC, to 06:00 UTC
+    - cron: '20 22 * * 0-4'
+    - cron: '5 4 * * 1-5'
 permissions:
   contents: read
   packages: read
@@ -268,7 +266,8 @@ jobs:
             jq '[.workflow_runs[] | select(.run_started_at and .updated_at) | ((.updated_at | fromdate) - (.run_started_at | fromdate)) / 60] | add // 0 | floor')
           echo "IBKR gateway: $mins minutes of GitHub Actions since $since (free for a public repository)" | tee -a "$GITHUB_STEP_SUMMARY"
           # (bridge/cloud/usage.json: written in the day's rounds, through the bridge's libgit2 clone)
-      # A backfill run with repeat > 0 starts the next one as it ends (queued behind it: one gateway run at a time).
+      # A backfill run with repeat > 0 starts the next one as it ends (queued behind it: one gateway run at a time), only
+      # while the automatic buying is off (config/buys.json): trading days have the gateway first.
       - name: The next backfill run
         if: ${{ always() && inputs.backfill != '' && inputs.repeat != '' && inputs.repeat != '0' }}
         env:
@@ -277,5 +276,8 @@ jobs:
           REPEAT: ${{ inputs.repeat }}
         run: |
           n=$((REPEAT - 1))
+          if curl -fsS --max-time 30 "https://raw.githubusercontent.com/${{ github.repository }}/main/config/buys.json" | jq -e '.buys == true' > /dev/null; then
+            echo "the automatic buying is on: no further backfill run (the trading days have the gateway)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
           gh api -X POST "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/dispatches" -f ref=main -f "inputs[backfill]=$BACKFILL" -f "inputs[repeat]=$n" &&
             echo "the next backfill of $BACKFILL started ($n more after it)" | tee -a "$GITHUB_STEP_SUMMARY"
