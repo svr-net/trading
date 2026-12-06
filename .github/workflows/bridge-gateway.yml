@@ -22,7 +22,7 @@ on:
         description: "Sell these whole positions at the next price, any market (symbols, comma separated, e.g. ALK,STZ): a short run at any time, no automatic trading"
         default: ''
       bars:
-        description: "Fetch these markets' daily bars now, for each market's whole share list (e.g. UK,EU,US,APAC,INDEX): a month back, one market after another, in a normal run"
+        description: "Fetch these markets' daily bars now, for each market's whole share list (e.g. UK,EU,US,APAC,INDEX): a month back, one market after another; a 90-minute run at any time, no automatic trading"
         default: ''
       backfill:
         description: "Backfill these markets' 5-minute bars now (e.g. UK; config/intraday-backfill.json): a full run at any time, no automatic trading"
@@ -77,6 +77,11 @@ jobs:
             # doubles the gap again by itself, include/bridge/recordings.hpp)
             echo "BARS_GAP=1.2" >> "$GITHUB_ENV"; echo "BARS_PARALLEL=6" >> "$GITHUB_ENV"
             echo "backfill $BACKFILL: until $(TZ=Europe/London date -d @$((now + 340 * 60)) +%H:%M) London, no automatic trading"; exit 0
+          fi
+          if [ -n "$BARS" ] && [ -z "${{ github.event.schedule }}" ]; then  # the daily bars asked for: at any time, no automatic trading, 90 minutes
+            echo "AUTO=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + 90 * 60))" >> "$GITHUB_OUTPUT"
+            echo "BARS_GAP=1.2" >> "$GITHUB_ENV"; echo "BARS_PARALLEL=6" >> "$GITHUB_ENV"
+            echo "daily bars $BARS: until $(TZ=Europe/London date -d @$((now + 90 * 60)) +%H:%M) London, no automatic trading"; exit 0
           fi
           # the night window (APAC's session, its close, its report and bars): 22:15 to 06:00 UTC, on Sydney's weekdays
           hm=$(date -u +%H%M)
