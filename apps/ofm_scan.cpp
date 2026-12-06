@@ -246,7 +246,7 @@ std::map<std::string, double> fxRates(const std::string& path) {  // each curren
 }
 
 // The intraday rule (include/scan/intraday.hpp): the budget run's trades (X_TRADELOG) replayed on their day's 5-minute
-// bars from the store (OFM_INTRADAY, data/eoddata/intraday: <EXCHANGE>/<SYMBOL>/<yyyy-mm>.json), the rule learnt
+// bars from the store (OFM_INTRADAY, data/intraday: the market's exchanges of svr-net/eod-intraday, <EXCHANGE>/<SYMBOL>/<yyyy-mm>.json), the rule learnt
 // walk-forward; its record out of sample beside the fixed bracket's. The bridge's 5-minute checks apply it.
 ojson intradayRule(const std::string& market, const std::string& tradeLog, const std::string& csvPath, std::vector<std::string>& lines) {
   std::map<std::string, std::vector<std::string>> days;
