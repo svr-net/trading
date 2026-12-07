@@ -651,7 +651,7 @@ inline ojson diag(const std::string& market) {
   out["serverTime"] = t == 0 ? ojson() : ojson(std::format("{:%FT%TZ}", std::chrono::sys_seconds{std::chrono::seconds{t}}));
   const Share q = ib->qualify(shareOf(probes().at(market), market));
   if (q.valid()) {
-    const int id = ib->stream(q, "", 1);
+    const int id = ib->stream(q, "", 3);  // real time where the account has it, else delayed: IBKR says which (1 or 3)
     ib->sleep(4);
     const auto f = ib->fields(id);
     out["probe"] = q.symbol, out["dataType"] = ib->dataType(id);

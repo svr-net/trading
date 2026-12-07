@@ -656,7 +656,7 @@ int Ib::dataDelayMinutes(const Share& s) {
   int t = 0;
   for (int i = 0; i < 16 && (t = dataType(id)) == 0; ++i) sleep(0.25);
   unstream(id);
-  return t == 3 || t == 4 ? 20 : 0;
+  return t == 1 || t == 2 ? 0 : 20;  // real time (or its frozen copy) only when IBKR says so; delayed or no answer: delayed
 }
 std::map<std::string, double> Ib::quote(const Share& s, double seconds, const std::vector<std::string>& want) {
   const int id = stream(s, "", 4);

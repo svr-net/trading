@@ -79,7 +79,8 @@ class Ib : public Broker {
   std::map<std::string, double> fields(int id) const;
   // A stream's market data type as IBKR said it (1 real time, 2 frozen, 3 delayed, 4 delayed frozen; 0 not said yet).
   int dataType(int id) const;
-  // IBKR's delayed data is 15 to 20 minutes behind (the exchanges' rules): the longest when the share's data is delayed.
+  // IBKR's delayed data is 15 to 20 minutes behind (the exchanges' rules): the longest unless IBKR says the share's
+  // data is real time (no subscription: no answer at all, taken as delayed).
   int dataDelayMinutes(const Share& s) override;
   // IBKR's clock (its servers' time, seconds since 1970), or 0 when it does not answer within `seconds`.
   long long serverTime(int seconds);
