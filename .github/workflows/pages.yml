@@ -103,5 +103,23 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
-      - id: deployment
+      # GitHub's side fails about one deployment in ten ("Fetching artifact metadata failed ... re-run the deployment
+      # at a later time"): tried again twice, 30 and 90 seconds on
+      - id: deploy1
+        continue-on-error: true
         uses: actions/deploy-pages@v4
+      - name: GitHub's deployment failed; again in 30 seconds
+        if: steps.deploy1.outcome == 'failure'
+        run: sleep 30
+      - id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+      - name: Failed again; once more in 90 seconds
+        if: steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
+        run: sleep 90
+      - id: deploy3
+        if: steps.deploy1.outcome == 'failure' && steps.deploy2.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+      - id: deployment  # the page's address, whichever attempt deployed it
+        run: echo "page_url=${{ steps.deploy1.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy3.outputs.page_url }}" >> "$GITHUB_OUTPUT"

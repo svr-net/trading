@@ -247,6 +247,17 @@ jobs:
             if [ -s "$man" ]; then ec put --message "bridge requests done" < "$man" > /dev/null || echo "the requests' answers not written (the next minute tries again)"; fi
             rm -f "$man"
           }
+          # The page's last deployment failed, or GitHub never started it (and none is waiting): deployed again, so the
+          # desk is never left stale until something next changes
+          pagesAgain() {
+            local last
+            last=$(gh api "repos/${{ github.repository }}/actions/workflows/pages.yml/runs?per_page=1" --jq '.workflow_runs[0] | .status + " " + (.conclusion // "")' 2>/dev/null) || return 0
+            case "$last" in
+              "completed failure"|"completed startup_failure"|"completed timed_out"|"completed cancelled")
+                gh api -X POST "repos/${{ github.repository }}/actions/workflows/pages.yml/dispatches" -f ref=main > /dev/null 2>&1 &&
+                  echo "$(date -u +%H:%M) the page's last deployment ${last#completed }: deployed again";;
+            esac
+          }
           k=0
           while [ "$(date +%s)" -lt "${{ steps.t.outputs.stop }}" ]; do
             buys || true
@@ -269,6 +280,7 @@ jobs:
             docker logs --tail 300 ibkr > container.log 2>&1 && put bridge/log/container.txt container.log
             usage
             flush
+            pagesAgain
             swap
             echo "$(date -u +%H:%M) the desk's files written; the account: $(jq '.positions | length' account.json) positions"
             sleep 60
