@@ -889,6 +889,9 @@ class Bridge {
     ojson ls = ojson::array();
     for (const auto& a : last) ls.push_back({{"when", a.when}, {"market", a.market}, {"action", a.action}, {"ok", a.ok}, {"summary", a.summary}});
     out["last"] = ls;
+    ojson busy = ojson::array();  // the steps running now ("<MARKET> <step>"): an update of the bridge waits for none
+    for (const auto& r : running) busy.push_back(r);
+    out["busy"] = busy;
     return out;
   }
   ojson diag() {

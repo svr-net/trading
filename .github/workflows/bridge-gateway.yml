@@ -230,6 +230,24 @@ jobs:
           now() { date -u +%FT%TZ; }
           # the automatic buying's switch (config/buys.json) beside the history, where the bridge reads it
           buys() { curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/buys.json -o buys.json 2>/dev/null && sudo install -m 644 -o 1000 -g 1000 buys.json history/buys.json; }
+          # The bridge's own updates: a newer image (main's latest) has its bridge swapped into the running container once
+          # no step is running, and only the bridge restarts (in seconds): IB Gateway stays logged in, the orders at IBKR
+          # and the day's steps done are kept (the bridge's history), so a change reaches the day within minutes
+          IMG=ghcr.io/${{ github.repository_owner }}/trading-ibkr:latest
+          running_img=$(docker inspect -f '{{.Image}}' ibkr)
+          swap() {
+            docker pull -q "$IMG" > /dev/null 2>&1 || return 0
+            local new c
+            new=$(docker image inspect -f '{{.Id}}' "$IMG" 2>/dev/null) || return 0
+            [ -n "$new" ] && [ "$new" != "$running_img" ] || return 0
+            if [ "$(get /status | jq -r '(.busy // ["?"]) | length')" != 0 ]; then echo "$(date -u +%H:%M) a newer bridge waits: a step is running"; return 0; fi
+            c=$(docker create "$IMG") || return 0
+            rm -rf newbridge && docker cp "$c:/app/bridge" newbridge > /dev/null && docker rm "$c" > /dev/null || { docker rm "$c" > /dev/null 2>&1; return 0; }
+            docker cp newbridge/. ibkr:/app/bridge-next > /dev/null &&
+              docker exec -u 0 ibkr busybox sh -c 'cd /app/bridge-next && for f in $(busybox find . -type f); do busybox mkdir -p "/app/bridge/$(busybox dirname "$f")" && busybox mv -f "$f" "/app/bridge/$f" || exit 1; done; busybox rm -rf /app/bridge-next; busybox killall -TERM ofm_bridge' &&
+              { running_img=$new; echo "$(date -u +%H:%M) the bridge updated to image ${new:7:12} (IB Gateway kept logged in)"; } ||
+              echo "$(date -u +%H:%M) the newer bridge not swapped in (the next round tries again)"
+          }
           k=0
           while [ "$(date +%s)" -lt "${{ steps.t.outputs.stop }}" ]; do
             buys || true
@@ -246,6 +264,7 @@ jobs:
             done | jq -s '.' > runs.json && put bridge/cloud/runs.json runs.json
             usage
             flush
+            swap
             echo "$(date -u +%H:%M) the desk's files written; the account: $(jq '.positions | length' account.json) positions"
             sleep 60
           done
