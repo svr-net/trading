@@ -11,28 +11,13 @@ name: IBKR gateway
 on:
   workflow_dispatch:
     inputs:
-      test:
-        description: "A test at any time (no automatic trading): the login, the account, each market's placing as a dry run, a test order (1 share far from the market, cancelled at once), the desk's files"
+      requests:
+        description: "A run for the requests waiting in svr-net/eod bridge/requests/ (the IBKR request workflow starts it when no gateway run is up): inside a trading window the day's run as usual; outside, no automatic trading"
         type: boolean
         default: false
-      place:
-        description: "Place these markets' orders now (e.g. UK,EU), in a normal trading session: the day's placing again (buys already working kept)"
-        default: ''
-      sell:
-        description: "Sell these whole positions at the next price, any market (symbols, comma separated, e.g. ALK,STZ): a short run at any time, no automatic trading"
-        default: ''
-      bars:
-        description: "Fetch these markets' daily bars now, for each market's whole share list (e.g. UK,EU,US,APAC,INDEX): a month back, one market after another; a 90-minute run at any time, no automatic trading"
-        default: ''
-      spreads:
-        description: "Measure these markets' quoted spreads now (e.g. UK,EU): IBKR's bid/ask over the last 20 sessions for each market's whole pool, into svr-net/eod spreads/; a 90-minute run at any time, no automatic trading"
-        default: ''
-      backfill:
-        description: "Backfill these markets' 5-minute bars now (e.g. UK; config/intraday-backfill.json): a full run at any time, no automatic trading"
-        default: ''
-      repeat:
-        description: "With backfill: this many more backfill runs after this one, each started by the one before as it ends (0: none)"
-        default: '0'
+      minutes:
+        description: "With requests, outside the trading windows: how long the run stays up for them"
+        default: '90'
   schedule:
     - cron: '50 5,6,11,16 * * 1-5'   # UTC: the first job at 06:50 London (summer or winter), the next ones queued behind it
     # the night (APAC: Sydney 10:00-16:00 is about 23:00-05:00 UTC): 22:20 and 04:05 UTC, to 06:00 UTC
@@ -56,11 +41,6 @@ jobs:
       START: ${{ vars.WINDOW_START || '06:45' }}
       # to 22:00 London: the US session (14:30-21:00), its close and report, and its bars fetched after the report
       END: ${{ vars.WINDOW_END || '22:00' }}
-      SELL: ${{ inputs.sell }}
-      PLACE: ${{ inputs.place }}
-      BACKFILL: ${{ inputs.backfill }}
-      BARS: ${{ inputs.bars }}
-      SPREADS: ${{ inputs.spreads }}
     steps:
       - name: Inside the window?
         id: t
@@ -71,21 +51,16 @@ jobs:
           start=$(TZ=Europe/London date -d "today $START" +%s); end=$(TZ=Europe/London date -d "today $END" +%s)
           if [ "$HAS_LOGIN" != true ]; then echo "no TWS_USERID secret yet"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; fi
           echo "AUTO=$MARKETS" >> "$GITHUB_ENV"; echo "EVERY=10" >> "$GITHUB_ENV"
-          if [ "${{ inputs.test }}" = true ] || [ -n "$SELL" ]; then  # a test or a sale: no automatic trading, the desk's files every minute, 6 minutes
-            echo "AUTO=" >> "$GITHUB_ENV"; echo "EVERY=1" >> "$GITHUB_ENV"; echo "TEST=1" >> "$GITHUB_ENV"
-            echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + 360))" >> "$GITHUB_OUTPUT"; echo "test: 6 minutes, no automatic trading"; exit 0
-          fi
-          if [ -n "$BACKFILL" ]; then  # a backfill: no automatic trading, the run's full length
-            echo "AUTO=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + 340 * 60))" >> "$GITHUB_OUTPUT"
-            # nothing else asks IBKR for bars: requests closer together and more at once (a pacing complaint from IBKR
-            # doubles the gap again by itself, include/bridge/recordings.hpp)
+          # a run for requests (the IBKR request workflow): inside a trading window the day's run as usual (it takes the
+          # requests too); outside, no automatic trading, up as long as asked, IBKR's bars asked faster (nothing else asks)
+          hm=$(date -u +%H%M); inside=
+          { [ "$hm" -ge 2215 ] || [ "$hm" -lt 0600 ]; } && [ "$(TZ=Australia/Sydney date +%u)" -le 5 ] && inside=1
+          [ "$dow" -le 5 ] && [ "$now" -ge $((start - 600)) ] && [ "$now" -lt $((end - 300)) ] && inside=1
+          if [ "${{ inputs.requests }}" = true ] && [ -z "$inside" ]; then
+            mins=$(printf '%s' "${{ inputs.minutes }}" | tr -cd 0-9); mins=${mins:-90}; [ "$mins" -gt 340 ] && mins=340
+            echo "AUTO=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + mins * 60))" >> "$GITHUB_OUTPUT"
             echo "BARS_GAP=1.2" >> "$GITHUB_ENV"; echo "BARS_PARALLEL=6" >> "$GITHUB_ENV"
-            echo "backfill $BACKFILL: until $(TZ=Europe/London date -d @$((now + 340 * 60)) +%H:%M) London, no automatic trading"; exit 0
-          fi
-          if { [ -n "$BARS" ] || [ -n "$SPREADS" ]; } && [ -z "${{ github.event.schedule }}" ]; then  # bars or spreads asked for: at any time, no automatic trading, 90 minutes
-            echo "AUTO=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + 90 * 60))" >> "$GITHUB_OUTPUT"
-            echo "BARS_GAP=1.2" >> "$GITHUB_ENV"; echo "BARS_PARALLEL=6" >> "$GITHUB_ENV"
-            echo "${BARS:+daily bars $BARS }${SPREADS:+spreads $SPREADS }: until $(TZ=Europe/London date -d @$((now + 90 * 60)) +%H:%M) London, no automatic trading"; exit 0
+            echo "requests: until $(TZ=Europe/London date -d @$((now + mins * 60)) +%H:%M) London, no automatic trading"; exit 0
           fi
           # the night window (APAC's session, its close, its report and bars): 22:15 to 06:00 UTC, on Sydney's weekdays
           hm=$(date -u +%H%M)
@@ -146,41 +121,10 @@ jobs:
             sleep 10
           done
           if [ "${n:-0}" -gt 0 ]; then
-            if [ -n "${TEST:-}" ]; then  # what tomorrow does, without trading: the placing as a dry run, and IBKR's answer to an order
-              post() { sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 200 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' "http://bridge$1" -d "$2"; }
-              for m in $(echo "$MARKETS" | tr ',' ' '); do
-                echo "$m placing (dry run): $(post /place "{\"market\": \"$m\", \"dryRun\": true}" | jq -r '.log // .error' | tail -1)"
-                # the market's data as IBKR gives it (no prices: the type, whether quotes and histories come)
-                echo "$m data: $(post /ibkr-check "{\"market\": \"$m\"}" | jq -r '"type \(.dataType // "?") (1 real time, 3 delayed), quote \(if .bid or .last then "yes" else "no" end), daily bars \(.historyBars // 0), bid/ask bars \(.quoteBars // 0)\(if .quoteError then " (" + .quoteError[0:80] + ")" else "" end)"')"
-              done
-              m=$(echo "$MARKETS" | cut -d, -f1)
-              echo "$m test order: $(post /test-order "{\"market\": \"$m\"}" | jq -r '.log // .error' | sed -E 's/[0-9]+\.[0-9]+/#/g')"
-            fi
-            if [ -n "$PLACE" ]; then  # the named markets' orders placed now (the day's placing again)
-              for m in $(printf '%s' "$PLACE" | tr ',a-z' ' A-Z'); do
-                case "$m" in UK|EU|US|APAC|INDEX) ;; *) echo "unknown market $m"; continue;; esac
-                echo "place $m: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/place -d "{\"market\": \"$m\"}" | jq -r '.log // .error')"
-              done
-            fi
-            if [ -n "$SELL" ]; then  # the named positions sold at the next price (an exchange that is shut: at its open)
-              syms=$(printf '%s' "$SELL" | tr -d ' ' | jq -R -c 'split(",") | map(select(length > 0))')
-              echo "sell: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 300 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/flatten -d "{\"symbols\": $syms}" | jq -r '.log // .error' | sed -E 's/[0-9]+\.[0-9]+/#/g')"
-              exit 0
-            fi
-            # bars: the named markets' daily bars now (their pools, a month back), before the day's own fetches
-            if [ -n "$BARS" ]; then
-              ms=$(printf '%s' "$BARS" | tr 'a-z ' 'A-Z,' | jq -R -c 'split(",") | map(select(. != ""))')
-              echo "daily bars $BARS: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/bars -d "{\"market\": $(echo "$ms" | jq '.[0]'), \"markets\": $ms, \"daily\": true}" | jq -r '.log // .error')"
-            fi
-            # spreads: the named markets' quoted spreads now (their whole pools, the last 20 sessions)
-            for M in $(printf '%s' "$SPREADS" | tr 'a-z,' 'A-Z '); do
-              echo "spreads $M: $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/spreads -d "{\"market\": \"$M\", \"days\": 20, \"pool\": true}" | jq -r '.log // .error')"
-            done
             # The 5-minute backfill (config/intraday-backfill.json): each market's shares, into svr-net/eod in the background;
             # months the store already holds are skipped, so the day's sessions share the work within IBKR's pacing.
             curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/intraday-backfill.json -o backfill.json 2>/dev/null &&
-              jq -c --arg only "$(printf '%s' "$BACKFILL" | tr 'a-z ' 'A-Z,')" '.markets // {} | to_entries[] | select($only == "" or ([.key] | inside($only | split(","))))
-                | {market: .key, days: .value.days, tickers: .value.tickers}' backfill.json | while read -r job; do
+              jq -c '.markets // {} | to_entries[] | {market: .key, days: .value.days, tickers: .value.tickers}' backfill.json | while read -r job; do
                 echo "5-minute backfill $(echo "$job" | jq -r '.market') ($(echo "$job" | jq '.tickers | length') shares, $(echo "$job" | jq '.days') days): $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/intraday -d "$job" | jq -r '.log // .error')"
               done
             exit 0
@@ -248,9 +192,62 @@ jobs:
               { running_img=$new; echo "$(date -u +%H:%M) the bridge updated to image ${new:7:12} (IB Gateway kept logged in)"; } ||
               echo "$(date -u +%H:%M) the newer bridge not swapped in (the next round tries again)"
           }
+          # The requests (the IBKR request workflow: svr-net/eod bridge/requests/<id>.json), taken every minute: each handed
+          # to the bridge, its answer kept in bridge/requests-done/<id>.json and the request removed, in one commit; a
+          # backfill with repeats leaves its next one for after this run ("after").
+          ec() { docker exec -i -u 1000:1000 ibkr /app/bridge/eod_git --dir /data/eodgit/eod.git "$@"; }
+          post() { sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 200 -X POST -H "X-Bridge-Key: $KEY" -H 'Content-Type: application/json' "http://bridge$1" -d "$2"; }
+          said() { jq -r '.log // .error // "no answer"' 2>/dev/null || echo "no answer"; }
+          curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/intraday-backfill.json -o backfill.json 2>/dev/null || true
+          handle() {  # one request (its JSON): what the bridge answered
+            local r=$1 kind ms m job
+            kind=$(jq -r '.kind // ""' <<< "$r"); ms=$(jq -r '(.markets // []) | map(ascii_upcase) | join(" ")' <<< "$r")
+            [ -n "$ms" ] || ms=$(echo "$MARKETS" | tr ',' ' ')
+            case "$kind" in
+              bars) post /bars "$(jq -nc --arg ms "$ms" '($ms | split(" ")) as $l | {market: $l[0], markets: $l, daily: true}')" | said;;
+              spreads) for m in $ms; do echo "$m: $(post /spreads "$(jq -c --arg m "$m" '{market: $m, days: ((.days // 20) | tonumber? // 20), pool: true}' <<< "$r")" | said)"; done;;
+              backfill) for m in $ms; do
+                          job=$(jq -c --arg m "$m" '.markets[$m] // empty | {market: $m, days: .days, tickers: .tickers}' backfill.json 2>/dev/null)
+                          if [ -n "$job" ]; then echo "$m: $(post /intraday "$job" | said)"; else echo "$m: not in config/intraday-backfill.json"; fi
+                        done;;
+              place) for m in $ms; do echo "$m: $(post /place "{\"market\": \"$m\"}" | said)"; done;;
+              sell) post /flatten "$(jq -c '{symbols: (.symbols // [])}' <<< "$r")" | said | sed -E 's/[0-9]+\.[0-9]+/#/g';;
+              test) for m in $ms; do
+                      echo "$m placing (dry run): $(post /place "{\"market\": \"$m\", \"dryRun\": true}" | said | tail -1)"
+                      echo "$m data: $(post /ibkr-check "{\"market\": \"$m\"}" | jq -r '"type \(.dataType // "?") (1 real time, 3 delayed), quote \(if .bid or .last then "yes" else "no" end), daily bars \(.historyBars // 0), bid/ask bars \(.quoteBars // 0)\(if .quoteError then " (" + .quoteError[0:80] + ")" else "" end)"')"
+                    done
+                    m=${ms%% *}; echo "$m test order: $(post /test-order "{\"market\": \"$m\"}" | said | sed -E 's/[0-9]+\.[0-9]+/#/g')";;
+              *) echo "unknown request: $kind";;
+            esac
+          }
+          requests() {
+            local names n r out man=history/desk/requests.manifest after rp
+            names=$(ec --fresh 20 ls bridge/requests 2>/dev/null) || return 0
+            : > "$man"
+            for n in $names; do
+              case "$n" in *.json) ;; *) continue;; esac
+              r=$(ec get "bridge/requests/$n" 2>/dev/null) || continue
+              after=$(jq -r '.after // ""' <<< "$r")
+              if [ -n "$after" ] && [[ "$(date -u +%FT%TZ)" < "$after" ]]; then continue; fi  # not before its time (a backfill's next run)
+              out=$(handle "$r" 2>&1 | head -60)
+              echo "$(date -u +%H:%M) request $n: $out"
+              jq -n --argjson q "$r" --arg out "$out" --arg at "$(now)" --arg run "${{ github.run_id }}" '{request: $q, result: $out, done: $at, run: $run}' > "history/desk/done-$n"
+              chmod 644 "history/desk/done-$n"
+              printf 'bridge/requests-done/%s\t/data/history/desk/done-%s\nbridge/requests/%s\t-\n' "$n" "$n" "$n" >> "$man"
+              rp=$(jq -r '(.repeat // 0) | tonumber? // 0' <<< "$r")
+              if [ "$(jq -r .kind <<< "$r")" = backfill ] && [ "$rp" -gt 0 ]; then  # its next run: after this one
+                jq -c --argjson n $((rp - 1)) --arg after "$(date -u -d @${{ steps.t.outputs.stop }} +%FT%TZ)" '.repeat = $n | .after = $after' <<< "$r" > "history/desk/next-$n"
+                chmod 644 "history/desk/next-$n"
+                printf 'bridge/requests/%s-next.json\t/data/history/desk/next-%s\n' "${n%.json}" "$n" >> "$man"
+              fi
+            done
+            if [ -s "$man" ]; then ec put --message "bridge requests done" < "$man" > /dev/null || echo "the requests' answers not written (the next minute tries again)"; fi
+            rm -f "$man"
+          }
           k=0
           while [ "$(date +%s)" -lt "${{ steps.t.outputs.stop }}" ]; do
             buys || true
+            requests || true
             docker inspect -f '{{.State.Running}}' ibkr | grep -q true || {
               echo "the container stopped: $(docker inspect -f '{{.State.Status}} (exit {{.State.ExitCode}})' ibkr)"
               docker logs ibkr 2>&1 | grep -iE 'ibc|login|error|exception' | sed -E 's/[0-9]{5,}/#/g' | tail -8; exit 1; }
@@ -300,18 +297,15 @@ jobs:
             jq '[.workflow_runs[] | select(.run_started_at and .updated_at) | ((.updated_at | fromdate) - (.run_started_at | fromdate)) / 60] | add // 0 | floor')
           echo "IBKR gateway: $mins minutes of GitHub Actions since $since (free for a public repository)" | tee -a "$GITHUB_STEP_SUMMARY"
           # (bridge/cloud/usage.json: written in the day's rounds, through the bridge's libgit2 clone)
-      # A backfill run with repeat > 0 starts the next one as it ends (queued behind it: one gateway run at a time), only
-      # while the automatic buying is off (config/buys.json): trading days have the gateway first.
-      - name: The next backfill run
-        if: ${{ always() && inputs.backfill != '' && inputs.repeat != '' && inputs.repeat != '0' }}
+      # Requests still waiting (one asked after this run, a backfill's next): a run for them (queued behind any other).
+      - name: The requests still waiting
+        if: always() && steps.t.outputs.go
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BACKFILL: ${{ inputs.backfill }}
-          REPEAT: ${{ inputs.repeat }}
+          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
         run: |
-          n=$((REPEAT - 1))
-          if curl -fsS --max-time 30 "https://raw.githubusercontent.com/${{ github.repository }}/main/config/buys.json" | jq -e '.buys == true' > /dev/null; then
-            echo "the automatic buying is on: no further backfill run (the trading days have the gateway)" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
-          fi
-          gh api -X POST "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/dispatches" -f ref=main -f "inputs[backfill]=$BACKFILL" -f "inputs[repeat]=$n" &&
-            echo "the next backfill of $BACKFILL started ($n more after it)" | tee -a "$GITHUB_STEP_SUMMARY"
+          names=$(GH_TOKEN=$EOD_TOKEN gh api "repos/${{ github.repository_owner }}/eod/contents/bridge/requests" --jq '.[] | select(.name | endswith(".json")) | .name' 2>/dev/null || true)
+          [ -n "$names" ] || { echo "no requests waiting"; exit 0; }
+          mins=90; if echo "$names" | grep -q -- '-backfill-'; then mins=340; fi
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/dispatches" -f ref=main -f "inputs[requests]=true" -f "inputs[minutes]=$mins" &&
+            echo "$(echo "$names" | wc -l) requests waiting: a run for them ($mins minutes outside the trading windows)" | tee -a "$GITHUB_STEP_SUMMARY"

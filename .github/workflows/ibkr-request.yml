@@ -1,0 +1,69 @@
+# A request to the IBKR bridge, apart from the gateway's runs: written to svr-net/eod bridge/requests/<id>.json, where
+# the gateway run takes it within a minute (its answer kept in bridge/requests-done/<id>.json). When no gateway run is
+# up, one is started for it (outside the trading windows: no automatic trading, as long as the request needs). A request
+# never waits behind a run in the gateway's queue nor replaces one there, and stays until a run takes it.
+#   bars      the markets' daily bars, a month back (their pools)
+#   spreads   the markets' quoted spreads over the last `days` sessions (their whole pools)
+#   backfill  the markets' 5-minute bars (config/intraday-backfill.json); `repeat` more runs after this one
+#   place     the markets' orders placed now (the day's placing again; buys already working kept)
+#   sell      the named positions sold at the next price (`symbols`)
+#   test      each market's placing as a dry run, its IBKR data (type, quote, daily and bid/ask bars), a test order
+name: IBKR request
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "What the bridge is asked for"
+        type: choice
+        options: [bars, spreads, backfill, place, sell, test]
+      markets:
+        description: "The markets (comma separated; empty: every market)"
+        default: ''
+      symbols:
+        description: "sell: the positions (symbols, comma separated, e.g. ALK,STZ)"
+        default: ''
+      days:
+        description: "spreads: the sessions measured"
+        default: '20'
+      repeat:
+        description: "backfill: this many more runs after this one"
+        default: '0'
+permissions:
+  contents: read
+  actions: write    # a gateway run started when none is up
+jobs:
+  request:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: The request into svr-net/eod (bridge/requests/)
+        env:
+          GH_TOKEN: ${{ secrets.EOD_TOKEN }}
+          KIND: ${{ inputs.kind }}
+          MARKETS: ${{ inputs.markets }}
+          SYMBOLS: ${{ inputs.symbols }}
+          DAYS: ${{ inputs.days }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          set -euo pipefail
+          id="$(date -u +%Y%m%dT%H%M%SZ)-$KIND-${{ github.run_id }}"
+          body=$(jq -nc --arg kind "$KIND" --arg ms "$MARKETS" --arg sy "$SYMBOLS" --arg days "$DAYS" --arg rep "$REPEAT" --arg at "$(date -u +%FT%TZ)" '
+            def list: split(",") | map(gsub(" "; "")) | map(select(length > 0));
+            {kind: $kind, markets: ($ms | ascii_upcase | list), symbols: ($sy | list), days: ($days | tonumber? // 20),
+             repeat: ($rep | tonumber? // 0), asked: $at}')
+          gh api -X PUT "repos/${{ github.repository_owner }}/eod/contents/bridge/requests/$id.json" -f message="bridge request $id" \
+            -f content="$(printf '%s' "$body" | base64 -w0)" > /dev/null
+          echo "request $id: $body" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "KIND=$KIND" >> "$GITHUB_ENV"
+      - name: A gateway run for it when none is up
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          up=$(gh api "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/runs?per_page=20" \
+            --jq '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued" or .status == "pending" or .status == "waiting")] | length')
+          if [ "${up:-0}" -gt 0 ]; then
+            echo "a gateway run is up (or queued): it takes the request within a minute of running" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          case "$KIND" in backfill) mins=340;; test|sell|place) mins=20;; *) mins=90;; esac
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/dispatches" -f ref=main -f "inputs[requests]=true" -f "inputs[minutes]=$mins"
+          echo "no gateway run up: one started for it ($mins minutes outside the trading windows)" | tee -a "$GITHUB_STEP_SUMMARY"
