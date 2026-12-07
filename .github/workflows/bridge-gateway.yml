@@ -58,9 +58,20 @@ jobs:
           [ "$dow" -le 5 ] && [ "$now" -ge $((start - 600)) ] && [ "$now" -lt $((end - 300)) ] && inside=1
           if [ "${{ inputs.requests }}" = true ] && [ -z "$inside" ]; then
             mins=$(printf '%s' "${{ inputs.minutes }}" | tr -cd 0-9); mins=${mins:-90}; [ "$mins" -gt 340 ] && mins=340
-            echo "AUTO=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$((now + mins * 60))" >> "$GITHUB_OUTPUT"
+            stop=$((now + mins * 60))
+            # never into the next trading window (its own run takes the gateway): ended 10 minutes before it opens, the
+            # night's (22:15 UTC, on Sydney's weekdays) or the day's (START London, on weekdays); requests left over go on
+            # in that run, which takes them too
+            for d in "$now" "$((now + 86400))"; do
+              w=$(date -u -d "$(date -u -d @"$d" +%F) 22:15 UTC" +%s)
+              [ "$(TZ=Australia/Sydney date -d @"$w" +%u)" -le 5 ] && [ "$w" -gt "$now" ] && [ $((w - 600)) -lt "$stop" ] && stop=$((w - 600))
+              w=$(TZ=Europe/London date -d "$(TZ=Europe/London date -d @"$d" +%F) $START" +%s)
+              [ "$(TZ=Europe/London date -d @"$w" +%u)" -le 5 ] && [ "$w" -gt "$now" ] && [ $((w - 600)) -lt "$stop" ] && stop=$((w - 600))
+            done
+            [ "$stop" -gt "$((now + 300))" ] || { echo "requests: a trading window opens within minutes, its run takes them"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; }
+            echo "AUTO=" >> "$GITHUB_ENV"; echo "go=1" >> "$GITHUB_OUTPUT"; echo "stop=$stop" >> "$GITHUB_OUTPUT"
             echo "BARS_GAP=1.2" >> "$GITHUB_ENV"; echo "BARS_PARALLEL=6" >> "$GITHUB_ENV"
-            echo "requests: until $(TZ=Europe/London date -d @$((now + mins * 60)) +%H:%M) London, no automatic trading"; exit 0
+            echo "requests: until $(TZ=Europe/London date -d @"$stop" +%H:%M) London, no automatic trading"; exit 0
           fi
           # the night window (APAC's session, its close, its report and bars): 22:15 to 06:00 UTC, on Sydney's weekdays
           hm=$(date -u +%H%M)
