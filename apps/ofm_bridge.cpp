@@ -340,7 +340,7 @@ class Bridge {
       std::string acted;
       for (const auto& x : r.lines)
         if (x.find("bought back") != std::string::npos || x.find("NO STOP") != std::string::npos || x.find("partly filled") != std::string::npos ||
-            x.find("sigma") != std::string::npos || x.find("checks every") != std::string::npos)
+            x.find("sigma") != std::string::npos || x.find("checks every") != std::string::npos || x.find("in the auction") != std::string::npos)
           acted += (acted.empty() ? "" : "; ") + x;
       return {r.code == 0, acted.empty() ? "" : acted};
     });

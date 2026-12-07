@@ -71,6 +71,7 @@ inline const std::map<std::string, OpenAt>& auctionEnd() {
   return v;
 }
 constexpr int kAuctionMinutes = 2;
+constexpr int kFallbackMinutes = 30;  // a buy placed again after the auction (the share opened under its limit): good this long
 inline int boardLot(const std::string& ex) { return ex == "SGX" ? 100 : 1; }
 
 // The clock (the checks set their own day and time).
@@ -439,6 +440,7 @@ class Holds {
   }
 
   void protect() {
+    auctionFallback();
     openReset();
     guard();
     intraday();
@@ -609,6 +611,73 @@ class Holds {
     }
   }
 
+  // A buy placed, with its bracket when it has one (bracket: the buy the parent, not transmitted, then a take-profit
+  // limit and a stop as its children, one cancelling the other; good till cancelled when held over several sessions);
+  // `how` says what was placed. Its id.
+  int placeBuy(const Share& c, const NewOrder& order, double qty, bool bracket, double takeAt, double stopAt, long long holdDays, std::string& how) {
+    if (!bracket) return ib_.place(c, order);
+    const std::string childTif = holdDays > 1 ? "GTC" : "DAY";
+    const Share cx = ib_.exitShare(c);
+    const Ticks tt = ib_.ticks(cx.valid() ? cx : c);
+    const int id = ib_.place(c, order.child(0, false));
+    const bool hasStop = stopAt > 0;
+    if (takeAt > 0) {
+      ib_.place(c, NewOrder::of("SELL", "LMT", qty, roundTo(takeAt, tt.at(takeAt), "up"), 0, stopRef_ + "T-" + today_, childTif).child(id, !hasStop));
+      how += "; a take-profit at " + g(roundTo(takeAt, tt.at(takeAt), "up"));
+    }
+    if (hasStop) {
+      ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, roundTo(stopAt, tt.at(stopAt), "down"), stopRef_ + "L-" + today_, childTif).child(id, true));
+      how += "; a stop-loss at " + g(roundTo(stopAt, tt.at(stopAt), "down"));
+    }
+    how += holdDays > 1 ? " (a bracket: one cancels the other, good till cancelled; held at most " + std::to_string(holdDays) + " sessions, then sold in the closing auction)"
+                        : " (a bracket: one cancels the other; the rest sold in the closing auction)";
+    return id;
+  }
+
+  // The opening auction's check, at the first check after it: an auction-only buy of today that did not buy, though
+  // the share opened at or under its limit (the trade the model made: bought at the open), is placed again as a limit
+  // buy at the same limit, with its bracket, good for kFallbackMinutes (and the market data's delay); a share that
+  // opened over its limit is left (the model would not have bought it). Once a share a day.
+  void auctionFallback() {
+    const std::string now = utcStamp(clock()());
+    std::set<std::string> working;
+    bool asked = false;
+    for (const auto& sym : keys(map("plans"))) {
+      ojson& p = map("plans")[sym];
+      if (!p.is_object() || str(p, "placed") != today_ || !has(p, "auctionUntil") || has(p, "fallback")) continue;
+      if (now < str(p, "auctionUntil")) continue;  // the auction-only buy still working
+      if (held_.count(sym)) {
+        p["fallback"] = "bought in the auction";
+        continue;
+      }
+      if (!asked) {
+        for (const auto& t : ib_.openOrders())
+          if (t.ref == ref_ && t.action == "BUY" && !t.dead()) working.insert(t.share.symbol);
+        asked = true;
+      }
+      if (working.count(sym)) continue;
+      const Share c0 = shareOf(str(p, "ticker"), market_);
+      const Share c = c0.valid() ? ib_.qualify(c0) : Share{};
+      if (!c.valid()) continue;
+      const auto bars = ib_.todayBars(c, 5);
+      if (bars.empty() || !(bars[0][0] > 0)) continue;  // the session's first bar not in yet: the next check
+      const double open = bars[0][0], lim = num(p, "limit");
+      if (!(open <= lim)) {
+        p["fallback"] = "opened over its limit";
+        lines_.push_back(sym + ": not bought in the auction; opened at " + g(open) + ", over its limit " + g(lim) + ": not bought (as the model)");
+        continue;
+      }
+      if (dataDelay_ < 0) dataDelay_ = ib_.dataDelayMinutes(c);
+      const NewOrder order = NewOrder::of("BUY", "LMT", num(p, "qty"), lim, 0, ref_, "GTD").until(utcStamp(clock()() + std::chrono::minutes(kFallbackMinutes + dataDelay_)));
+      std::string how = "at most its limit, good " + std::to_string(kFallbackMinutes + dataDelay_) + " minutes";
+      const long long holdDays = has(p, "days") ? (long long)num(p, "days") : 5LL;
+      const Fate f = ib_.fate(placeBuy(c, order, num(p, "qty"), isTrue(p, "bracket"), num(p, "bracketTake"), num(p, "bracketStopAt"), holdDays, how), 20);
+      p["fallback"] = today_;
+      if (!map("pending").contains(sym)) map("pending")[sym] = p;
+      lines_.push_back(sym + ": not bought in the auction though it opened at " + g(open) + ", at or under its limit " + g(lim) + ": bought again " + how + ": " + f.fate + said(f.messages));
+    }
+  }
+
   void place(const ojson& book) {
     // the 5-minute rule the scan learnt for this book (ofm_scan, include/scan/intraday.hpp): protect applies it today
     if (book.contains("intraday") && book["intraday"].is_object()) {
@@ -763,31 +832,10 @@ class Holds {
       // held over several sessions (days > 1): the take-profit and the stop good till cancelled, working until one of
       // them sells or the close of its last session sells it (the 5-minute checks keep both working, protect)
       const long long holdDays = !has(o, "days") || num(o, "days") == 0 ? 5LL : (long long)num(o, "days");
-      const std::string childTif = holdDays > 1 ? "GTC" : "DAY";
-      double takeAt = NAN, stopAt = NAN;
-      int id;
-      if (bracket) {
-        const Share cx = ib_.exitShare(c);
-        const Ticks tt = ib_.ticks(cx.valid() ? cx : c);
-        id = ib_.place(c, order.child(0, false));
-        const bool hasStop = has(o, "bracketStop") && num(o, "bracketStop") > 0;
-        if (has(o, "bracketTake") && num(o, "bracketTake") > 0) {
-          const double tk = num(o, "bracketTake") * scale;
-          takeAt = tk;
-          ib_.place(c, NewOrder::of("SELL", "LMT", qty, roundTo(tk, tt.at(tk), "up"), 0, stopRef_ + "T-" + today_, childTif).child(id, !hasStop));
-          how += "; a take-profit at " + g(roundTo(tk, tt.at(tk), "up"));
-        }
-        if (hasStop) {
-          const double sl = num(o, "bracketStop") * scale;
-          stopAt = sl;
-          ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, roundTo(sl, tt.at(sl), "down"), stopRef_ + "L-" + today_, childTif).child(id, true));
-          how += "; a stop-loss at " + g(roundTo(sl, tt.at(sl), "down"));
-        }
-        how += holdDays > 1 ? " (a bracket: one cancels the other, good till cancelled; held at most " + std::to_string(holdDays) + " sessions, then sold in the closing auction)"
-                            : " (a bracket: one cancels the other; the rest sold in the closing auction)";
-      } else {
-        id = ib_.place(c, order);
-      }
+      const double takeAt = has(o, "bracketTake") && num(o, "bracketTake") > 0 ? num(o, "bracketTake") * scale : NAN;
+      const double stopAt = has(o, "bracketStop") && num(o, "bracketStop") > 0 ? num(o, "bracketStop") * scale : NAN;
+      bool auctionOnly = order.tif == "GTD";
+      const int id = placeBuy(c, order, qty, bracket, takeAt, stopAt, holdDays, how);
       Fate f = ib_.fate(id, 20);
       if (f.fate == "dead" && order.tif == "GTD") {
         bool tifRefused = false;
@@ -799,6 +847,7 @@ class Holds {
         if (tifRefused) {
           f = ib_.fate(ib_.place(c, NewOrder::of("BUY", "LMT", qty, order.limit, 0, ref_, "DAY")), 20);
           how += " (a day order: IBKR refused the good-till time)";
+          auctionOnly = false;
         }
       }
       ojson plan = ojson::object();
@@ -812,6 +861,9 @@ class Holds {
           plan["openKeep"] = {{"lo", num(o.at("openKeep"), "lo") * scale}, {"hi", num(o.at("openKeep"), "hi") * scale}};
       }
       plan["qty"] = qty;
+      if (auctionOnly) {  // the opening auction's check after the open (auctionFallback): what to place again
+        plan["ticker"] = ticker, plan["limit"] = order.limit, plan["auctionUntil"] = order.goodTill, plan["bracket"] = bracket;
+      }
       plan["exit"] = has(o, "exit") ? o.at("exit") : ojson("up");
       plan["exitAbove"] = has(o, "exitAbove") ? ojson(num(o, "exitAbove")) : ojson();
       plan["days"] = !has(o, "days") || num(o, "days") == 0 ? 5LL : (long long)num(o, "days");

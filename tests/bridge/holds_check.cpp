@@ -348,6 +348,48 @@ static std::string liquidateBook() {
   return liq;
 }
 
+// The opening auction's check: an auction-only buy that did not buy though the share opened under its limit is
+// placed again as a limit buy at the same limit with its bracket (once); one that opened over its limit is left.
+static std::string auctionFallbackCheck() {
+  std::string out;
+  for (const std::string kase : {"under", "over", "bought"}) {
+    at("America/New_York", 9, 20);
+    FakeBroker b;
+    const fs::path st = dir / ("holds-US-fallback-" + kase + ".json");
+    ojson o = bracketOrder();
+    o["days"] = 2;
+    run(b, "US", "place", st, book("uk", 2, 5, ojson::array({o})));
+    T* buy = b.find("BRK B", "BUY");
+    check(buy->order.tif == "GTD", "an auction-only buy: " + buy->order.tif);
+    if (kase == "bought") b.fill(buy, buy->order.qty, 483);
+    else buy->status = "Cancelled";  // expired with the auction, not bought
+    b.bars5["BRK B"] = {{kase == "over" ? 486.0 : 482.0, 487, 481, 485}};
+    at("America/New_York", 9, 31);  // the auction-only buy still good: nothing yet
+    const std::string early = run(b, "US", "protect", st, ojson());
+    check(!contains(early, "auction"), "while the auction-only buy is good, no check: " + early);
+    at("America/New_York", 9, 35);
+    const std::string prot = run(b, "US", "protect", st, ojson());
+    const auto buys = b.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "BUY"; });
+    if (kase == "under") {
+      const T* again = buys.back();
+      const auto children = b.where([&](const T& t) { return t.order.parentId == again->id; });
+      const auto u = until(again->order.goodTill, "America/New_York");
+      check(buys.size() == 2 && again->order.type == "LMT" && again->order.limit == buy->order.limit && again->order.qty == buy->order.qty && children.size() == 2 &&
+                u.first == 10 && u.second == 5 && contains(prot, "bought again"),
+            "opened under its limit: bought again at the limit, its bracket with it, good 30 minutes: " + prot);
+    } else if (kase == "over") {
+      check(buys.size() == 1 && contains(prot, "over its limit"), "opened over its limit: not bought, as the model: " + prot);
+    } else {
+      check(buys.size() == 1 && !contains(prot, "bought again"), "bought in the auction: nothing more: " + prot);
+    }
+    const std::string again = run(b, "US", "protect", st, ojson());
+    check(b.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "BUY"; }).size() == buys.size() && !contains(again, "bought again"),
+          "once a share a day: " + again);
+    out += prot + "\n";
+  }
+  return out;
+}
+
 static std::string usBook() {
   at("America/New_York", 9, 20);
   FakeBroker b;
@@ -567,6 +609,7 @@ int main() {
   show(adaptiveChecks(), "the checks follow the volatility: every 2 minutes on 1-minute bars when it is 4 times its normal, every 15 when calm; OK");
   show(bracketHold(), "held over two sessions: its bracket good till cancelled, kept at the first close, placed again by the 5-minute protection when it stopped working, sold at the second close; OK");
   show(bracketIntraday(), "the 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser 2 sigma down sold (its bracket cancelled), nothing changed without a rule; OK");
+  show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
   show(openResetCheck(), "the daily opening reset: kept under its bracket when the session opens within its range, sold at once (its bracket cancelled) outside it; the evening's range taken at the morning placing, nothing before the open; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");
   show(usBook(), "US: BRK.B as BRK B, routed SMART, good only through New York's opening auction; OK");
