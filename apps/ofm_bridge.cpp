@@ -709,7 +709,8 @@ class Bridge {
         d = {false, e.what()};
       }
       if (d.ok && doneOnOk) markDone(m, stepName);
-      if (stepName != "hold-protect") log(m, stepName, d.ok, d.summary);
+      // a step that gave way to another market's fetch (tried again later) is not an outcome: not on the desk
+      if (stepName != "hold-protect" && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary);
       err(m + " " + stepName + ": " + (d.ok ? "" : "FAILED ") + d.summary);
       std::lock_guard<std::mutex> l(m_);
       running.erase(k);
@@ -760,6 +761,9 @@ class Bridge {
         // the day's 5-minute bars, then (once they are in) the day's shares' quoted spreads, the last two sessions (a
         // failure only said); another market's fetch running: neither now, the step tried again later
         const Done d = fetchIntraday(m, 1, {});
+        // IBKR gives this account no 5-minute data for the market (no permission, 162): not asked again today
+        if (!d.ok && d.summary.find("message:No market") != std::string::npos)
+          return Done{true, m + " 5-minute bars: IBKR gives this account no 5-minute data for the market (no market data permission); not asked again today"};
         if (!d.ok) return d;
         const Done q = fetchSpreads(m, 2, {}, false);
         return Done{true, d.summary + "; " + (q.ok ? "" : "FAILED ") + q.summary};
