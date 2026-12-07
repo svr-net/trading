@@ -42,6 +42,9 @@ struct Result {
   std::string last;
 };
 
+// A market's IBKR client ids: its own ten from 17 (UK 17-26, EU 27-36, ...), one per kind of connection, so no two
+// connections at once ever share one (IBKR refuses the second): +0 the steps, +1 the spreads, +2 the daily bars, +3 the
+// check, +5 the leftovers, +6 the trades read, +7 the hold book, +8 the portfolio, +9 the 5-minute bars (9: the ping).
 inline int clientId(const std::string& market) {
   const auto& ms = book::MARKETS;
   return 17 + 10 * int(std::find(ms.begin(), ms.end(), market) - ms.begin());
@@ -587,7 +590,7 @@ inline Result spreads(const std::string& market, const std::vector<std::string>&
   std::map<std::pair<std::string, std::string>, DaySpread> rows;
   const int span = std::max(1, std::min(60, sessions));
   try {
-    auto ib = Ib::connect(clientId(market) + 10);
+    auto ib = Ib::connect(clientId(market) + 1);  // a market's connections stay within its ten (+10 is the next market's own)
     parallel(tickers.size(), p, [&](std::size_t k) {
       const std::string& t = tickers[k];
       const Share q = ib->qualify(shareOf(t, market));
