@@ -619,6 +619,9 @@ inline ojson diag(const std::string& market) {
     const auto b = ib->bars(q, "5 D", 20);
     out["historyBars"] = b.size();
     if (b.empty() && !Ib::barsError().empty()) out["historyError"] = Ib::barsError();
+    const auto qb = ib->quoteBars(q, "1 D", 30);  // the quoted spreads' source (BID_ASK)
+    out["quoteBars"] = qb.size();
+    if (qb.empty() && !Ib::barsError().empty()) out["quoteError"] = Ib::barsError();
   }
   try {
     ojson held = ojson::array();

@@ -1106,6 +1106,19 @@ class Bridge {
       return reply(202, {{"ok", true}, {"log", m + ": fetching " + std::to_string(nDays) + " sessions of 5-minute bars from IBKR in the background (" +
                                                    std::to_string(given.size()) + " shares)"}});
     }
+    if (r.path == "/ibkr-check") {
+      // the market's IBKR check now: the account, the data type IBKR gives (1 real time, 3 delayed), the quote, the
+      // daily and the quote history of one liquid share
+      rec::pause().hold();
+      ojson d;
+      try {
+        d = rec::diag(m);
+      } catch (const std::exception& e) {
+        d = {{"api", false}, {"error", e.what()}};
+      }
+      rec::pause().release();
+      return reply(200, d);
+    }
     if (r.path == "/spreads") {
       // the quoted spreads now: {"days": sessions (20), "pool": true for the market's whole pool (else the day's shares),
       // "tickers": [...] these shares}

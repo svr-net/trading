@@ -150,6 +150,8 @@ jobs:
               post() { sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 200 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' "http://bridge$1" -d "$2"; }
               for m in $(echo "$MARKETS" | tr ',' ' '); do
                 echo "$m placing (dry run): $(post /place "{\"market\": \"$m\", \"dryRun\": true}" | jq -r '.log // .error' | tail -1)"
+                # the market's data as IBKR gives it (no prices: the type, whether quotes and histories come)
+                echo "$m data: $(post /ibkr-check "{\"market\": \"$m\"}" | jq -r '"type \(.dataType // "?") (1 real time, 3 delayed), quote \(if .bid or .last then "yes" else "no" end), daily bars \(.historyBars // 0), bid/ask bars \(.quoteBars // 0)\(if .quoteError then " (" + .quoteError[0:80] + ")" else "" end)"')"
               done
               m=$(echo "$MARKETS" | cut -d, -f1)
               echo "$m test order: $(post /test-order "{\"market\": \"$m\"}" | jq -r '.log // .error' | sed -E 's/[0-9]+\.[0-9]+/#/g')"
