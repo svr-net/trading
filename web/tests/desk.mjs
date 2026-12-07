@@ -28,7 +28,7 @@ const files = {
   'bridge/cloud/runs.json': JSON.stringify([{ at: now, step: 'hold place', market: 'UK', ok: true, summary: 'UK multi-day book (place): 2 held', lines: [] }]),
   'bridge/cloud/account.json': JSON.stringify({ at: now, account: { 'NetLiquidation:GBP': '10234.5', 'TotalCashValue:GBP': '6000', '$LEDGER-UnrealizedPnL:BASE': '15.25', '$LEDGER-UnrealizedPnL:EUR': '3' },
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
-  'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }] }),
+  'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, checks: { day: today, count: 42, last: now, ok: true, every: 5 }, shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }] }),
   'bridge/state.json': JSON.stringify({ files: { 'holds-UK.json': JSON.stringify({ positions: { AAA: { conId: 1, qty: 10, entry: 349.5, since: '2026-12-02', closes: 1, days: 2, bracketTake: 372.1, bracketStop: 302.4 } } }) } }),
   'charts/UK.json': JSON.stringify({ AAA: [['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01], ['2026-12-01', -0.01, 0.01, -0.012, 0.0]] }),
   // the history as the C++ tools publish it (ofm_scan desk, from the bridge's records: BBB's day in its state copy, AAA's in
@@ -98,6 +98,10 @@ await step('another market (EU): nothing held there, and back', async () => {
   await page.waitForFunction(() => /Nothing held over the night in this market|No held positions read yet/.test(document.getElementById('held').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /AAA/.test(document.getElementById('held').textContent), null, { timeout: 10000 });
+});
+await step('the 5-minute checks: their count today and the last one', async () => {
+  await page.click('#markets button[data-m="UK"]');
+  await page.waitForFunction(() => /checks: 42 today, the last .* every 5\.0 min/.test(document.getElementById('mkt-note').textContent), null, { timeout: 10000 });
 });
 await step('the history, as the C++ tools publish it', async () => {
   await page.click('#menu-toggle');

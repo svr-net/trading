@@ -121,7 +121,8 @@ class Bridge {
   std::set<std::string> running;                // "<MARKET> <step>"
   std::set<std::string> barsRunning;            // markets fetching the day's bars (the schedule's bars and intraday)
   std::set<std::string> backfilling;
-  std::set<std::string> spreading;  // a market's quoted spreads fetching (one at a time)            // a market's 5-minute backfill (one at a time; never holds back the day's)
+  std::set<std::string> spreading;  // a market's quoted spreads fetching (one at a time)
+  std::map<std::string, ojson> checksLog;  // each market's checks today (the desk's: their count, the last, its outcome)            // a market's 5-minute backfill (one at a time; never holds back the day's)
   std::deque<Action> last;
   std::map<std::string, steady_clock::time_point> beats;
   std::map<std::string, std::pair<steady_clock::time_point, ojson>> trades;
@@ -345,6 +346,15 @@ class Bridge {
       return {r.code == 0, acted.empty() ? "" : acted};
     });
     if (!d.ok || !d.summary.empty()) log(m, "hold-protect", d.ok, d.summary);
+    {
+      std::lock_guard<std::mutex> l(m_);
+      ojson& c = checksLog[m];
+      const std::string day = today(m);
+      if (c.value("day", std::string()) != day) c = {{"day", day}, {"count", 0}};
+      c["count"] = c.value("count", 0) + 1;
+      c["last"] = std::format("{:%FT%TZ}", floor<seconds>(clockNow())), c["ok"] = d.ok, c["acted"] = d.summary;
+      if (const auto it = protectEvery.find(m); it != protectEvery.end()) c["every"] = it->second;
+    }
     return d;
   }
   Done holdsAction(const std::string& m, const std::string& action) {
@@ -1000,6 +1010,10 @@ class Bridge {
         if (!hit) return reply(202, {{"error", note.empty() ? "being read from IBKR: ask again in a minute" : note}, {"shares", ojson::array()}});
         ojson out = hit->second;
         out["age"] = ago(hit->first), out["note"] = note;
+        {
+          std::lock_guard<std::mutex> l(m_);
+          out["checks"] = checksLog.count(m) ? checksLog[m] : ojson();  // the market's checks today (count, last, interval)
+        }
         return reply(200, out);
       }
       return reply(404, {{"error", "not found"}});

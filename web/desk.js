@@ -142,8 +142,11 @@ function renderMarket() {
   $('mkt-title').textContent = `${m} · ${SESSIONS[m][3]}`;
   // the market's last run
   const lastRun = (state.runs || []).find((r) => r.market === m);
-  $('mkt-note').textContent = lastRun ? `last run: ${lastRun.step} ${ago(lastRun.at)}${lastRun.ok ? '' : ' (failed)'}` : '';
   const t = state.trades[m];
+  // the 5-minute checks today (the bridge's count, the last one and its interval)
+  const ck = t?.checks;
+  const checks = ck && ck.count ? `checks: ${ck.count} today, the last ${ago(ck.last)}${ck.ok === false ? ' (failed)' : ''}${ck.every ? `, every ${num(ck.every, 1)} min` : ''}` : '';
+  $('mkt-note').textContent = [lastRun ? `last run: ${lastRun.step} ${ago(lastRun.at)}${lastRun.ok ? '' : ' (failed)'}` : '', checks].filter(Boolean).join(' · ');
   table($('today'), [['Share'], ['State'], ['Bought', 'num'], ['Sold', 'num'], ['Held', 'num'], ['P&L', 'num']],
     (t?.shares || []).map((r) => {
       const pnl = (r.pnl || 0) + (r.open || 0);
