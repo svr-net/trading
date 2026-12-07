@@ -146,7 +146,7 @@ jobs:
           # the round's queue: the runner's own folder in the history (the bridge's user owns the rest; it reads these)
           sudo install -d -m 755 -o "$(id -u)" -g "$(id -g)" history/desk
           put() {  # store path, file: queued when it changed
-            new=$(jq -cS 'if type == "object" then del(.at, .age) else . end' "$2" 2>/dev/null) || return 0
+            new=$(jq -cS 'if type == "object" then del(.at, .age) else . end' "$2" 2>/dev/null) || new=$(md5sum < "$2")  # a text file: its checksum
             [ -f "$2.last" ] && [ "$new" = "$(cat "$2.last")" ] && return 0
             local f="history/desk/$(echo "$1" | tr / _)"
             cp "$2" "$f"; chmod 644 "$f"
@@ -262,6 +262,11 @@ jobs:
             get /status | jq -c '.last // [] | .[]' | while read -r a; do
               w=$(echo "$a" | jq -r .when); echo "$a" | jq -c --arg at "$(date -u -d "$w" +%FT%TZ 2>/dev/null || now)" '{at: $at, step: .action, market, ok, summary}'
             done | jq -s '.' > runs.json && put bridge/cloud/runs.json runs.json
+            # what the bridges say and do (the private store only, never the page: bridge/log/): the trading bridge's
+            # status (IB Gateway's API as it sees it, the steps running, each market's checks) and the container's last lines
+            { get /status | jq '{at: (now | todate), gatewayApi, busy, auto}'; for m in $(echo "$MARKETS" | tr ',' ' '); do get "/trades?market=$m" | jq -c --arg m "$m" '{market: $m, checks}'; done; } > status.json 2>/dev/null &&
+              put bridge/log/status.json status.json
+            docker logs --tail 300 ibkr > container.log 2>&1 && put bridge/log/container.txt container.log
             usage
             flush
             swap
