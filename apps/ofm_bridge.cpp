@@ -737,10 +737,12 @@ class Bridge {
         return d;
       }, true);
       else if (s == "intraday") job(m, s, [this, m] {
-        // the day's 5-minute bars, then the day's shares' quoted spreads (the last two sessions; a failure only said)
+        // the day's 5-minute bars, then (once they are in) the day's shares' quoted spreads, the last two sessions (a
+        // failure only said); another market's fetch running: neither now, the step tried again later
         const Done d = fetchIntraday(m, 1, {});
+        if (!d.ok) return d;
         const Done q = fetchSpreads(m, 2, {}, false);
-        return Done{d.ok, d.summary + "; " + (q.ok ? "" : "FAILED ") + q.summary};
+        return Done{true, d.summary + "; " + (q.ok ? "" : "FAILED ") + q.summary};
       }, true);
       else if (s == "leftovers") job(m, s, [this, m] { return sellLeftovers(m); }, true);
       else if (s == "place") job(m, s, [this, m] { return place(m); }, false);
