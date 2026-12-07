@@ -121,11 +121,13 @@ jobs:
             sleep 10
           done
           if [ "${n:-0}" -gt 0 ]; then
+            # the data bridge (bars, 5-minute bars, spreads: data.sock) up too
+            for i in $(seq 1 12); do sudo test -S "$PWD/history/data.sock" && break; sleep 5; done
             # The 5-minute backfill (config/intraday-backfill.json): each market's shares, into svr-net/eod in the background;
             # months the store already holds are skipped, so the day's sessions share the work within IBKR's pacing.
             curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/intraday-backfill.json -o backfill.json 2>/dev/null &&
               jq -c '.markets // {} | to_entries[] | {market: .key, days: .value.days, tickers: .value.tickers}' backfill.json | while read -r job; do
-                echo "5-minute backfill $(echo "$job" | jq -r '.market') ($(echo "$job" | jq '.tickers | length') shares, $(echo "$job" | jq '.days') days): $(sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/intraday -d "$job" | jq -r '.log // .error')"
+                echo "5-minute backfill $(echo "$job" | jq -r '.market') ($(echo "$job" | jq '.tickers | length') shares, $(echo "$job" | jq '.days') days): $(sudo curl -s --unix-socket "$PWD/history/data.sock" --max-time 60 -X POST -H "X-Bridge-Key: $key" -H 'Content-Type: application/json' http://bridge/intraday -d "$job" | jq -r '.log // .error')"
               done
             exit 0
           fi
@@ -197,6 +199,7 @@ jobs:
           # backfill with repeats leaves its next one for after this run ("after").
           ec() { docker exec -i -u 1000:1000 ibkr /app/bridge/eod_git --dir /data/eodgit/eod.git "$@"; }
           post() { sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 200 -X POST -H "X-Bridge-Key: $KEY" -H 'Content-Type: application/json' "http://bridge$1" -d "$2"; }
+          postd() { sudo curl -s --unix-socket "$PWD/history/data.sock" --max-time 200 -X POST -H "X-Bridge-Key: $KEY" -H 'Content-Type: application/json' "http://bridge$1" -d "$2"; }  # the data bridge
           said() { jq -r '.log // .error // "no answer"' 2>/dev/null || echo "no answer"; }
           curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/intraday-backfill.json -o backfill.json 2>/dev/null || true
           handle() {  # one request (its JSON): what the bridge answered
@@ -204,11 +207,11 @@ jobs:
             kind=$(jq -r '.kind // ""' <<< "$r"); ms=$(jq -r '(.markets // []) | map(ascii_upcase) | join(" ")' <<< "$r")
             [ -n "$ms" ] || ms=$(echo "$MARKETS" | tr ',' ' ')
             case "$kind" in
-              bars) post /bars "$(jq -nc --arg ms "$ms" '($ms | split(" ")) as $l | {market: $l[0], markets: $l, daily: true}')" | said;;
-              spreads) for m in $ms; do echo "$m: $(post /spreads "$(jq -c --arg m "$m" '{market: $m, days: ((.days // 20) | tonumber? // 20), pool: true}' <<< "$r")" | said)"; done;;
+              bars) postd /bars "$(jq -nc --arg ms "$ms" '($ms | split(" ")) as $l | {market: $l[0], markets: $l, daily: true}')" | said;;
+              spreads) for m in $ms; do echo "$m: $(postd /spreads "$(jq -c --arg m "$m" '{market: $m, days: ((.days // 20) | tonumber? // 20), pool: true}' <<< "$r")" | said)"; done;;
               backfill) for m in $ms; do
                           job=$(jq -c --arg m "$m" '.markets[$m] // empty | {market: $m, days: .days, tickers: .tickers}' backfill.json 2>/dev/null)
-                          if [ -n "$job" ]; then echo "$m: $(post /intraday "$job" | said)"; else echo "$m: not in config/intraday-backfill.json"; fi
+                          if [ -n "$job" ]; then echo "$m: $(postd /intraday "$job" | said)"; else echo "$m: not in config/intraday-backfill.json"; fi
                         done;;
               place) for m in $ms; do echo "$m: $(post /place "{\"market\": \"$m\"}" | said)"; done;;
               sell) post /flatten "$(jq -c '{symbols: (.symbols // [])}' <<< "$r")" | said | sed -E 's/[0-9]+\.[0-9]+/#/g';;

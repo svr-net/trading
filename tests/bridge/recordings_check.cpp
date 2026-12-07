@@ -1,6 +1,9 @@
 // The recordings' pure parts (bridge/recordings.hpp): numbers and dates as the store's files have them; the daily bars' merge (a fetch's share-days replace the kept ones, sorted); a month of
 // 5-minute bars merged with the store's (a day answered again replaces the kept one); IBKR's bars by day; the workers:
 // every item once, nothing new while paused, the pause acknowledged once none is busy, a failure stopping the rest.
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
 #include <atomic>
 #include <cstdio>
 #include <iostream>
@@ -16,7 +19,29 @@ static void expect(bool ok, const std::string& what) {
   bad += !ok;
 }
 
+namespace fs = std::filesystem;
+
 int main() {
+  {  // the pause shared by the trading and the data bridge (BRIDGE_SHARED): another live process's hold and fetch seen,
+     // a dead one's mark ignored and cleared, this process's own never taken for the other's
+    const fs::path d = fs::temp_directory_path() / ("pause-check-" + std::to_string(::getpid()));
+    fs::create_directories(d);
+    ::setenv("BRIDGE_SHARED", d.c_str(), 1);
+    auto& p = rec::pause();
+    p.fetching(true);
+    const bool own = !p.fetchingElsewhere();
+    p.fetching(false);
+    std::ofstream(d / "pause-hold-1").flush();          // a live process (pid 1)
+    std::ofstream(d / "pause-fetching-999999").flush(); // a process long gone
+    const bool live = p.on() && !p.fetchingElsewhere() && !fs::exists(d / "pause-fetching-999999");
+    fs::remove(d / "pause-hold-1");
+    p.hold();
+    const bool mine = fs::exists(d / ("pause-hold-" + std::to_string(::getpid())));
+    p.release();
+    expect(own && live && mine && !p.on() && fs::is_empty(d),
+           "the shared pause: another process's hold seen, a dead process's mark cleared, its own not taken for another's");
+    fs::remove_all(d);
+  }
   expect(rec::py(1.0) == "1.0" && rec::py(182.52) == "182.52" && rec::py(34918.0) == "34918.0" && rec::py(0.1 + 0.2) == "0.30000000000000004" && rec::py(NAN) == "" &&
              rec::py(12345678.25) == "12345678.25" && rec::py(0.00005) == "0.00005",
          "numbers as the store's files have them (whole: .0; else the shortest that reads back)");

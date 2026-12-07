@@ -10,6 +10,7 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cerrno>
 #include <cmath>
 #include <filesystem>
 #include <format>
@@ -22,6 +23,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <signal.h>
+#include <unistd.h>
 
 #include "bridge/book.hpp"
 #include "bridge/csv.hpp"
@@ -68,22 +72,59 @@ inline std::string isoDay(std::string t) {
 }
 
 // --- the pause: while a step needs the gateway, a fetch starts nothing new and says so once none of its work is busy
+// Shared with the container's other bridge process (BRIDGE_SHARED: a folder both see; the trading bridge and the data
+// bridge): a step's hold seen by the other's fetches, their pause acknowledged back, and whether a fetch is running.
+// Each a file holding its writer's process id: a process gone (crashed, restarted) leaves no hold behind.
 class Pause {
  public:
-  void hold() { n_++; }
+  void hold() {
+    if (n_++ == 0) mark("hold", true);
+  }
   void release() {
-    if (--n_ <= 0) n_ = 0, acked_ = false;
+    if (--n_ <= 0) n_ = 0, acked_ = false, mark("hold", false), mark("acked", false);
   }
-  bool on() const { return n_ > 0; }
+  bool on() const { return n_ > 0 || seen("hold"); }
   void clearIfFree() {
-    if (n_ == 0) acked_ = false;
+    if (!on()) acked_ = false, mark("acked", false);
   }
-  void ack(bool v) { acked_ = v; }
-  bool acked() const { return acked_; }
+  void ack(bool v) {
+    acked_ = v;
+    mark("acked", v);
+  }
+  bool acked() const { return acked_ || seen("acked"); }
+  // a fetch running in this process (claimed or released), and in the other one
+  void fetching(bool v) { mark("fetching", v); }
+  bool fetchingElsewhere() const { return seen("fetching"); }
 
  private:
   std::atomic<int> n_{0};
   std::atomic<bool> acked_{false};
+  static std::string dir() {
+    static const std::string d = env("BRIDGE_SHARED", "");
+    return d;
+  }
+  static void mark(const std::string& name, bool on) {
+    if (dir().empty()) return;
+    const std::string f = dir() + "/pause-" + name + "-" + std::to_string(::getpid());
+    std::error_code ec;
+    if (on) std::ofstream(f).flush();
+    else std::filesystem::remove(f, ec);
+  }
+  // another live process's mark (a file of a process no longer running is removed)
+  static bool seen(const std::string& name) {
+    if (dir().empty()) return false;
+    std::error_code ec;
+    const std::string prefix = "pause-" + name + "-";
+    for (const auto& e : std::filesystem::directory_iterator(dir(), ec)) {
+      const std::string n = e.path().filename().string();
+      if (n.rfind(prefix, 0) != 0) continue;
+      const int pid = std::atoi(n.c_str() + prefix.size());
+      if (pid <= 0 || pid == ::getpid()) continue;
+      if (::kill(pid, 0) == 0 || errno == EPERM) return true;
+      std::filesystem::remove(e.path(), ec);
+    }
+    return false;
+  }
 };
 inline Pause& pause() {
   static Pause p;

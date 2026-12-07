@@ -78,6 +78,16 @@ from `bridge-image.yml`). It places each market's book at IBKR: buys in the open
 morning sells at the open what the strategy dropped (the orders file's `updates`). A position with no exit
 level (`exitAbove: null`) is held until the strategy drops it. See [docs/ibkr.md](docs/ibkr.md).
 
+Its parts run apart, so a change or a failure in one leaves the others working:
+- **Two bridges in the container:** the trading bridge (the steps, the 5-minute checks, the desk; `bridge.sock`) and the
+  data bridge (daily and 5-minute bars, spreads, backfills; `data.sock`), each with its own IBKR connections and restart
+  loop; a step's hold on IBKR passes between them through a shared folder.
+- **Updates without a new login:** each round the gateway run swaps a newer bridge image into the running container
+  once no step is running; only the bridges restart (seconds), IB Gateway stays logged in.
+- **Requests, not runs:** bars, spreads, backfills, a placing, a sale or a test are requests (the IBKR request workflow,
+  `.github/workflows/ibkr-request.yml`) left in svr-net/eod `bridge/requests/`; the gateway run takes them within a
+  minute, or one is started for them, and their answers are kept in `bridge/requests-done/`.
+
 ## The trading desk (`web/`)
 
 The page is the trading desk alone (`web/index.html`): the IBKR account, each market's session and day, the next

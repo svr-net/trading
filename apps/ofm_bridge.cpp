@@ -99,6 +99,13 @@ struct Action {
 class Bridge {
  public:
   const std::vector<std::string> automatic = listOf(env("AUTO_MARKETS", ""));
+  // BRIDGE_ROLE (or the first argument): "trade" the trading bridge (the steps, the checks, the desk's reads, the state
+  // in the store, the watchdog), "data" the data bridge (IBKR's daily and 5-minute bars, the spreads, the backfills),
+  // each its own process, IBKR connections and socket, so a long fetch never holds a step back; empty: both in one
+  std::string role = env("BRIDGE_ROLE", "");
+  bool trading() const { return role != "data"; }
+  bool fetches() const { return role != "trade"; }
+  static bool dataStep(const std::string& s) { return s == "bars" || s == "intraday"; }
   const std::string key = env("BRIDGE_KEY", ""), version = env("BRIDGE_VERSION", "unknown");
   const fs::path history = book::historyDir(), cache = book::cacheDir();
   const std::string started = stamp();
@@ -274,7 +281,7 @@ class Bridge {
     bool fetching;
     {
       std::lock_guard<std::mutex> l(m_);
-      fetching = !barsRunning.empty() || !backfilling.empty();
+      fetching = !barsRunning.empty() || !backfilling.empty() || p.fetchingElsewhere();
     }
     if (fetching)
       for (int i = 0; i < 150 && !p.acked(); ++i) rec::sleepFor(1);
@@ -431,11 +438,13 @@ class Bridge {
     std::lock_guard<std::mutex> l(m_);
     if (!fetching.empty()) return false;
     fetching.insert(m);
+    rec::pause().fetching(true);  // the trading bridge's steps wait for this one's pause (BRIDGE_SHARED)
     return true;
   }
   void release(std::set<std::string>& fetching, const std::string& m) {
     std::lock_guard<std::mutex> l(m_);
     fetching.erase(m);
+    rec::pause().fetching(!barsRunning.empty() || !backfilling.empty() || !spreading.empty());
   }
   bool claimBars(const std::string& m) { return claim(barsRunning, m); }
   void releaseBars(const std::string& m) { release(barsRunning, m); }
@@ -715,6 +724,7 @@ class Bridge {
       if (s == "leftovers" || s == "place" || s == "close" || s == "flat" || s == "report" || s == "hold-place" || s == "hold-close" || s == "hold-record")
         w.stepsPending = true;
     }
+    if (!trading() && rec::pause().on()) w.stepsPending = true;  // the trading bridge's step holding IBKR (BRIDGE_SHARED)
     for (const auto& [k, a] : attempts) {
       const auto p1 = k.find(' '), p2 = k.rfind(' ');
       if (k.substr(0, p1) == m && k.substr(p2 + 1) == d) w.attempts[k.substr(p1 + 1, p2 - p1 - 1)] = a;
@@ -724,6 +734,7 @@ class Bridge {
 
   void tick(const std::string& m) {
     for (const auto& s : sch::due(m, world(m))) {
+      if (dataStep(s) ? !fetches() : !trading()) continue;  // the other bridge's step
       if (s == "bars") job(m, s, [this, m] {
         const Done d = fetchBars(m, true);
         if (!d.ok && d.summary.find("162:") != std::string::npos) markDone(m, "bars");  // IBKR refusing the data: not asked again today
@@ -780,7 +791,7 @@ class Bridge {
         gateway.ok = ok, gateway.checked = stamp();
         gateway.fails = hung ? gateway.fails + 1 : 0;
         gateway.closed = !ok && !hung ? gateway.closed + 1 : 0;
-        const int most = barsRunning.empty() && backfilling.empty() ? 3 : 6;  // a bars fetch slows the gateway's answers
+        const int most = barsRunning.empty() && backfilling.empty() && !rec::pause().fetchingElsewhere() ? 3 : 6;  // a bars fetch slows the gateway's answers
         if (gateway.fails >= most || gateway.closed >= 10) {
           restart = true;
           what = gateway.closed >= 10 ? "IB Gateway's port closed for " + std::to_string(gateway.closed) + " minutes" : "IB Gateway did not answer " + std::to_string(most) + " times";
@@ -852,6 +863,7 @@ class Bridge {
     std::map<std::string, long long> out;
     for (const auto& [loop, limit] : std::map<std::string, long long>{{"scheduler", 300}, {"watchdog", 600}, {"refresher", 300}}) {
       if (automatic.empty() && loop != "refresher") continue;
+      if (!trading() && loop != "scheduler") continue;  // the data bridge turns only its scheduler
       const auto it = beats.find(loop);
       const long long a = it == beats.end() ? ago(startedAt) : ago(it->second);
       if (a > limit) out[loop] = a;
@@ -860,15 +872,17 @@ class Bridge {
   }
 
   void start() {
-    restored = mirror.restore();
-    err("state: " + restored);
-    mirror.start(restored);
-    if (!automatic.empty()) {
-      seedDone();
-      daemon("scheduler", [this] { scheduler(); });
-      daemon("watchdog", [this] { watchdog(); });
+    if (trading()) {  // the state in the store: the trading bridge's (the data bridge reads the same history folder)
+      restored = mirror.restore();
+      err("state: " + restored);
+      mirror.start(restored);
     }
-    daemon("refresher", [this] { refresher(); });
+    if (!automatic.empty()) {
+      if (trading()) seedDone();
+      daemon("scheduler", [this] { scheduler(); });
+      if (trading()) daemon("watchdog", [this] { watchdog(); });
+    }
+    if (trading()) daemon("refresher", [this] { refresher(); });
   }
 
   // --- GET /status, GET /diag
@@ -982,6 +996,11 @@ class Bridge {
     }
     if (r.method == "GET" && r.path == "/status") return reply(200, status());
     if (!key.empty() && (!r.headers.count("x-bridge-key") || r.headers.at("x-bridge-key") != key)) return reply(401, {{"error", "the bridge's key is needed"}});
+    {  // each bridge its own endpoints (BRIDGE_ROLE)
+      const bool data = r.path == "/bars" || r.path == "/intraday" || r.path == "/spreads";
+      if (data && !fetches()) return reply(409, {{"error", "bars, 5-minute bars and spreads go to the data bridge (data.sock)"}});
+      if (!data && !trading() && r.path != "/version") return reply(404, {{"error", "the data bridge serves bars, 5-minute bars and spreads only"}});
+    }
     if (r.method == "GET") {
       if (r.path == "/version") return reply(200, {{"bridge", "c++"}, {"version", version}, {"api", "IBKR's C++ client"}});
       if (r.path == "/diag") return reply(200, {{"checks", diag()}});
@@ -1177,7 +1196,7 @@ namespace __gnu_cxx {
 const char* zoneinfo_dir_override() { return bridge::zoneinfoDir(); }
 }  // namespace __gnu_cxx
 
-int main() {
+int main(int argc, char** argv) {
   std::signal(SIGPIPE, SIG_IGN);
   // every market's zone, or no start: the day's steps are times in them (a bridge that cannot read them would trade
   // at the wrong times, or not at all)
@@ -1188,11 +1207,16 @@ int main() {
       return 1;
     }
   static Bridge b;
+  if (argc > 1) b.role = argv[1];
+  if (!b.role.empty() && b.role != "trade" && b.role != "data") {
+    err("the role must be trade or data (or none: both): " + b.role);
+    return 2;
+  }
   b.start();
-  const std::string socket = env("BRIDGE_SOCKET", (b.history / "bridge.sock").string());
+  const std::string socket = env("BRIDGE_SOCKET", (b.history / (b.role == "data" ? "data.sock" : "bridge.sock")).string());
   try {
     http::Server server(socket, [](const http::Request& r) { return b.handle(r); });
-    err("listening on " + server.path() + " (version " + b.version + ")");
+    err("listening on " + server.path() + " (version " + b.version + (b.role.empty() ? "" : ", the " + b.role + " bridge") + ")");
     server.run();
   } catch (const std::exception& e) {
     err(e.what());
