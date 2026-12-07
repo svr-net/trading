@@ -39,6 +39,8 @@ class FakeBroker : public Broker {
   std::vector<std::unique_ptr<T>> trades;
   std::vector<Fill> fillList;
   std::set<std::string> noCloseOrders;
+  int delay = 0;  // the market data's delay (minutes) the stand-in says
+  int dataDelayMinutes(const Share&) override { return delay; }
 
   static std::string symOf(int conId) {
     for (const auto& [s, id] : conIds())

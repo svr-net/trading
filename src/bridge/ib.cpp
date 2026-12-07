@@ -651,6 +651,13 @@ int Ib::dataType(int id) const {
   const auto it = impl_->dataTypes.find(id);
   return it == impl_->dataTypes.end() ? 0 : it->second;
 }
+int Ib::dataDelayMinutes(const Share& s) {
+  const int id = stream(s, "", 3);  // real time where the account has it, else delayed: IBKR says which (1/2 or 3/4)
+  int t = 0;
+  for (int i = 0; i < 16 && (t = dataType(id)) == 0; ++i) sleep(0.25);
+  unstream(id);
+  return t == 3 || t == 4 ? 20 : 0;
+}
 std::map<std::string, double> Ib::quote(const Share& s, double seconds, const std::vector<std::string>& want) {
   const int id = stream(s, "", 4);
   std::map<std::string, double> got;

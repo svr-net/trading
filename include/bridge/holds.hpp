@@ -173,12 +173,14 @@ inline std::chrono::sys_seconds localToday(const std::string& zone, int h, int m
   return floor<seconds>(tz->to_sys(day + hours(h) + minutes(m)));
 }
 
-inline std::string auctionEndUtc(const std::string& market, const std::string& ticker) {
+// The end of the share's opening auction, and `delay` minutes more (its market data that far behind: a paper account
+// fills from it, so on delayed data an auction-only buy must outlive the open by that much to see it at all).
+inline std::string auctionEndUtc(const std::string& market, const std::string& ticker, int delay = 0) {
   const auto k = ticker.find(':');
   const auto a = auctionEnd().find(k == std::string::npos ? "" : ticker.substr(0, k));
-  if (a != auctionEnd().end()) return utcStamp(localToday(a->second.zone, a->second.hour, a->second.minute));
+  if (a != auctionEnd().end()) return utcStamp(localToday(a->second.zone, a->second.hour, a->second.minute) + std::chrono::minutes(delay));
   const auto& o = marketOpen().at(market);
-  return utcStamp(localToday(o.zone, o.hour, o.minute) + std::chrono::minutes(kAuctionMinutes));
+  return utcStamp(localToday(o.zone, o.hour, o.minute) + std::chrono::minutes(kAuctionMinutes + delay));
 }
 
 inline std::string said(const std::vector<std::string>& msgs) {
@@ -306,6 +308,7 @@ class Holds {
   ojson st_;
   std::vector<std::string> lines_;
   std::map<std::string, Position> held_;
+  int dataDelay_ = -1;  // the market data's delay in minutes (asked once a placing; -1: not yet)
 
   ojson& map(const std::string& k) { return st_[k]; }
   static ojson asMap(const ojson& v) { return v.is_object() ? v : ojson::object(); }
@@ -737,8 +740,10 @@ class Holds {
           order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY");
           how = "in the opening auction, then all day, at most its limit (a day order)";
         } else if (openEntry) {  // the auction only, at most its limit
-          order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "GTD").until(auctionEndUtc(market_, ticker));
-          how = "in the opening auction, at most its limit";
+          if (dataDelay_ < 0) dataDelay_ = ib_.dataDelayMinutes(c);  // once a placing: the market's data, real time or delayed
+          order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "GTD").until(auctionEndUtc(market_, ticker, dataDelay_));
+          how = dataDelay_ > 0 ? "in the opening auction, at most its limit (good " + std::to_string(dataDelay_) + " minutes longer: the market data is delayed)"
+                               : "in the opening auction, at most its limit";
           if (order.goodTill <= utcStamp(clock()())) {
             order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY");  // placed by hand after the auction
             how = "at most its limit (a day order: the opening auction is over)";

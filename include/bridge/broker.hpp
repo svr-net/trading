@@ -135,6 +135,9 @@ class Broker {
   virtual void cancel(int orderId) = 0;
   // The share's finished bars of today of `minutes` (1 or 5: open, high, low, close), oldest first; none by default.
   virtual std::vector<std::array<double, 4>> todayBars(const Share&, int /*minutes*/) { return {}; }
+  // How far behind the share's market data is, in minutes (0: real time). A paper account fills its orders from the
+  // data it has: on delayed data the open reaches it that much later.
+  virtual int dataDelayMinutes(const Share&) { return 0; }
   // A working order changed in place, its id kept (a bracket's legs stay one-cancels-other): its limit and stop prices.
   virtual bool modify(const Ord&, double /*limit*/, double /*aux*/) { return false; }
   // Where the order stands after up to `seconds` (order_fate).

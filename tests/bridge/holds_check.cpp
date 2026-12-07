@@ -129,6 +129,13 @@ static std::string euBook() {
   const auto u = until(buy->order.goodTill, "Europe/Paris");
   check(buy->order.tif == "GTD" && buy->order.limit == 503 && buy->order.qty == 11 && buy->share.exchange == "SBF", placed);
   check(u.first == 9 && u.second == 2, "good till " + buy->order.goodTill);
+  {  // the market data delayed (a paper account without real-time data): the buy outlives the open by the delay
+    FakeBroker bd;
+    bd.delay = 20;
+    const std::string pd = run(bd, "EU", "place", dir / "holds-EU-delayed.json", bk);
+    const auto ud = until(bd.find("MC", "BUY")->order.goodTill, "Europe/Paris");
+    check(ud.first == 9 && ud.second == 22 && contains(pd, "20 minutes longer"), "delayed data: good till " + bd.find("MC", "BUY")->order.goodTill + "; " + pd);
+  }
   at("Europe/Paris", 10, 30);
   FakeBroker b2;
   const std::string late = run(b2, "EU", "place", dir / "holds-EU-late.json", bk);
