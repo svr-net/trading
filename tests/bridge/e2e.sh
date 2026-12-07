@@ -52,6 +52,7 @@ get /version | grep -q '"bridge":"c++"' && ok "/version: the C++ bridge" || bad 
 until_ "get /status | grep -q '\"ok\":false,\"fails\"'" 40 && ok "the watchdog: IB Gateway's API silent" || bad "the watchdog: IB Gateway's API silent"
 get /diag | grep -q 'API does not answer' && ok "/diag: the watchdog's finding" || bad "/diag: the watchdog's finding"
 until_ "get /status | grep -q '\"action\":\"report\",\"ok\":false'" 90 && ok "the report tried at 16:45, failing visibly (no gateway)" || bad "the report tried at 16:45"
+grep -q '"action":"report"' "$W/h/actions-all.json" 2>/dev/null && ok "its last actions kept in its history (a restart keeps them)" || bad "its last actions kept in its history"
 post /place '{"market":"UK","dryRun":true}' | grep -Eq 'AAA: buy [0-9]+ at 350' && ok "a dry-run placing: the store's orders (through the clone)" || bad "a dry-run placing"
 [ "$(code -H 'X-Bridge-Key: k' http://bridge/intraday -d '{"market":"UK","days":1,"tickers":["AAA"]}')" = 202 ] && ok "POST /intraday: taken in the background" || bad "POST /intraday"
 [ "$(code -H 'X-Bridge-Key: k' http://bridge/place -d '{"market":"XX"}')" = 400 ] && ok "a bad market refused" || bad "a bad market refused"

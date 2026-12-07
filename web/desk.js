@@ -2,7 +2,7 @@
 // bridge's records in svr-net/eod (bridge/cloud/: the account, each market's day, the runs and the history), published
 // with the page (store/, eod.js): no key in the browser. The next session's trades and their chances come from the
 // page's published results (data/<market>.json, no prices); the positions held under their bracket from the bridge's state.
-import { eodJson, runs, ago, pill } from './eod.js?v=5';
+import { eodJson, runs, ago, pill } from './eod.js?v=6';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 // Each market's regular session in its own time zone (the bridge trades the opening and the closing auction).
@@ -132,7 +132,7 @@ function renderAlerts() {
   box.replaceChildren(el('b', 'Unexpected at Interactive Brokers'), ...items.map((x) => el('div', x)));
 }
 function renderConn() {
-  pill($('conn'), state.runs, state.runsWhy);
+  pill($('conn'), state.runs, state.runsWhy, state.portfolio?.at || '');
   if (state.usage) $('conn').title = `GitHub Actions: ${state.usage.minutes} minutes since ${state.usage.since} (the IBKR gateway's runs; free for a public repository)`;
 }
 
@@ -409,9 +409,9 @@ async function refreshRuns() {
 async function refreshAccount() {
   try {
     const a = await eodJson('bridge/cloud/account.json');
-    state.portfolio = a ? { account: a.account || {}, positions: a.positions || [], age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { account: {}, positions: [] };
+    state.portfolio = a ? { account: a.account || {}, positions: a.positions || [], at: a.at, age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { account: {}, positions: [] };
   } catch (e) { $('pos-note').textContent = `Account not read: ${e.message}`; }
-  renderAccount(); renderPositions(); renderAlerts(); renderHeld();
+  renderAccount(); renderPositions(); renderAlerts(); renderHeld(); renderConn();
 }
 async function refreshTrades(m) {
   try {

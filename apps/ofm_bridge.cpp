@@ -94,6 +94,7 @@ struct Action {
   std::string when, market, action;
   bool ok;
   std::string summary;
+  std::string at;  // UTC (yyyy-mm-ddThh:mm:ssZ): the order across markets' zones
 };
 
 class Bridge {
@@ -148,10 +149,29 @@ class Bridge {
   std::set<std::string> buysOff;
   std::string buysNote = "on (config/buys.json not read yet)";
 
+  // The bridge's last actions, kept in its history folder (actions-<role>.json): a restart or an update keeps them,
+  // and the trading bridge's status shows the data bridge's with its own.
+  fs::path actionsFile(const std::string& r) const { return history / ("actions-" + (r.empty() ? std::string("all") : r) + ".json"); }
+  static ojson actionJson(const Action& a) { return {{"when", a.when}, {"market", a.market}, {"action", a.action}, {"ok", a.ok}, {"summary", a.summary}, {"at", a.at}}; }
   void log(const std::string& market, const std::string& action, bool ok, const std::string& summary) {
     std::lock_guard<std::mutex> l(m_);
-    last.push_front({stamp(market), market, action, ok, summary});
+    last.push_front({stamp(market), market, action, ok, summary, std::format("{:%FT%TZ}", floor<seconds>(clockNow()))});
     while (last.size() > 10) last.pop_back();
+    ojson j = ojson::array();
+    for (const auto& a : last) j.push_back(actionJson(a));
+    std::error_code ec;
+    const fs::path f = actionsFile(role), tmp = f.string() + ".tmp";
+    { std::ofstream(tmp) << j.dump(); }
+    fs::rename(tmp, f, ec);
+  }
+  void loadActions() {  // the last actions a bridge of the same role kept before this one started
+    try {
+      const ojson j = ojson::parse(std::ifstream(actionsFile(role)));
+      std::lock_guard<std::mutex> l(m_);
+      for (const auto& a : j)
+        if (a.is_object()) last.push_back({a.value("when", ""), a.value("market", ""), a.value("action", ""), a.value("ok", false), a.value("summary", ""), a.value("at", "")});
+    } catch (...) {
+    }
   }
   void beat(const std::string& loop) {
     std::lock_guard<std::mutex> l(m_);
@@ -870,6 +890,7 @@ class Bridge {
   }
 
   void start() {
+    loadActions();
     if (trading()) {  // the state in the store: the trading bridge's (the data bridge reads the same history folder)
       restored = mirror.restore();
       err("state: " + restored);
@@ -898,8 +919,17 @@ class Bridge {
     std::lock_guard<std::mutex> l(m_);
     out["gatewayApi"] = {{"ok", gateway.ok ? ojson(*gateway.ok) : ojson()}, {"fails", gateway.fails}, {"checked", gateway.checked}, {"restarts", gateway.restarts},
                          {"restarted", gateway.restarted}, {"note", gateway.note}};
+    // its own last actions and (the trading bridge) the data bridge's, newest first
+    std::vector<ojson> all;
+    for (const auto& a : last) all.push_back(actionJson(a));
+    if (role == "trade") try {
+        for (const auto& a : ojson::parse(std::ifstream(actionsFile("data"))))
+          if (a.is_object()) all.push_back(a);
+      } catch (...) {
+      }
+    std::stable_sort(all.begin(), all.end(), [](const ojson& a, const ojson& b) { return a.value("at", "") > b.value("at", ""); });
     ojson ls = ojson::array();
-    for (const auto& a : last) ls.push_back({{"when", a.when}, {"market", a.market}, {"action", a.action}, {"ok", a.ok}, {"summary", a.summary}});
+    for (std::size_t i = 0; i < all.size() && i < 15; ++i) ls.push_back(all[i]);
     out["last"] = ls;
     ojson busy = ojson::array();  // the steps running now ("<MARKET> <step>"): an update of the bridge waits for none
     for (const auto& r : running) busy.push_back(r);

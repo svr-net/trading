@@ -103,6 +103,16 @@ await step('the 5-minute checks: their count today and the last one', async () =
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /checks: 42 today, the last .* every 5\.0 min/.test(document.getElementById('mkt-note').textContent), null, { timeout: 10000 });
 });
+await step('the pill with no run listed: the bridge up, from when it last wrote the desk', async () => {
+  const saved = files['bridge/cloud/runs.json'];
+  files['bridge/cloud/runs.json'] = '[]';
+  const p4 = await ctx.newPage();
+  p4.on('pageerror', (e) => errors.push(e.message));
+  await p4.goto(base);
+  await p4.waitForFunction(() => /bridge up · the desk written/.test(document.getElementById('conn').textContent), null, { timeout: 10000 });
+  await p4.close();
+  files['bridge/cloud/runs.json'] = saved;
+});
 await step('the history, as the C++ tools publish it', async () => {
   await page.click('#menu-toggle');
   await page.click('.views button[data-view="history"]');

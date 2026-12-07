@@ -282,7 +282,7 @@ jobs:
               get "/trades?market=$m" | jq --arg at "$(now)" '. + {at: $at}' > "state-$m.json" && put "bridge/cloud/$m/state.json" "state-$m.json"
             done
             get /status | jq -c '.last // [] | .[]' | while read -r a; do
-              w=$(echo "$a" | jq -r .when); echo "$a" | jq -c --arg at "$(date -u -d "$w" +%FT%TZ 2>/dev/null || now)" '{at: $at, step: .action, market, ok, summary}'
+              w=$(echo "$a" | jq -r .when); echo "$a" | jq -c --arg at "$(date -u -d "$w" +%FT%TZ 2>/dev/null || now)" '{at: (.at // $at), step: .action, market, ok, summary}'
             done | jq -s '.' > runs.json && put bridge/cloud/runs.json runs.json
             # what the bridges say and do (the private store only, never the page: bridge/log/): the trading bridge's
             # status (IB Gateway's API as it sees it, the steps running, each market's checks) and the container's last lines
