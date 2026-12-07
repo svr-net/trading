@@ -95,6 +95,15 @@ inline bool mayTry(const World& w, const std::string& step, double everyMin, int
   return it->second.last == sys_seconds{} || w.now - it->second.last >= seconds(static_cast<long long>(everyMin * 60));
 }
 
+// A market's checks of the day (the desk's: their count, the last one's time and outcome, the interval) after one more:
+// a new day (or none yet) starts again from 0.
+inline void countCheck(ojson& c, const std::string& day, const std::string& at, bool ok, const std::string& acted, double every) {
+  if (!c.is_object() || c.value("day", std::string()) != day) c = {{"day", day}, {"count", 0}};
+  c["count"] = c.value("count", 0) + 1;
+  c["last"] = at, c["ok"] = ok, c["acted"] = acted;
+  if (every > 0) c["every"] = every;
+}
+
 // The steps to start now in the market, in order.
 inline std::vector<std::string> due(const std::string& m, const World& w) {
   std::vector<std::string> out;

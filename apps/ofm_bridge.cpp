@@ -355,12 +355,8 @@ class Bridge {
     if (!d.ok || !d.summary.empty()) log(m, "hold-protect", d.ok, d.summary);
     {
       std::lock_guard<std::mutex> l(m_);
-      ojson& c = checksLog[m];
-      const std::string day = today(m);
-      if (c.value("day", std::string()) != day) c = {{"day", day}, {"count", 0}};
-      c["count"] = c.value("count", 0) + 1;
-      c["last"] = std::format("{:%FT%TZ}", floor<seconds>(clockNow())), c["ok"] = d.ok, c["acted"] = d.summary;
-      if (const auto it = protectEvery.find(m); it != protectEvery.end()) c["every"] = it->second;
+      const auto it = protectEvery.find(m);
+      sch::countCheck(checksLog[m], today(m), std::format("{:%FT%TZ}", floor<seconds>(clockNow())), d.ok, d.summary, it == protectEvery.end() ? 0.0 : it->second);
     }
     return d;
   }
