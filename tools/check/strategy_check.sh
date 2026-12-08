@@ -36,4 +36,9 @@ jq -e '.costs.net == true and .costs.atEnd == true
   || { echo "FAIL: the final orders are not in order of expected return, or a cost or fill is off"; jq -c '.orders[] | {ticker, gross, cost, fill, expected, ifFilled}' "$W/$first.json"; exit 1; }
 jq -e 'all(.orders[]; .bracketStop != null and .bracketStop > 0)' "$W/$first.orders" > /dev/null \
   || { echo "FAIL: an order without a stop"; jq -c '.orders[] | {ticker, bracketTake, bracketStop}' "$W/$first.orders"; exit 1; }
-echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop"
+# the watchlist (the 5-minute checks' buys beyond the book): each with a stop, expected to gain after its costs, best
+# first, none of the book's own orders
+jq -e '([.orders[].ticker]) as $o | all(.watch[]; .bracketStop != null and .bracketStop > 0 and .expected > 0 and .cost > 0 and (.ticker as $t | $o | index($t) | not))
+       and ([.watch[] | .expected] as $e | $e == ($e | sort | reverse))' "$W/$first.orders" > /dev/null \
+  || { echo "FAIL: the watchlist: an entry without a stop or an expected gain, out of order, or one of the orders"; jq -c '.watch[] | {ticker, expected, bracketStop}' "$W/$first.orders"; exit 1; }
+echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop; the watchlist ($(jq '.watch | length' "$W/$first.orders") shares) each with a stop and a gain after costs, none of the orders"

@@ -1644,11 +1644,12 @@ int main(int argc, char** argv) {
     }
     std::printf("strategy: the per-trade learning: %zu read back from the learn cache, %zu learnt (%s)\n", lcHits, lcMiss, lcPath.c_str());
   }
+  // the ranked shares the bridge follows beyond the book: the candidates (its 5-minute bars) and the watchlist from them
+  const std::size_t kWatchRanks = std::max<std::size_t>(40, final.size());
   if (!o.ordersOut.empty()) {  // the bridge's multi-day book (prices: the private store only)
     std::ofstream f(o.ordersOut);
     f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << k << ",\"book\":\"hold\",\"days\":" << holdN << ",\"orders\":[";
-    for (std::size_t q = 0; q < final.size(); ++q) {
-      const auto& x = final[q];
+    const auto writeOrder = [&](std::size_t q, const Order& x) {
       const double ifFilled = std::isfinite(x.fill) && x.fill > 0 ? x.net / x.fill : x.net;  // its return once bought
       f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"close\":" << jnum(x.close) << ",\"entry\":\"open\",\"entryDay\":" << (tradeLv(L, x.i)[4] > 0 ? "true" : "false") << ",\"open\":true,\"limit\":" << jnum(x.limit)
         << ",\"bracketTake\":" << (takeOf(L, x.i) > 0 ? jnum(takeOf(L, x.i)) : "null") << ",\"bracketStop\":" << (stopOf(L, x.i) > 0 ? jnum(stopOf(L, x.i)) : "null") << ",\"openKeep\":" << openKeepJson(x.i, false)
@@ -1657,6 +1658,34 @@ int main(int argc, char** argv) {
         << ",\"maxCapital\":" << jnum(o.advShare * d.value[L * N + x.i], "%.2f") << ",\"cost\":" << jnum(x.cost)
         << ",\"costAmount\":" << jnum(x.cost * x.value, "%.4g") << ",\"stampFree\":" << (costs.stampFree.count(d.tickers[x.i]) ? "true" : "false") << ",\"rank\":" << x.rank + 1
         << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << "}";
+    };
+    for (std::size_t q = 0; q < final.size(); ++q) writeOrder(q, final[q]);
+    // The watchlist: the ranked shares after the target, each with its own learnt trade (its buy limit, bracket and
+    // holding, as an order's), only those expected to gain after their round trip, best first. Not placed at the open:
+    // the bridge's 5-minute checks buy one once its price comes down to its limit while a slot of the book is free.
+    f << "],\"watch\":[";
+    {
+      std::vector<std::pair<double, std::size_t>> cand;
+      ranked(*strategy, P, L, cand);
+      const std::set<std::size_t> inTarget(target.begin(), target.end());
+      std::vector<Order> watch;
+      for (std::size_t r = 0; r < cand.size() && r < kWatchRanks; ++r) {
+        const std::size_t i = cand[r].second;
+        if (inTarget.count(i)) continue;
+        Order x{i, r, d.Cf[L * N + i], 0, 0, 0, 0, 0, 0};
+        x.limit = tradeLv(L, i)[3];
+        x.value = std::min(o.capital, o.advShare * d.value[L * N + i]);
+        if (!(x.value >= o.minOrder) || !(x.limit > 0) || (o.capital > 0 && x.limit / unit > o.capital)) continue;
+        x.cost = costs.roundTrip(x.value, d.tickers[i], x.close / unit);
+        x.pr = tradeProbs(L, i, x.cost);
+        x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
+        x.net = tradeLv(L, i)[2];
+        x.gross = x.net + (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
+        if (x.net > 0) watch.push_back(x);
+      }
+      std::stable_sort(watch.begin(), watch.end(), [](const Order& a, const Order& b) { return a.net > b.net; });
+      for (std::size_t q = 0; q < watch.size(); ++q) writeOrder(q, watch[q]);
+      std::printf("strategy: the watchlist: %zu shares after the target expected to gain after their costs\n", watch.size());
     }
     f << "],\"technical\":" << techJson;
     // The day's top-ranked shares (the bridge's 5-minute bars and recordings follow them): the orders' rivals by score.
@@ -1664,7 +1693,7 @@ int main(int argc, char** argv) {
     {
       std::vector<std::pair<double, std::size_t>> cand;
       ranked(*strategy, P, L, cand);
-      const std::size_t nc = std::min<std::size_t>(cand.size(), std::max<std::size_t>(40, final.size()));
+      const std::size_t nc = std::min<std::size_t>(cand.size(), kWatchRanks);
       for (std::size_t r = 0; r < nc; ++r) {
         const std::size_t i = cand[r].second;
         f << (r ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"rank\":" << r + 1 << ",\"score\":" << jnum(cand[r].first) << ",\"close\":" << jnum(d.Cf[L * N + i]) << "}";
