@@ -583,6 +583,12 @@ int main(int argc, char** argv) {
   us.minValue = minValue, us.warmup = warm;
   std::vector<char> in;
   strat::prepare(d, ps, us, in, *backend);
+  // a share whose one share costs more than an order's amount cannot be bought at all (the bridge buys whole shares):
+  // not a candidate that day, so its slot goes to the next (the backtest buys none of it either)
+  std::size_t nPricey = 0;
+  if (o.capital > 0)
+    for (std::size_t x = 0; x < in.size(); ++x)
+      if (in[x] && d.Cf[x] / unit > o.capital) in[x] = 0, ++nPricey;
 
   Costs costs;
   costs.market = M, costs.tiered = o.tiered;
@@ -1481,6 +1487,7 @@ int main(int argc, char** argv) {
   };
   if (staleOpen)
     std::printf("strategy:   orders not bought for want of a known open (the day's open exactly the previous close): %zu\n", nStale);
+  std::printf("strategy:   share-days left out as one share costs more than an order (%.0f): %zu\n", o.capital, nPricey);
   std::printf("strategy:   take-profits not counted for want of volume over them (the value traded over the level under the order's): %zu\n", nTakeThin);
   std::printf("strategy:   each trade's own buy and bracket, learnt from its share's last %zu sessions in its own daily volatility (buy limit, auction or all day, take-profit and stop as one choice): buy limit %s vol from the close, %zu bought during the day at it; take-profit %s vol over the close, stop %s vol under (0: none); the stop under the price paid (%%) %s\n",
                 tradeW, tradeEs.empty() ? "none" : bracketSpread(tradeEs).c_str(), tradeDayEntries, tradeAs.empty() ? "none" : bracketSpread(tradeAs).c_str(), tradeBs.empty() ? "none" : bracketSpread(tradeBs).c_str(), tradeStops.empty() ? "none" : bracketSpread(tradeStops).c_str());
