@@ -535,6 +535,10 @@ int main(int argc, char** argv) {
   // staleopen: 1 leaves out a day whose open is exactly the previous close (no known open: not bought, nor learnt
   // from). tradewindow: the sessions each trade's buy and bracket are learnt on.
   P.emplace("staleopen", 0.0), P.emplace("tradewindow", 250.0);
+  // halflife: each trade's buy and bracket learnt with the recent sessions weighing most: a replayed day's result
+  // weighs exp(-ln 2 * age / halflife) (its age in sessions from the decision; a day halflife sessions back half as
+  // much as the last); 0: every day of the tradewindow the same.
+  P.emplace("halflife", 0.0);
   // openreset: 1 re-decides each held trade at the open of each later session (a daily opening reset): its rest of
   // the session simulated from the open on the share's own real days of the last tradewindow sessions to its decision
   // (each day's high, low and close over its open), under the same bracket; sold at the open when that expects a
@@ -701,8 +705,9 @@ int main(int argc, char** argv) {
   // the share's own days, read only; it writes nothing another share reads, so every share learns at once (below,
   // before the day loop) and the numbers are the same as one after another.
   struct LvScratch {
-    std::vector<double> sm, s2, sd, fc, yB, yL, qB, qL, dB, dL, nh;
+    std::vector<double> sm, s2, sd, fc, yB, yL, qB, qL, dB, dL, nh, nw, nw2;
   };
+  const double halfLife = P["halflife"];
   const bool staleOpenLv = P["staleopen"] > 0;
   const double stopMax = P["stopmax"];
   const auto learnLv = [&](std::size_t t, std::size_t i, LvScratch& w) -> std::array<double, 9> {
@@ -719,7 +724,8 @@ int main(int argc, char** argv) {
     sm.assign(2 * nEn * nXH, 0.0), s2.assign(2 * nEn * nXH, 0.0), sd.assign(2 * nEn * nXH, 0.0), fc.assign(2 * nEn * nH, 0.0);
     yB.assign(nXH, 0.0), yL.assign(nXH, 0.0), qB.assign(nXH, 0.0), qL.assign(nXH, 0.0), dB.assign(nXH, 1.0), dL.assign(nXH, 1.0);
     auto& nh = w.nh;  // the replayed days each holding period has (its last session at most t)
-    nh.assign(nH, 0.0);
+    auto &nw = w.nw, &nw2 = w.nw2;  // their weights' sum and sum of squares (halflife: the recent days weigh most)
+    nh.assign(nH, 0.0), nw.assign(nH, 0.0), nw2.assign(nH, 0.0);
     // Every (take, stop) bought on day q at E (late: during the day, under the open), held 1 to holdN sessions under
     // the bracket fixed at its buy (y: the holding periods one after another, each the result once sold): a later
     // session's open through the stop sells at the open (with the stop's slip), its open over the take-profit at the
@@ -761,6 +767,7 @@ int main(int argc, char** argv) {
       const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i];
       if (!(c > 0 && std::isfinite(s) && s > 0 && O > 0 && H > 0 && Lw > 0 && C > 0)) continue;
       if (staleOpenLv && O == d.C[(q - 1) * N + i]) continue;  // no known open that day
+      const double wq = halfLife > 0 ? std::exp(-0.6931471805599453 * double(t - q) / halfLife) : 1.0;  // the day's weight
       // the day into one (mode, limit)'s sums: each holding period whose last session is known, its brackets in one
       // contiguous sweep (the fused kernel: no branch or division inside, so it vectorises)
       const auto add = [&](std::size_t off, const std::vector<double>& y, const std::vector<double>& y2, const std::vector<double>& held) {
@@ -771,8 +778,8 @@ int main(int argc, char** argv) {
           const double* __restrict ya = &y[h * nX];
           const double* __restrict yq = &y2[h * nX];
           const double* __restrict ha = &held[h * nX];
-          for (std::size_t x = 0; x < nX; ++x) m1[x] += ya[x], m2[x] += yq[x], md_[x] += ha[x];
-          fc[off / nX + h] += 1;
+          for (std::size_t x = 0; x < nX; ++x) m1[x] += wq * ya[x], m2[x] += wq * yq[x], md_[x] += wq * ha[x];
+          fc[off / nX + h] += wq;
         }
       };
       bool base = false;
@@ -790,7 +797,7 @@ int main(int argc, char** argv) {
         }
       }
       for (std::size_t h = 0; h < nH; ++h)
-        if (q + h <= t) nh[h] += 1;
+        if (q + h <= t) nh[h] += 1, nw[h] += wq, nw2[h] += wq * wq;
     }
     if (nh[0] < 20) return out;
     double best = -1e300;
@@ -806,20 +813,22 @@ int main(int argc, char** argv) {
       if (!(tB[bq] > 0 && tB[bq] * s0 < 1)) continue;
       if (stopMax > 0 && tB[bq] > stopMax) continue;
       if (mq == 1 && tA[aq] > 0 && tA[aq] <= tE[eq]) continue;
-      const double n = nh[hq];
-      if (n < 20) continue;
+      if (nh[hq] < 20) continue;
+      // the weighted days: their mean over the weights, its error over the effective number of days (equal weights:
+      // the plain mean and the days' count)
+      const double n = nw[hq], nEff = nw2[hq] > 0 ? n * n / nw2[hq] : 0.0;
       // the record per session its slot is taken (a trade held 5 sessions against 5 trades of one): a filled
       // trade's sessions on average, 1 when it never filled
       const double nf = fc[kq / nX];
       const double per = nf > 0 ? std::max(1.0, sd[kq] / nf) : 1.0;
-      const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m), sc = (m - std::sqrt(v / n)) / per;
+      const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m), sc = (m - std::sqrt(v / nEff)) / per;
       if (sc > best) best = sc, bk = kq;
     }
     if (best == -1e300) return out;  // no choice allowed (none with a stop): no trade
     const std::size_t md = bk / nXH / nEn, e = bk / nXH % nEn, hz = bk % nXH / nX, kx = bk % nX, a = kx / nB, b = kx % nB;
     out[0] = tA[a] > 0 ? c0 * (1 + tA[a] * s0) : 0.0;
     out[1] = tB[b] > 0 && tB[b] * s0 < 1 ? c0 * (1 - tB[b] * s0) : 0.0;
-    out[2] = std::expm1(sm[bk] / nh[hz]);
+    out[2] = std::expm1(sm[bk] / nw[hz]);
     out[3] = c0 * (1 + tE[e] * s0);
     out[4] = md == 1 ? 1.0 : 0.0;
     out[5] = double(md), out[6] = double(e), out[7] = double(kx), out[8] = double(hz + 1);
