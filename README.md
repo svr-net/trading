@@ -15,7 +15,10 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   together, less 0.1 times their expected shortfall (`mcesl`).
 - **Each trade's buy and bracket:** its buy limit (in the opening auction or all day), take-profit and stop are learnt
   on its own share's last 250 sessions, replayed after the trade's round-trip costs; an order is placed only when that
-  pays.
+  pays. A buy that missed its auction is not chased later in the day by the 5-minute checks (only the auction's fallback,
+  when the share opened at or under its limit): on the 5-minute bars, those later buys at the limit lost 0.27% a trade
+  in the UK and 0.59% in the EU after costs (t -4.7, -7.9; Nov 2025 to Dec 2026), the auction's buys gaining 1.1-1.3%;
+  the all-day order is the engine's choice per share where its own history pays.
 - **Held up to 2 sessions (`hold`), each trade its own period:** learnt with its buy and bracket (1 or 2 sessions,
   scored per session held); the bracket is fixed at the buy and, held overnight, always has a stop; it works at IBKR from the
   fill (good till cancelled, kept working by the bridge's checks); the trade sells at the take-profit, the stop, or the
