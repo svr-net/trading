@@ -8,7 +8,10 @@
 // is an exception in the parent, as any failed job.
 #pragma once
 
+#if __has_include(<execinfo.h>)  // glibc (the gateway image); musl (the pages' tools) has none: no stack then
 #include <execinfo.h>
+#define BRIDGE_STACK 1
+#endif
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -36,13 +39,17 @@ inline void crashReport() {
     (void)!write(2, head, std::strlen(head));
     char n[4] = {char('0' + sig / 10 % 10), char('0' + sig % 10), ')', '\n'};
     (void)!write(2, n, 4);
+#ifdef BRIDGE_STACK
     void* frames[64];
     backtrace_symbols_fd(frames, backtrace(frames, 64), 2);
+#endif
     signal(sig, SIG_DFL);
     raise(sig);
   };
+#ifdef BRIDGE_STACK
   void* warm[1];
   backtrace(warm, 1);  // libgcc loaded now, not first in the handler
+#endif
   for (int s : {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT}) signal(s, handler);
 }
 
