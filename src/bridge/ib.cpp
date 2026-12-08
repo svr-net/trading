@@ -658,6 +658,11 @@ int Ib::dataDelayMinutes(const Share& s) {
   unstream(id);
   return t == 1 || t == 2 ? 0 : 20;  // real time (or its frozen copy) only when IBKR says so; delayed or no answer: delayed
 }
+double Ib::openToday(const Share& s) {
+  const auto q = quote(s, 6, {"open"});
+  const auto it = q.find("open");
+  return it != q.end() && it->second > 0 ? it->second : NAN;
+}
 std::map<std::string, double> Ib::quote(const Share& s, double seconds, const std::vector<std::string>& want) {
   const int id = stream(s, "", 4);
   std::map<std::string, double> got;

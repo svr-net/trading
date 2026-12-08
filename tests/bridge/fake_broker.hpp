@@ -127,6 +127,8 @@ class FakeBroker : public Broker {
   // today's finished 5-minute and 1-minute bars by symbol, as a check sets them (the minutes asked recorded); each
   // change in place: id, limit, stop
   std::map<std::string, std::vector<std::array<double, 4>>> bars5, bars1;
+  std::map<std::string, double> opens;  // the quote's open (a market without 5-minute data)
+  double openToday(const Share& s) override { return opens.count(s.symbol) ? opens[s.symbol] : NAN; }
   std::vector<int> barsAsked;
   std::vector<std::array<double, 3>> modified;
   std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes) override {

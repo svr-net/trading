@@ -352,7 +352,7 @@ static std::string liquidateBook() {
 // placed again as a limit buy at the same limit with its bracket (once); one that opened over its limit is left.
 static std::string auctionFallbackCheck() {
   std::string out;
-  for (const std::string kase : {"under", "over", "bought"}) {
+  for (const std::string kase : {"under", "over", "bought", "quote"}) {
     at("America/New_York", 9, 20);
     FakeBroker b;
     const fs::path st = dir / ("holds-US-fallback-" + kase + ".json");
@@ -363,14 +363,15 @@ static std::string auctionFallbackCheck() {
     check(buy->order.tif == "GTD", "an auction-only buy: " + buy->order.tif);
     if (kase == "bought") b.fill(buy, buy->order.qty, 483);
     else buy->status = "Cancelled";  // expired with the auction, not bought
-    b.bars5["BRK B"] = {{kase == "over" ? 486.0 : 482.0, 487, 481, 485}};
+    if (kase == "quote") b.opens["BRK B"] = 482.0;  // no 5-minute bars for the market: its quote's open
+    else b.bars5["BRK B"] = {{kase == "over" ? 486.0 : 482.0, 487, 481, 485}};
     at("America/New_York", 9, 31);  // the auction-only buy still good: nothing yet
     const std::string early = run(b, "US", "protect", st, ojson());
     check(!contains(early, "auction"), "while the auction-only buy is good, no check: " + early);
     at("America/New_York", 9, 35);
     const std::string prot = run(b, "US", "protect", st, ojson());
     const auto buys = b.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "BUY"; });
-    if (kase == "under") {
+    if (kase == "under" || kase == "quote") {
       const T* again = buys.back();
       const auto children = b.where([&](const T& t) { return t.order.parentId == again->id; });
       const auto u = until(again->order.goodTill, "America/New_York");

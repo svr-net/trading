@@ -659,9 +659,10 @@ class Holds {
       const Share c0 = shareOf(str(p, "ticker"), market_);
       const Share c = c0.valid() ? ib_.qualify(c0) : Share{};
       if (!c.valid()) continue;
+      // the opening price: the session's first 5-minute bar, else (no 5-minute data for the market) its quote's open
       const auto bars = ib_.todayBars(c, 5);
-      if (bars.empty() || !(bars[0][0] > 0)) continue;  // the session's first bar not in yet: the next check
-      const double open = bars[0][0], lim = num(p, "limit");
+      const double open = !bars.empty() && bars[0][0] > 0 ? bars[0][0] : ib_.openToday(c), lim = num(p, "limit");
+      if (!(open > 0)) continue;  // not known yet: the next check
       if (!(open <= lim)) {
         p["fallback"] = "opened over its limit";
         lines_.push_back(sym + ": not bought in the auction; opened at " + g(open) + ", over its limit " + g(lim) + ": not bought (as the model)");
