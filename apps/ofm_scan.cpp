@@ -1224,9 +1224,15 @@ int cmdDesk(const std::vector<std::string>& a) {
 // ibkr/<MARKET>/daily/<yyyy-mm>.csv: date,ticker,open,high,low,close) as moves from its last close, no prices published.
 // The desk's shares: the next session's orders (SITE/data/<market>.json), today's and the held (SITE/store/bridge/cloud/
 // <MARKET>/state.json) and the account's positions in the market's currency (SITE/store/bridge/cloud/account.json).
+// With INTRADAY (the 5-minute store, svr-net/eod-intraday: <EXCHANGE>/<SYMBOL>/<yyyy-mm>.json), each desk share's last
+// 3 sessions of 5-minute bars the same way too (SITE/store/charts5/<MARKET>.json).
 int cmdCharts(const std::vector<std::string>& a) {
-  if (a.size() < 3) die("charts STORE SITE");
-  const std::string store = a[1], site = a[2];
+  if (a.size() < 3) die("charts STORE SITE [INTRADAY]");
+  const std::string store = a[1], site = a[2], intraday = a.size() > 3 ? a[3] : "";
+  const std::map<std::string, std::vector<std::string>> exchanges{
+      {"UK", {"LSE"}}, {"EU", {"AMS", "PAR", "BRU"}}, {"US", {"NASDAQ", "NYSE"}}, {"APAC", {"ASX", "SGX"}}, {"INDEX", {"INDEX", "EUREX"}}};
+  if (!intraday.empty()) fs::create_directories(site + "/store/charts5");
+  const auto r5 = [](double x) { return std::round(x * 1e5) / 1e5; };
   const auto code = [](std::string t) {
     t = t.substr(t.find_last_of(':') == std::string::npos ? 0 : t.find_last_of(':') + 1);
     std::replace(t.begin(), t.end(), ' ', '.');
@@ -1252,6 +1258,63 @@ int cmdCharts(const std::vector<std::string>& a) {
     if (account.contains("positions") && account["positions"].is_array())
       for (const auto& p : account["positions"])
         if (p.contains("symbol") && p["symbol"].is_string() && currencies.count(p.value("currency", std::string()))) want.insert(code(p["symbol"]));
+    std::set<std::string> wantRaw;  // the tickers as the desk names them (an exchange's prefix kept)
+    {
+      ojson j2;
+      if (tryOJson(site + "/data/" + lower + ".json", j2) && j2.contains("orders") && j2["orders"].is_array())
+        for (const auto& o : j2["orders"])
+          if (o.contains("ticker") && o["ticker"].is_string()) wantRaw.insert(o["ticker"]);
+      for (const auto& w : want) wantRaw.insert(w);
+    }
+    if (!intraday.empty()) {  // the last 3 sessions' 5-minute bars, as moves from the last bar's close
+      ojson out5 = ojson::object();
+      std::set<std::string> done;
+      std::vector<std::string> order(wantRaw.begin(), wantRaw.end());  // a ticker with its exchange first (its folder)
+      std::stable_partition(order.begin(), order.end(), [](const std::string& t) { return t.find(':') != std::string::npos; });
+      for (const auto& raw : order) {
+        const std::string sym = code(raw);
+        if (done.count(sym)) continue;
+        std::vector<std::string> dirs;
+        if (raw.find(':') != std::string::npos) dirs.push_back(raw.substr(0, raw.find(':')));
+        for (const auto& e : exchanges.at(M)) dirs.push_back(e);
+        for (const auto& ex : dirs) {
+          const fs::path d = fs::path(intraday) / ex / sym;
+          if (!fs::exists(d)) continue;
+          std::vector<fs::path> months;
+          for (const auto& e : fs::directory_iterator(d))
+            if (e.path().extension() == ".json") months.push_back(e.path());
+          std::sort(months.rbegin(), months.rend());
+          std::map<std::string, ojson> days;  // the newest sessions first found, kept in date order
+          for (const auto& mf : months) {
+            ojson mj;
+            if (!tryOJson(mf.string(), mj) || !mj.contains("days") || !mj["days"].is_object()) continue;
+            for (auto it = mj["days"].begin(); it != mj["days"].end(); ++it) days[it.key()] = it.value();
+            if (days.size() >= 3) break;
+          }
+          while (days.size() > 3) days.erase(days.begin());
+          std::vector<std::pair<std::string, std::array<double, 4>>> b;
+          for (const auto& [day, bars5] : days) {
+            double prev = 0;
+            for (const auto& x : bars5) {
+              if (!x.is_array() || x.size() < 4) continue;
+              const double h = x[1].get<double>(), l = x[2].get<double>(), c = x[3].get<double>();
+              const double o = x.size() > 4 && x[4].is_number() && x[4].get<double>() > 0 ? x[4].get<double>() : prev > 0 ? prev : c;
+              b.push_back({day.substr(5) + " " + x[0].get<std::string>(), {o, h, l, c}});
+              prev = c;
+            }
+          }
+          if (b.empty() || !(b.back().second[3] > 0)) continue;
+          const double last = b.back().second[3];
+          ojson rows = ojson::array();
+          for (const auto& [t, v] : b) rows.push_back({t, r5(v[0] / last - 1), r5(v[1] / last - 1), r5(v[2] / last - 1), r5(v[3] / last - 1)});
+          out5[raw] = rows;
+          done.insert(sym);
+          break;
+        }
+      }
+      writeFile(site + "/store/charts5/" + M + ".json", out5.dump());
+      std::cout << "5-minute charts " << M << ": " << out5.size() << " of " << want.size() << " desk shares\n";
+    }
     std::vector<fs::path> files;
     const fs::path dir = fs::path(store) / "ibkr" / M / "daily";
     if (fs::exists(dir))
@@ -1273,7 +1336,6 @@ int cmdCharts(const std::vector<std::string>& a) {
         dates[c[1]].push_back(c[0].substr(0, 10));
       }
     }
-    const auto r5 = [](double x) { return std::round(x * 1e5) / 1e5; };
     ojson out = ojson::object();
     for (const auto& [k, b] : bars) {
       const double last = b.back()[3];
@@ -1447,14 +1509,23 @@ int cmdTest() {
     writeFile((cd / "site/data/uk.json").string(), R"({"orders":[{"ticker":"LSE:AAA"}]})");
     writeFile((cd / "site/store/bridge/cloud/UK/state.json").string(), R"({"held":[{"ticker":"CCC"}]})");
     writeFile((cd / "site/store/bridge/cloud/account.json").string(), R"({"positions":[{"symbol":"BT A","currency":"GBP"},{"symbol":"ZZZ","currency":"USD"}]})");
-    cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string()});
+    // the 5-minute store: AAA's last 3 of 4 sessions over two months (the newest month first), a bar without its open
+    fs::create_directories(cd / "ix/LSE/AAA");
+    writeFile((cd / "ix/LSE/AAA/2026-10.json").string(), R"({"days":{"2026-10-30":[["08:00",2,1,1.5,1.2,9]],"2026-10-31":[["08:00",3,2,2.5,2.2,9]]}})");
+    writeFile((cd / "ix/LSE/AAA/2026-11.json").string(), R"({"days":{"2026-11-02":[["08:00",4,3,3.5,3.2,9]],"2026-11-03":[["08:00",5,4,4.5,null,9],["08:05",6,5,5,5.5,9]]}})");
+    cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string(), (cd / "ix").string()});
+    ojson c5;
+    tryOJson((cd / "site/store/charts5/UK.json").string(), c5);
+    check(c5.size() == 1 && c5.contains("LSE:AAA") && c5["LSE:AAA"].size() == 4 && c5["LSE:AAA"][0][0] == "10-31 08:00" && c5["LSE:AAA"].back()[0] == "11-03 08:05" &&
+              c5["LSE:AAA"].back()[4] == 0.0 && std::fabs(c5["LSE:AAA"][2][1].get<double>() - (4.5 / 5 - 1)) < 1e-5,
+          "charts: the 5-minute bars, the last 3 sessions across the months as moves from the last close, an open missing taken as its close");
     ojson ch;
     tryOJson((cd / "site/store/charts/UK.json").string(), ch);
     check(ch.size() == 2 && ch.contains("LSE:AAA") && ch.contains("LSE:BT A") && ch["LSE:AAA"].size() == 90 && ch["LSE:AAA"].back()[4] == 0.0 &&
               std::fabs(ch["LSE:AAA"][0][4].get<double>() - (110.0 / 199 - 1)) < 1e-5 && std::fabs(ch["LSE:AAA"][0][2].get<double>() - (110.0 / 199 - 1)) < 1e-5,
           "charts: the desk's shares only, the last 90 bars as moves from the last close");
     fs::remove_all(cd);
-    std::cout << "charts: the desk's shares' last 90 bars as moves from the last close, no prices; OK\n";
+    std::cout << "charts: the desk's shares' last 90 bars and last 3 sessions of 5-minute bars as moves from the last close, no prices; OK\n";
   }
   return 0;
 }

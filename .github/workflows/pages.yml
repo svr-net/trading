@@ -10,6 +10,7 @@ name: Pages
 #                            bridge's records)
 #   charts/<MARKET>.json     the shares on the desk (positions, held, today's, the next session's
 #                            orders): their last 90 daily bars as moves from the last close (no prices; ofm_scan charts)
+#   charts5/<MARKET>.json    the same shares' last 3 sessions of 5-minute bars the same way (svr-net/eod-intraday)
 on:
   push:
     branches: [main]
@@ -63,24 +64,28 @@ jobs:
           # only these paths' contents from the store (a sparse, blobless clone)
           git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod
           git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json
-          mkdir -p site/store/bridge site/store/desk site/store/charts
+          mkdir -p site/store/bridge site/store/desk site/store/charts site/store/charts5
           cp -r eod/bridge/cloud site/store/bridge/
           # the inputs' keys (only to know whether the history and the charts change; the C++ tools make them): the
           # history's records; the tickers that decide the desk's shares and their daily files (blob ids: nothing fetched)
           months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)
           echo "$months" > months.txt
           hk=$( { jq -r '.files["history.jsonl"] // ""' eod/bridge/state.json; cat eod/bridge/cloud/history.jsonl 2>/dev/null || true; } | sha256sum | cut -c1-16)
-          ck=$( { cat site/data/*.json | jq -r '.orders[]?.ticker' 2>/dev/null || true
-                  cat site/store/bridge/cloud/*/state.json | jq -r '.shares[]?.ticker, .held[]?.ticker' 2>/dev/null || true
-                  jq -r '.positions[]? | .symbol + " " + .currency' site/store/bridge/cloud/account.json 2>/dev/null || true
-                  for mo in $months; do git -C eod ls-tree -r HEAD ibkr | grep "/daily/$mo.csv" || true; done; } | sort | sha256sum | cut -c1-16)
+          { cat site/data/*.json | jq -r '.orders[]?.ticker' 2>/dev/null || true
+            cat site/store/bridge/cloud/*/state.json | jq -r '.shares[]?.ticker, .held[]?.ticker' 2>/dev/null || true
+            jq -r '.positions[]? | .symbol + "\t" + .currency' site/store/bridge/cloud/account.json 2>/dev/null || true; } | sort -u > tickers.txt
+          ix=$(git ls-remote "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod-intraday.git" HEAD | cut -c1-12)
+          ck=$( { cat tickers.txt; echo "$ix"; for mo in $months; do git -C eod ls-tree -r HEAD ibkr | grep "/daily/$mo.csv" || true; done; } | sha256sum | cut -c1-16)
           jq -n --arg h "$hk" --arg c "$ck" '{history: $h, charts: $c}' > site/store/desk/keys.json
           build=true
           if [ "${{ github.event_name }}" != push ] && live=$(curl -fsS --max-time 20 "$LIVE/desk/keys.json") &&
              [ "$(jq -r .history <<< "$live")" = "$hk" ] && [ "$(jq -r .charts <<< "$live")" = "$ck" ]; then
             build=false
             curl -fsS --max-time 30 "$LIVE/desk/history.json" -o site/store/desk/history.json || build=true
-            for M in UK EU US APAC INDEX; do curl -fsS --max-time 30 "$LIVE/charts/$M.json" -o "site/store/charts/$M.json" || build=true; done
+            for M in UK EU US APAC INDEX; do
+              curl -fsS --max-time 30 "$LIVE/charts/$M.json" -o "site/store/charts/$M.json" || build=true
+              curl -fsS --max-time 30 "$LIVE/charts5/$M.json" -o "site/store/charts5/$M.json" || build=true
+            done
           fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
           echo "the history and the charts: $([ "$build" = true ] && echo "made again" || echo "unchanged, the live site's kept")"
@@ -88,6 +93,8 @@ jobs:
         if: steps.data.outputs.build == 'true'
       - name: The history and the charts
         if: steps.data.outputs.build == 'true'
+        env:
+          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
         run: |
           set -euo pipefail
           rm -f site/store/bridge/cloud/history.jsonl
@@ -96,7 +103,11 @@ jobs:
           cp eod/desk/history.json site/store/desk/history.json
           # the desk's charts: from the last five months of each market's IBKR daily bars
           git -C eod sparse-checkout add $(for mo in $(cat months.txt); do printf '/ibkr/*/daily/%s.csv ' "$mo"; done)
-          ofm ofm_scan charts eod site
+          # the desk's shares' 5-minute bars, this month's and the last (a sparse, blobless clone: those files only)
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod-intraday.git" intraday
+          m1=$(date -u +%Y-%m); m2=$(date -u -d "$(date -u +%Y-%m-15) -1 month" +%Y-%m)
+          git -C intraday sparse-checkout set --no-cone $(sed 's/\t.*//; s/.*://; s/ /./g' tickers.txt | sort -u | while read -r x; do [ -n "$x" ] && printf '/*/%s/%s.json /*/%s/%s.json ' "$x" "$m1" "$x" "$m2"; done)
+          ofm ofm_scan charts eod site intraday
       - name: The published files
         run: |
           rm -f site/store/bridge/cloud/history.jsonl

@@ -186,9 +186,13 @@ function marketOfPosition(p) {
   if (p.currency === 'AUD' || p.currency === 'SGD') return ['APAC'];
   return ['EU', 'INDEX'];
 }
+// the chart's periods: the last 90 daily bars (charts/), the last 3 sessions of 5-minute bars (charts5/)
+const PERIODS = { daily: ['charts', 'daily bars from IBKR'], '5min': ['charts5', '5-minute bars from IBKR, the last 3 sessions'] };
+state.period = PERIODS[stored('deskPeriod')] ? stored('deskPeriod') : 'daily';
 async function chartsOf(m) {
-  if (!(m in state.charts)) { try { state.charts[m] = (await eodJson(`charts/${m}.json`)) || {}; } catch { state.charts[m] = {}; } }
-  return state.charts[m];
+  const k = `${state.period}:${m}`;
+  if (!(k in state.charts)) { try { state.charts[k] = (await eodJson(`${PERIODS[state.period][0]}/${m}.json`)) || {}; } catch { state.charts[k] = {}; } }
+  return state.charts[k];
 }
 // ---- the parameters of the selected share, beside its chart: its trade as the model learnt it (the next session's
 // order, from the page's data/<market>.json) or as it is held (the bridge's hold book), the 5-minute rule the scan
@@ -256,6 +260,8 @@ function renderParams(markets, ticker) {
   $('params-note').textContent = `${m}${nx.asOf ? ` · decided after the close of ${nx.asOf}` : ''}: levels as moves from the last close, σ the share's daily volatility (no prices published)`;
 }
 async function openChart(markets, ticker, levels) {
+  state.open = [markets, ticker, levels];
+  for (const b of $('chart-period').children) b.setAttribute('aria-selected', String(b.dataset.p === state.period));
   $('chart-card').hidden = false;
   $('chart-title').textContent = ticker;
   $('chart-note').textContent = 'Loading…';
@@ -266,12 +272,13 @@ async function openChart(markets, ticker, levels) {
     if (!key) continue;
     state.chart = { bars: all[key].map(([d, o, h, l, c]) => ({ d, o, h, l, c })), levels, ticker, m };
     drawChart();
-    $('chart-note').textContent = `${m} · ${state.chart.bars.length} daily bars from IBKR, as moves from the last close (no prices published)${levels ? ' · the levels the same way' : ''}`;
+    $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published)${levels ? ' · the levels the same way' : ''}`;
     $('chart-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     return;
   }
   state.chart = null;
-  $('chart-note').textContent = 'No chart: the page publishes the bars of the shares on the desk, and this one has none yet.';
+  $('chart').getContext('2d').clearRect(0, 0, $('chart').width, $('chart').height);
+  $('chart-note').textContent = state.period === '5min' ? 'No 5-minute bars for this share in the store yet (they come in after each market\'s report).' : 'No chart: the page publishes the bars of the shares on the desk, and this one has none yet.';
 }
 function drawChart() {
   const c = $('chart'), ch = state.chart;
@@ -317,6 +324,7 @@ function drawChart() {
   }
 }
 $('chart-close').addEventListener('click', () => { $('chart-card').hidden = true; });
+for (const b of $('chart-period').children) b.addEventListener('click', () => { state.period = b.dataset.p; store('deskPeriod', state.period); if (state.open) openChart(...state.open); });
 window.addEventListener('resize', drawChart);
 
 // ---- the sections: Today and History (the menu)
