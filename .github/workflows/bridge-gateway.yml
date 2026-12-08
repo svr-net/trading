@@ -277,7 +277,9 @@ jobs:
               echo "the container stopped: $(docker inspect -f '{{.State.Status}} (exit {{.State.ExitCode}})' ibkr)"
               docker logs ibkr 2>&1 | grep -iE 'ibc|login|error|exception' | sed -E 's/[0-9]{5,}/#/g' | tail -8; exit 1; }
             k=$((k + 1)); if [ "$EVERY" -gt 1 ] && [ $((k % EVERY)) -ne 1 ]; then sleep 60; continue; fi
-            get /portfolio | jq --arg at "$(now)" '{at: $at, account: (.account // {}), positions: (.positions // [])}' > account.json && put bridge/cloud/account.json account.json
+            # an empty answer (IBKR not read this time: no account values) never replaces the desk's last good one
+            get /portfolio | jq -e --arg at "$(now)" 'select((.account // {}) | length > 0) | {at: $at, account: .account, positions: (.positions // [])}' > account.json &&
+              put bridge/cloud/account.json account.json
             for m in $(echo "$MARKETS" | tr ',' ' '); do
               get "/trades?market=$m" | jq --arg at "$(now)" '. + {at: $at}' > "state-$m.json" && put "bridge/cloud/$m/state.json" "state-$m.json"
             done
