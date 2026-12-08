@@ -198,6 +198,7 @@ function renderHeld() {
 async function refreshHolds() {
   try {
     const st = await eodJson('bridge/state.json');
+    if (!changed('holds', st)) return;
     for (const m of MARKETS) {
       const f = st?.files?.[`holds-${m}.json`];
       state.holds[m] = f ? JSON.parse(f) : null;
@@ -406,12 +407,17 @@ function renderHistory() {
 }
 
 // ---- the reads
+// Each section is drawn again only when its own data changed (the files come every minute; most are as they were).
+const seen = {};
+const changed = (key, v) => { const t = JSON.stringify(v); if (seen[key] === t) return false; seen[key] = t; return true; };
 // The bridge's runs (bridge/cloud/runs.json): the connection pill, each market's last run and the Activity list.
 let shownRuns = '';
 async function refreshRuns() {
   try { state.usage = await eodJson('bridge/cloud/usage.json'); } catch { state.usage = null; }
   try { state.runs = await runs(); state.runsWhy = ''; } catch (e) { state.runs = null; state.runsWhy = /fetch|network/i.test(e.message) ? 'the page could not be reached' : e.message; log(`the desk's data not read: ${e.message}`, false); }
-  renderConn(); renderMarket();
+  renderConn();  // its "ago" moves on its own
+  if (!changed('runs', state.runs)) return;
+  renderMarket();
   const newest = state.runs?.[0]?.at || '';
   if (newest && newest !== shownRuns) {
     for (const r of state.runs.slice(0, 15).reverse()) if (!shownRuns || r.at > shownRuns) log(`${new Date(r.at).toLocaleString('en-GB')} · ${r.step}${r.market ? ` ${r.market}` : ''}: ${r.summary}`, r.ok);
@@ -421,6 +427,10 @@ async function refreshRuns() {
 async function refreshAccount() {
   try {
     const a = await eodJson('bridge/cloud/account.json');
+    if (!changed('account', a)) {  // as it was: only its read's age moves on
+      if (state.portfolio?.at) { state.portfolio.age = Math.round((Date.now() - Date.parse(state.portfolio.at)) / 1000); renderPositions(); }
+      renderConn(); return;
+    }
     state.portfolio = a ? { account: a.account || {}, positions: a.positions || [], at: a.at, age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { account: {}, positions: [] };
   } catch (e) { $('pos-note').textContent = `Account not read: ${e.message}`; }
   renderAccount(); renderPositions(); renderAlerts(); renderHeld(); renderConn();
@@ -428,6 +438,7 @@ async function refreshAccount() {
 async function refreshTrades(m) {
   try {
     const s = await eodJson(`bridge/cloud/${m}/state.json`);
+    if (!changed(`trades-${m}`, s)) { renderConn(); return; }
     const was = state.trades[m]?.checks?.last;
     state.trades[m] = s && s.date === marketDay(m) ? s : { shares: [], error: s ? `Nothing read for today yet (last: ${s.date}).` : 'Nothing read for this market yet.' };
     const ck = state.trades[m].checks;

@@ -48,28 +48,27 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/ofm-tools
+      # The data first; the history and the charts (the slow part: the C++ tools' image) made again only when their
+      # inputs changed (the bridge's records; the desk's shares and their daily bars), else the live site's copies
+      # kept: a round of the gateway that changed only the desk's files publishes in about half the time. A push
+      # always makes them again (the tools may have changed).
       - name: The desk's data from svr-net/eod
+        id: data
         env:
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
+          LIVE: https://svr-net.github.io/trading/store
         run: |
           set -euo pipefail
           cp -r web site
           # only these paths' contents from the store (a sparse, blobless clone)
           git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod
           git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json
-          mkdir -p site/store/bridge site/store/desk
+          mkdir -p site/store/bridge site/store/desk site/store/charts
           cp -r eod/bridge/cloud site/store/bridge/
-          # the history ready to show, worked out by the C++ tools from the bridge's records (the page only formats it)
-          ofm ofm_scan desk eod
-          cp eod/desk/history.json site/store/desk/history.json
-          rm -f site/store/bridge/cloud/history.jsonl
           jq '{files: (.files // {} | with_entries(select(.key | test("^holds-[A-Z]+\\.json$"))))}' \
             eod/bridge/state.json > site/store/bridge/state.json
-          # the desk's charts: from the last five months of each market's IBKR daily bars
-          months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)
-          git -C eod sparse-checkout add $(for mo in $months; do printf '/ibkr/*/daily/%s.csv ' "$mo"; done)
-          mkdir -p site/store/charts
+          # the charts' shares: each market's on the desk (the next session's orders, the hold book, today's, positions)
+          mkdir -p want
           for M in UK EU US APAC INDEX; do
             m=$(echo "$M" | tr 'A-Z' 'a-z')
             {
@@ -78,9 +77,38 @@ jobs:
               jq -r '.shares[]?.ticker' "site/store/bridge/cloud/$M/state.json" 2>/dev/null || true
               case "$M" in UK) cur=GBP;; US) cur=USD;; APAC) cur='AUD|SGD';; *) cur=EUR;; esac
               jq -r --arg c "^($cur)$" '.positions[]? | select(.currency | test($c)) | .symbol' site/store/bridge/cloud/account.json 2>/dev/null || true
-            } | sed 's/.*://; s/ /./g' | sort -u > want.txt
+            } | sed 's/.*://; s/ /./g' | sort -u > "want/$M.txt"
+          done
+          # the inputs' keys: the history's records; the charts' shares and their daily files (blob ids: nothing fetched)
+          months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)
+          echo "$months" > months.txt
+          hk=$( { jq -r '.files["history.jsonl"] // ""' eod/bridge/state.json; cat eod/bridge/cloud/history.jsonl 2>/dev/null || true; } | sha256sum | cut -c1-16)
+          ck=$( { cat want/*.txt; for mo in $months; do git -C eod ls-tree -r HEAD ibkr | grep "/daily/$mo.csv" || true; done; } | sha256sum | cut -c1-16)
+          jq -n --arg h "$hk" --arg c "$ck" '{history: $h, charts: $c}' > site/store/desk/keys.json
+          build=true
+          if [ "${{ github.event_name }}" != push ] && live=$(curl -fsS --max-time 20 "$LIVE/desk/keys.json") &&
+             [ "$(jq -r .history <<< "$live")" = "$hk" ] && [ "$(jq -r .charts <<< "$live")" = "$ck" ]; then
+            build=false
+            curl -fsS --max-time 30 "$LIVE/desk/history.json" -o site/store/desk/history.json || build=true
+            for M in UK EU US APAC INDEX; do curl -fsS --max-time 30 "$LIVE/charts/$M.json" -o "site/store/charts/$M.json" || build=true; done
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "the history and the charts: $([ "$build" = true ] && echo "made again" || echo "unchanged, the live site's kept")"
+      - uses: ./.github/actions/ofm-tools
+        if: steps.data.outputs.build == 'true'
+      - name: The history and the charts
+        if: steps.data.outputs.build == 'true'
+        run: |
+          set -euo pipefail
+          rm -f site/store/bridge/cloud/history.jsonl
+          # the history ready to show, worked out by the C++ tools from the bridge's records (the page only formats it)
+          ofm ofm_scan desk eod
+          cp eod/desk/history.json site/store/desk/history.json
+          # the desk's charts: from the last five months of each market's IBKR daily bars
+          git -C eod sparse-checkout add $(for mo in $(cat months.txt); do printf '/ibkr/*/daily/%s.csv ' "$mo"; done)
+          for M in UK EU US APAC INDEX; do
             files=$(ls eod/ibkr/$M/daily/????-??.csv 2>/dev/null | sort)
-            if [ -z "$files" ] || [ ! -s want.txt ]; then echo '{}' > "site/store/charts/$M.json"; continue; fi
+            if [ -z "$files" ] || [ ! -s "want/$M.txt" ]; then echo '{}' > "site/store/charts/$M.json"; continue; fi
             awk -F, -v N=90 'NR == FNR { want[$1] = 1; next }
               FNR > 1 { s = $2; sub(/.*:/, "", s); gsub(/ /, ".", s); if (s in want) { k = $2; i = ++n[k]; d[k, i] = $1; o[k, i] = $3; h[k, i] = $4; l[k, i] = $5; c[k, i] = $6 } }
               END { printf "{"; f = 1
@@ -88,9 +116,12 @@ jobs:
                   printf "%s\"%s\":[", (f ? "" : ","), k; f = 0
                   for (i = a; i <= n[k]; i++) printf "%s[\"%s\",%.5f,%.5f,%.5f,%.5f]", (i > a ? "," : ""), substr(d[k, i], 1, 10), o[k, i] / last - 1, h[k, i] / last - 1, l[k, i] / last - 1, c[k, i] / last - 1
                   printf "]" }
-                print "}" }' want.txt $files > "site/store/charts/$M.json"
-            echo "charts $M: $(jq 'length' "site/store/charts/$M.json") of $(wc -l < want.txt) desk shares"
+                print "}" }' "want/$M.txt" $files > "site/store/charts/$M.json"
+            echo "charts $M: $(jq 'length' "site/store/charts/$M.json") of $(wc -l < "want/$M.txt") desk shares"
           done
+      - name: The published files
+        run: |
+          rm -f site/store/bridge/cloud/history.jsonl
           find site/store -type f | sort
       # Every deploy names its scripts by the commit, so browsers fetch them again instead of
       # running a cached older version.
