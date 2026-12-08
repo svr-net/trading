@@ -88,6 +88,7 @@ void err(const std::string& s) { std::cerr << "bridge: " << s << std::endl; }
 struct Done {
   bool ok;
   std::string summary;
+  bool active = true;  // an outcome (orders placed, a trade, a stop set) or a failure; false: nothing to do this time
 };
 
 // --- the bridge's state ------------------------------------------------------------------------------------------
@@ -95,7 +96,8 @@ struct Action {
   std::string when, market, action;
   bool ok;
   std::string summary;
-  std::string at;  // UTC (yyyy-mm-ddThh:mm:ssZ): the order across markets' zones
+  std::string at;      // UTC (yyyy-mm-ddThh:mm:ssZ): the order across markets' zones
+  bool active = true;  // the desk's Activity lists only these: an outcome or a failure
 };
 
 class Bridge {
@@ -160,10 +162,10 @@ class Bridge {
   // The bridge's last actions, kept in its history folder (actions-<role>.json): a restart or an update keeps them,
   // and the trading bridge's status shows the data bridge's with its own.
   fs::path actionsFile(const std::string& r) const { return history / ("actions-" + (r.empty() ? std::string("all") : r) + ".json"); }
-  static ojson actionJson(const Action& a) { return {{"when", a.when}, {"market", a.market}, {"action", a.action}, {"ok", a.ok}, {"summary", a.summary}, {"at", a.at}}; }
-  void log(const std::string& market, const std::string& action, bool ok, const std::string& summary) {
+  static ojson actionJson(const Action& a) { return {{"when", a.when}, {"market", a.market}, {"action", a.action}, {"ok", a.ok}, {"summary", a.summary}, {"at", a.at}, {"active", a.active}}; }
+  void log(const std::string& market, const std::string& action, bool ok, const std::string& summary, bool active = true) {
     std::lock_guard<std::mutex> l(m_);
-    last.push_front({stamp(market), market, action, ok, summary, std::format("{:%FT%TZ}", floor<seconds>(clockNow()))});
+    last.push_front({stamp(market), market, action, ok, summary, std::format("{:%FT%TZ}", floor<seconds>(clockNow())), active || !ok});
     while (last.size() > 10) last.pop_back();
     ojson j = ojson::array();
     for (const auto& a : last) j.push_back(actionJson(a));
@@ -177,7 +179,7 @@ class Bridge {
       const ojson j = ojson::parse(std::ifstream(actionsFile(role)));
       std::lock_guard<std::mutex> l(m_);
       for (const auto& a : j)
-        if (a.is_object()) last.push_back({a.value("when", ""), a.value("market", ""), a.value("action", ""), a.value("ok", false), a.value("summary", ""), a.value("at", "")});
+        if (a.is_object()) last.push_back({a.value("when", ""), a.value("market", ""), a.value("action", ""), a.value("ok", false), a.value("summary", ""), a.value("at", ""), a.value("active", true)});
     } catch (...) {
     }
   }
@@ -363,7 +365,7 @@ class Bridge {
         }
         markDone(m, "place");
         const std::size_t n = bk.contains("orders") && bk["orders"].is_array() ? bk["orders"].size() : 0;
-        return {true, "a multi-day book (" + std::to_string(n) + " orders, held up to " + g(bk.value("days", 5.0)) + " days): placed by hold-place"};
+        return {true, "a multi-day book (" + std::to_string(n) + " orders, held up to " + g(bk.value("days", 5.0)) + " days): placed by hold-place", false};
       }
       return {false, "not a multi-day book (\"book\": \"hold\"): the bridge places only multi-day books"};
     } catch (const std::exception& e) {
@@ -376,7 +378,7 @@ class Bridge {
       const std::string old = stale(bk, m);
       if (!marketBuys(m) || !old.empty()) bk["orders"] = ojson::array();  // no new buys: its book's updates only
       const auto r = holds(m, "place", bk);
-      return {r.code == 0, old.empty() ? r.last : old + ": no new buys; " + r.last};
+      return {r.code == 0, old.empty() ? r.last : old + ": no new buys; " + r.last, !r.lines.empty()};
     });
   }
   Done protectHolds(const std::string& m) {
@@ -399,7 +401,7 @@ class Bridge {
           break;
         }
     }
-    if (!d.ok || !d.summary.empty() || failedBefore) log(m, "hold-protect", d.ok, d.ok && d.summary.empty() ? "checked again: OK" : d.summary);
+    if (!d.ok || !d.summary.empty() || failedBefore) log(m, "hold-protect", d.ok, d.ok && d.summary.empty() ? "checked again: OK" : d.summary, !d.summary.empty());
     {
       std::lock_guard<std::mutex> l(m_);
       const auto it = protectEvery.find(m);
@@ -410,7 +412,7 @@ class Bridge {
   Done holdsAction(const std::string& m, const std::string& action) {
     return step([&]() -> Done {
       const auto r = holds(m, action, ojson());
-      return {r.code == 0, r.last};
+      return {r.code == 0, r.last, !r.lines.empty()};
     });
   }
   steps::Result leftovers(const std::string& m, const std::vector<std::string>& tickers, bool check) {
@@ -427,19 +429,19 @@ class Bridge {
   }
   Done sellLeftovers(const std::string& m) {
     const auto t = modelTickers(m);
-    if (t.empty()) return {true, "none placed lately"};
+    if (t.empty()) return {true, "none placed lately", false};
     const auto r = leftovers(m, t, false);
-    return {r.code == 0, r.last};
+    return {r.code == 0, r.last, !r.lines.empty()};
   }
   Done flatCheck(const std::string& m) {
     const auto t = modelTickers(m);
     if (t.empty()) {
       markDone(m, "flat");
-      return {true, "none placed lately"};
+      return {true, "none placed lately", false};
     }
     const auto r = leftovers(m, t, true);
     if ((r.code == 0 || r.code == 1) && r.last.find("held") != std::string::npos) markDone(m, "flat");
-    return {r.code == 0, r.last + (r.code == 1 ? ": sold at the next open" : "")};
+    return {r.code == 0, r.last + (r.code == 1 ? ": sold at the next open" : ""), !r.lines.empty()};
   }
   Done closeMarket(const std::string& m) {
     steps::Result r;
@@ -451,14 +453,16 @@ class Bridge {
     });
     std::string lastLine = r.last;
     int code = r.code;
+    bool acted = !r.lines.empty();
     const auto t = modelTickers(m);
     if (!t.empty()) {
       const auto r2 = leftovers(m, t, false);
+      acted = acted || !r2.lines.empty();
       const auto i = r2.last.find(':');
       if (r2.last.find("held from earlier days") != std::string::npos && i != std::string::npos && r2.last.substr(i + 1).find("0 held") != 1) lastLine += "; " + r2.last;
       code = code != 0 ? code : r2.code;
     }
-    return {code == 0, lastLine};
+    return {code == 0, lastLine, acted};
   }
   Done report(const std::string& m) {
     ojson rec;
@@ -471,7 +475,8 @@ class Bridge {
     if (!d.ok || rec.is_null()) return {false, d.summary.empty() ? "no report" : d.summary};
     rec["kind"] = "result";
     historyAdd(rec);
-    return {true, std::to_string(rec.value("trades", ojson::array()).size()) + " shares traded"};
+    const std::size_t n = rec.value("trades", ojson::array()).size();
+    return {true, std::to_string(n) + " shares traded", n > 0};
   }
 
   // --- IBKR's bars into the store: the day's fetches one at a time across the markets, a backfill one at a time
@@ -779,7 +784,8 @@ class Bridge {
       }
       if (d.ok && doneOnOk) markDone(m, stepName);
       // a step that gave way to another market's fetch (tried again later) is not an outcome: not on the desk
-      if (stepName != "hold-protect" && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary);
+      // the data's steps (bars, 5-minute bars, spreads) are no trading outcome: on the desk's Activity only when failed
+      if (stepName != "hold-protect" && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
       err(m + " " + stepName + ": " + (d.ok ? "" : "FAILED ") + d.summary);
       std::lock_guard<std::mutex> l(m_);
       running.erase(k);
@@ -1250,7 +1256,7 @@ class Bridge {
           if (t.is_string() && !t.get<std::string>().empty()) given.push_back(t.get<std::string>());
       std::thread([this, m, nDays, given] {
         const Done d = fetchIntraday(m, nDays, given);
-        log(m, "intraday", d.ok, d.summary);
+        log(m, "intraday", d.ok, d.summary, false);
       }).detach();
       return reply(202, {{"ok", true}, {"log", m + ": fetching " + std::to_string(nDays) + " sessions of 5-minute bars from IBKR in the background (" +
                                                    std::to_string(given.size()) + " shares)"}});
@@ -1279,7 +1285,7 @@ class Bridge {
           if (t.is_string() && !t.get<std::string>().empty()) given.push_back(t.get<std::string>());
       std::thread([this, m, nDays, given, pool] {
         const Done d = fetchSpreads(m, nDays, given, pool);
-        log(m, "spreads", d.ok, d.summary);
+        log(m, "spreads", d.ok, d.summary, false);
       }).detach();
       return reply(202, {{"ok", true}, {"log", m + ": fetching " + std::to_string(nDays) + " sessions of quoted spreads from IBKR in the background (" +
                                                    (given.empty() ? std::string(pool ? "the whole pool" : "the day's shares") : std::to_string(given.size()) + " shares") + ")"}});

@@ -25,7 +25,8 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).format(new Date());
 const now = new Date().toISOString();
 const files = {
-  'bridge/cloud/runs.json': JSON.stringify([{ at: now, step: 'hold place', market: 'UK', ok: true, summary: 'UK multi-day book (place): 2 held', lines: [] }]),
+  'bridge/cloud/runs.json': JSON.stringify([{ at: now, step: 'hold place', market: 'UK', ok: true, summary: 'UK multi-day book (place): 2 held', lines: [], active: true },
+    { at: new Date(Date.now() - 60000).toISOString(), step: 'close', market: 'INDEX', ok: true, summary: 'INDEX close: nothing held', active: false }]),
   // as the bridge gives them: the account's tiles, each market's day at a glance and its held rows worked out in C++
   'bridge/cloud/account.json': JSON.stringify({ at: now, account: { 'NetLiquidation:GBP': '10234.5' },
     tiles: [{ label: 'Net liquidation', value: 10234.5, currency: 'GBP', profit: false }, { label: 'Cash', value: 6000, currency: 'GBP', profit: false },
@@ -71,6 +72,10 @@ await page.goto(`${base}/#today`);
 
 await step('the pill: the bridge\'s last run', async () => {
   await page.waitForFunction(() => /bridge ran hold place UK/.test(document.getElementById('conn').textContent), null, { timeout: 15000 });
+});
+await step('Activity: only what had an outcome (an action with nothing to do not listed)', async () => {
+  await page.waitForFunction(() => /hold place UK: UK multi-day book/.test(document.getElementById('log').textContent), null, { timeout: 15000 });
+  if (/nothing held/.test(await page.textContent('#log'))) throw new Error('an inactive action listed');
 });
 await step('the account and positions from bridge/cloud/account.json', async () => {
   await page.waitForFunction(() => /10,234\.50/.test(document.getElementById('account').textContent) && /15\.25GBP/.test(document.getElementById('account').textContent.replace(/\s/g, '')) && /AAA/.test(document.getElementById('positions').textContent), null, { timeout: 15000 });

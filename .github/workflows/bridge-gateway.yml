@@ -295,7 +295,7 @@ jobs:
               { get "/trades?market=$m" | jq -e --arg at "$(now)" '. + {at: $at}' > "state-$m.new" || rm -f "state-$m.new"; } & pids="$pids $!"
             done
             get /status | jq -c '.last // [] | .[]' | while read -r a; do
-              w=$(echo "$a" | jq -r .when); echo "$a" | jq -c --arg at "$(date -u -d "$w" +%FT%TZ 2>/dev/null || now)" '{at: (.at // $at), step: .action, market, ok, summary}'
+              w=$(echo "$a" | jq -r .when); echo "$a" | jq -c --arg at "$(date -u -d "$w" +%FT%TZ 2>/dev/null || now)" '{at: (.at // $at), step: .action, market, ok, summary, active: (.active // true)}'
             done | jq -s '.' > runs.json
             wait $pids
             [ -s account.new ] && mv account.new account.json && put bridge/cloud/account.json account.json

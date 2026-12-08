@@ -393,7 +393,8 @@ async function refreshRuns() {
   renderMarket();
   const newest = state.runs?.[0]?.at || '';
   if (newest && newest !== shownRuns) {
-    for (const r of state.runs.slice(0, 15).reverse()) if (!shownRuns || r.at > shownRuns) log(`${new Date(r.at).toLocaleString('en-GB')} · ${r.step}${r.market ? ` ${r.market}` : ''}: ${r.summary}`, r.ok);
+    // Activity: only what had an outcome (orders placed, a trade, a stop set) or failed, as the bridge marks it
+    for (const r of state.runs.slice(0, 15).reverse()) if ((!shownRuns || r.at > shownRuns) && r.active !== false) log(`${new Date(r.at).toLocaleString('en-GB')} · ${r.step}${r.market ? ` ${r.market}` : ''}: ${r.summary}`, r.ok);
     shownRuns = newest;
   }
 }
@@ -415,7 +416,7 @@ async function refreshTrades(m) {
     const was = state.trades[m]?.checks?.last;
     state.trades[m] = s && s.date === marketDay(m) ? s : { shares: [], error: s ? `Nothing read for today yet (last: ${s.date}).` : 'Nothing read for this market yet.' };
     const ck = state.trades[m].checks;
-    if (was && ck?.last && ck.last > was) log(`${new Date(ck.last).toLocaleString('en-GB')} · 5-minute check ${m}: ${ck.ok === false ? 'FAILED' : ck.acted || 'OK'} (${ck.count} today)`, ck.ok !== false);
+    if (was && ck?.last && ck.last > was && (ck.acted || ck.ok === false)) log(`${new Date(ck.last).toLocaleString('en-GB')} · 5-minute check ${m}: ${ck.ok === false ? 'FAILED' : ck.acted || 'OK'} (${ck.count} today)`, ck.ok !== false);
   } catch (e) { state.trades[m] = { error: e.message, shares: [] }; }
   renderMarkets(); renderConn(); if (m === state.market) renderMarket();
 }
