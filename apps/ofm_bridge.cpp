@@ -128,6 +128,8 @@ class Bridge {
   // a job's IBKR work in a process of its own (isolate.hpp), stopped past this: a hung job never holds its market's
   // next checks (its requests time out within a minute or two each; a book's step is a few of them per share)
   static constexpr double kJobSeconds = 600;
+  // a live read awaited this long by the desk's ask (the gateway workflow's own limit 60 s)
+  static constexpr double kLiveReadSeconds = 45;
 
   std::mutex m_;  // the maps below
   std::map<std::string, sch::Attempt> attempts;  // "<MARKET> <step> <day>"
@@ -142,6 +144,7 @@ class Bridge {
   std::map<std::string, std::string> tradesNote;
   std::optional<std::pair<steady_clock::time_point, ojson>> portfolio, ibdiag;
   std::string portfolioNote;
+  std::set<std::string> finalReads;  // "trades-<MARKET>", "portfolio": the cached read was taken once the day was over
   std::set<std::string> reading;
   std::map<std::string, std::pair<std::string, bool>> liveHold;  // market -> (day, is a hold book)
   std::map<std::string, double> protectEvery;                    // market -> the minutes to its hold book's next check
@@ -639,6 +642,26 @@ class Bridge {
   }
 
   // --- the background reads: the endpoints answer at once from the latest snapshot
+  // A market's IBKR state still moving: a weekday in its zone, its day not yet reported (the report comes after the
+  // close's auction). Then the desk's reads are live, from IBKR each time; once over, read once more and kept.
+  bool live(const std::string& m) const { return sch::weekday(m, floor<seconds>(clockNow())) <= 5 && !isDone(m, "report"); }
+  bool anyLive() const {
+    for (const auto& m : automatic)
+      if (marketOpen().count(m) && live(m)) return true;
+    return false;
+  }
+  // The read now: started (or joined, when one runs), awaited up to `seconds` (the caller's answer within its time;
+  // a read held back longer still lands in the cache, for the next ask).
+  void readNow(const std::string& name, std::function<void()> fn, double seconds) {
+    readOnce(name, std::move(fn));
+    for (int i = 0; i < seconds * 10; ++i) {
+      {
+        std::lock_guard<std::mutex> l(m_);
+        if (!reading.count(name)) return;
+      }
+      std::this_thread::sleep_for(milliseconds(100));
+    }
+  }
   void readOnce(const std::string& name, std::function<void()> fn) {
     {
       std::lock_guard<std::mutex> l(m_);
@@ -670,11 +693,17 @@ class Bridge {
       });
       return {true, ""};
     });
+    const bool over = !live(m);
     std::lock_guard<std::mutex> l(m_);
     if (!d.ok || got.is_null()) tradesNote[m] = d.summary.empty() ? "no answer from IBKR" : d.summary;
-    else trades[m] = {steady_clock::now(), got}, tradesNote.erase(m);
+    else {
+      trades[m] = {steady_clock::now(), got}, tradesNote.erase(m);
+      if (over) finalReads.insert("trades-" + m);
+      else finalReads.erase("trades-" + m);
+    }
   }
   void readPortfolio() {
+    const bool over = !anyLive();
     ojson out;
     const Done d = step([&]() -> Done {
       out = isolated("portfolio", kJobSeconds, [] {
@@ -695,7 +724,11 @@ class Bridge {
     });
     std::lock_guard<std::mutex> l(m_);
     if (!d.ok || out.is_null()) portfolioNote = d.summary.empty() ? "no answer from IBKR" : d.summary;
-    else portfolio = std::make_pair(steady_clock::now(), out), portfolioNote.clear();
+    else {
+      portfolio = std::make_pair(steady_clock::now(), out), portfolioNote.clear();
+      if (over) finalReads.insert("portfolio");
+      else finalReads.erase("portfolio");
+    }
   }
   void readIbdiag() {
     rec::pause().hold();
@@ -1068,13 +1101,19 @@ class Bridge {
       if (r.path == "/diag") return reply(200, {{"checks", diag()}});
       if (r.path == "/history") return reply(200, {{"days", book::history()}});
       if (r.path == "/portfolio") {
+        // live while any market trades (from IBKR each time); once all are over, the last read kept
+        bool kept;
+        {
+          std::lock_guard<std::mutex> l(m_);
+          kept = portfolio && finalReads.count("portfolio");
+        }
+        if (anyLive() || !kept) readNow("portfolio", [this] { readPortfolio(); }, kLiveReadSeconds);
         std::optional<std::pair<steady_clock::time_point, ojson>> hit;
         std::string note;
         {
           std::lock_guard<std::mutex> l(m_);
           hit = portfolio, note = portfolioNote;
         }
-        if (!hit || ago(hit->first) >= 55) readOnce("portfolio", [this] { readPortfolio(); });
         if (!hit) return reply(202, {{"error", note.empty() ? "being read from IBKR: ask again in a minute" : note}, {"positions", ojson::array()}});
         ojson out = hit->second;
         out["age"] = ago(hit->first), out["note"] = note;
@@ -1083,6 +1122,13 @@ class Bridge {
       if (r.path == "/trades") {
         const std::string m = r.query.count("market") ? listOf(r.query.at("market")).at(0) : "";
         if (!marketOpen().count(m)) return reply(400, {{"error", "market must be UK, EU, US, APAC or INDEX"}});
+        // live while the market's day goes on (from IBKR each time); once it is reported, the last read kept
+        bool kept;
+        {
+          std::lock_guard<std::mutex> l(m_);
+          kept = trades.count(m) && finalReads.count("trades-" + m);
+        }
+        if (live(m) || !kept) readNow("trades-" + m, [this, m] { readTrades(m); }, kLiveReadSeconds);
         std::optional<std::pair<steady_clock::time_point, ojson>> hit;
         std::string note;
         {
@@ -1090,7 +1136,6 @@ class Bridge {
           if (trades.count(m)) hit = trades[m];
           note = tradesNote.count(m) ? tradesNote[m] : "";
         }
-        if (!hit || ago(hit->first) >= 55) readOnce("trades-" + m, [this, m] { readTrades(m); });
         if (!hit) return reply(202, {{"error", note.empty() ? "being read from IBKR: ask again in a minute" : note}, {"shares", ojson::array()}});
         ojson out = hit->second;
         out["age"] = ago(hit->first), out["note"] = note;
