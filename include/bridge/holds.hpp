@@ -768,7 +768,17 @@ class Holds {
     if (now >= localToday(mo.zone, mo.hour, mo.minute) + std::chrono::minutes(sessionMinutes(market_) - kLateCutoffMinutes)) return;
     std::set<std::string> working, bought;
     bool asked = false;
-    for (const auto& sym : keys(map("plans"))) {
+    // the book's missed orders first, then the watchlist by its expected gain (best first)
+    std::vector<std::string> queue;
+    for (const auto& sym : keys(map("plans")))
+      if (!isTrue(map("plans")[sym], "watch")) queue.push_back(sym);
+    std::vector<std::string> watchOrder;
+    for (const auto& sym : keys(map("plans")))
+      if (isTrue(map("plans")[sym], "watch")) watchOrder.push_back(sym);
+    std::stable_sort(watchOrder.begin(), watchOrder.end(), [&](const std::string& a, const std::string& b) { return num(map("plans")[a], "expected") > num(map("plans")[b], "expected"); });
+    queue.insert(queue.end(), watchOrder.begin(), watchOrder.end());
+    long long used = -1;  // the book's slots taken: its positions, today's buys working and bought (counted when first needed)
+    for (const auto& sym : queue) {
       ojson& p = map("plans")[sym];
       if (!p.is_object() || str(p, "placed") != today_ || !has(p, "fallback") || has(p, "late")) continue;
       if (str(p, "fallback") == "bought in the auction" || held_.count(sym)) continue;
@@ -780,6 +790,17 @@ class Holds {
         asked = true;
       }
       if (working.count(sym) || bought.count(sym)) continue;  // its buy still working, or bought (and sold) already today
+      if (isTrue(p, "watch")) {  // a watched share only into a free slot of the book
+        if (used < 0) {
+          std::set<std::string> taken(working.begin(), working.end());
+          taken.insert(bought.begin(), bought.end());
+          for (const auto& [k, v] : map("positions").items())
+            if (v.is_object() && v.contains("days")) taken.insert(k);
+          used = (long long)taken.size();
+        }
+        const long long slots = st_.contains("slots") && st_["slots"].is_number() ? st_["slots"].get<long long>() : 10;
+        if (used >= slots) continue;
+      }
       const Share c0 = shareOf(str(p, "ticker"), market_);
       const Share c = c0.valid() ? ib_.qualify(c0) : Share{};
       if (!c.valid()) continue;
@@ -792,8 +813,9 @@ class Holds {
       const Fate f = ib_.fate(placeBuy(c, order, num(p, "qty"), isTrue(p, "bracket"), num(p, "bracketTake"), num(p, "bracketStopAt"), holdDays, how), 20);
       p["late"] = {{"at", utcStamp(now)}, {"close", last}};
       if (!map("pending").contains(sym)) map("pending")[sym] = p;
-      lines_.push_back(sym + ": missed at the open, back at its limit (a 5-minute close " + g(last) + ", its limit " + g(lim) + "): bought later " + how + ": " +
-                       f.fate + said(f.messages));
+      if (isTrue(p, "watch") && used >= 0) ++used;
+      lines_.push_back(sym + (isTrue(p, "watch") ? ": on the watchlist, at its limit" : ": missed at the open, back at its limit") + " (a 5-minute close " + g(last) +
+                       ", its limit " + g(lim) + "): bought later " + how + ": " + f.fate + said(f.messages));
     }
   }
 
@@ -871,16 +893,25 @@ class Holds {
         if (d[d.size() / 2] > 0) st_["stopPct"] = d[d.size() / 2];
       }
     }
-    const ojson orders = book.contains("orders") && book.at("orders").is_array() ? book.at("orders") : ojson::array();
-    for (const auto& x : orders) {
+    st_["slots"] = slots;
+    // the book's orders (placed now), then its watchlist (not placed: missedBuys buys one at its limit while a slot is free)
+    std::vector<std::pair<ojson, bool>> list;
+    for (const char* k : {"orders", "watch"})
+      if (book.contains(k) && book.at(k).is_array())
+        for (const auto& x : book.at(k)) list.push_back({x, std::string(k) == "watch"});
+    int watched = 0;
+    for (const auto& [x, watching] : list) {
       const ojson o = asMap(x);
       const std::string ticker = has(o, "ticker") ? str(o, "ticker") : "null";
       const auto colon = ticker.rfind(':');
       const std::string sym = ibSymbol(colon == std::string::npos ? ticker : ticker.substr(colon + 1), market_);
-      if (free <= 0) {
+      if (!watching && free <= 0) {
         lines_.push_back(sym + ": every slot of the book held, not bought");
         continue;
       }
+      if (watching && (working.count(sym) || held_.count(sym) || map("positions").contains(sym) ||
+                       (map("plans").contains(sym) && str(map("plans")[sym], "placed") == today_)))
+        continue;  // bought, held, or one of today's orders already
       if (working.count(sym)) {
         if (before.contains(sym)) map("pending")[sym] = before.at(sym);
         --free;
@@ -905,7 +936,7 @@ class Holds {
         qty = sharesFor(o, capitalOf(o, capital_), perShare(withPx, market_));
       }
       if (qty < 1) {
-        lines_.push_back(sym + ": the amount buys no share");
+        if (!watching) lines_.push_back(sym + ": the amount buys no share");
         continue;
       }
       NewOrder order;
@@ -968,6 +999,18 @@ class Holds {
         how += " (no stop learnt: one added " + g(100 * pct) + "% under the close)";
       }
       const bool bracket = has(o, "bracketTake") || !std::isnan(stopAt);  // a stop always: a bracket always
+      if (watching) {  // watched through the session (missedBuys), nothing placed now
+        ojson plan = {{"conId", (long long)c.conId}, {"ticker", ticker}, {"limit", order.limit}, {"qty", qty}, {"bracket", bracket},
+                      {"bracketTake", std::isnan(takeAt) ? ojson() : ojson(takeAt)}, {"bracketStopAt", std::isnan(stopAt) ? ojson() : ojson(stopAt)},
+                      {"scale", scale}, {"exit", has(o, "exit") ? o.at("exit") : ojson("up")}, {"exitAbove", has(o, "exitAbove") ? ojson(num(o, "exitAbove")) : ojson()},
+                      {"days", holdDays}, {"expected", has(o, "expected") ? num(o, "expected") : 0.0}, {"watch", true}, {"fallback", "watching"}, {"placed", today_}};
+        if (o.contains("openKeep") && o.at("openKeep").is_object() && has(o.at("openKeep"), "lo") && has(o.at("openKeep"), "hi"))
+          plan["openKeep"] = {{"lo", num(o.at("openKeep"), "lo") * scale}, {"hi", num(o.at("openKeep"), "hi") * scale}};
+        if (has(o, "sigma") && num(o, "sigma") > 0) plan["sigma"] = num(o, "sigma");
+        map("plans")[sym] = plan;
+        ++watched;
+        continue;
+      }
       bool auctionOnly = order.tif == "GTD";
       const int id = placeBuy(c, order, qty, bracket, takeAt, stopAt, holdDays, how);
       Fate f = ib_.fate(id, 20);
@@ -1009,6 +1052,7 @@ class Holds {
       --free;
       lines_.push_back(sym + ": buy " + std::to_string((long long)qty) + " " + how + ": " + f.fate + said(f.messages));
     }
+    if (watched) lines_.push_back(std::to_string(watched) + " more shares watched through the session: bought at their limit while a slot is free");
   }
 
   void close() {

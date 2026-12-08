@@ -444,6 +444,36 @@ static std::string missedBuysCheck() {
   return out;
 }
 
+// The watchlist: not placed at the open; a watched share bought at its limit once a 5-minute close comes down to it,
+// the best expected gain first, only into a free slot of the book; with its bracket.
+static std::string watchlistCheck() {
+  at("Europe/London", 7, 45);
+  FakeBroker b;
+  const fs::path st = dir / "holds-UK-watch.json";
+  ojson bk = book("uk", 2, 2, ojson::array({order("AAA", 350, 349, nullptr, 2, 1000, 20000)}));  // two slots: one order
+  ojson w1 = order("BBB", 120, 118, nullptr, 2, 1000, 20000), w2 = order("CCC", 80, 79, nullptr, 2, 1000, 20000), w3 = order("DDD", 100, 99, nullptr, 2, 1000, 20000);
+  w1["expected"] = 0.001, w2["expected"] = 0.003, w3["expected"] = 0.002;
+  w1["bracketStop"] = 110, w2["bracketStop"] = 74, w3["bracketStop"] = 92;
+  bk["watch"] = ojson::array({w1, w2, w3});
+  const std::string placed = run(b, "UK", "place", st, bk);
+  const auto buys = [&](const std::string& s) { return b.where([&](const T& t) { return t.share.symbol == s && t.order.action == "BUY"; }).size(); };
+  check(buys("AAA") == 1 && buys("BBB") + buys("CCC") + buys("DDD") == 0 && contains(placed, "3 more shares watched"), "the watchlist not placed at the open: " + placed);
+  b.bars5["BBB"] = {{120.0, 121, 119, 120.5}}, b.bars5["CCC"] = {{80.0, 81, 79.5, 80.5}}, b.bars5["DDD"] = {{100.0, 101, 99.5, 100.5}};
+  at("Europe/London", 9, 0);
+  const std::string over = run(b, "UK", "protect", st, ojson());
+  check(buys("BBB") + buys("CCC") + buys("DDD") == 0 && !contains(over, "bought later"), "the watched shares over their limits: not bought: " + over);
+  b.bars5["BBB"].push_back({120, 120, 117, 117.5}), b.bars5["CCC"].push_back({80, 80, 78, 78.5}), b.bars5["DDD"].push_back({100, 100, 98, 98.5});
+  at("Europe/London", 9, 5);
+  const std::string prot = run(b, "UK", "protect", st, ojson());
+  const auto ccc = b.where([](const T& t) { return t.share.symbol == "CCC" && t.order.action == "BUY"; });
+  check(buys("CCC") == 1 && buys("BBB") + buys("DDD") == 0 && ccc[0]->order.limit == 79 && b.where([&](const T& t) { return t.order.parentId == ccc[0]->id; }).size() >= 1 &&
+            contains(prot, "on the watchlist"),
+        "all three at their limits, one slot free: the best expected gain (CCC) bought at its limit with its stop: " + prot);
+  const std::string again = run(b, "UK", "protect", st, ojson());
+  check(buys("BBB") + buys("DDD") == 0 && buys("CCC") == 1, "the slots full: no more: " + again);
+  return placed + prot;
+}
+
 static std::string usBook() {
   at("America/New_York", 9, 20);
   FakeBroker b;
@@ -723,6 +753,7 @@ int main() {
   show(adaptiveChecks(), "the checks follow the volatility: every 2 minutes on 1-minute bars when it is 4 times its normal, every 15 when calm; OK");
   show(bracketHold(), "held over two sessions: its bracket good till cancelled, kept at the first close, placed again by the 5-minute protection when it stopped working, sold at the second close; OK");
   show(bracketIntraday(), "the 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser 2 sigma down sold (its bracket cancelled), nothing changed without a rule; OK");
+  show(watchlistCheck(), "the watchlist: not placed at the open; a watched share bought at its limit once a 5-minute close comes down to it, the best expected gain first, only into a free slot, with its stop; OK");
   show(missedBuysCheck(), "the buys missed at the open: watched through the session, bought at the limit with the bracket once a 5-minute close is back under it; once, not near the close, not a share bought today; OK");
   show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
   show(openResetCheck(), "the daily opening reset: kept under its bracket when the session opens within its range, sold at once (its bracket cancelled) outside it; the evening's range taken at the morning placing, nothing before the open; OK");

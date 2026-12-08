@@ -919,7 +919,7 @@ int cmdRun(const std::vector<std::string>& args) {
       std::nth_element(before.begin(), before.begin() + long(before.size() / 2), before.end());
       const int usual = before[before.size() / 2];
       if (last * 2 < usual && book.contains("orders") && !book["orders"].empty()) {
-        book["orders"] = ojson::array();
+        book["orders"] = ojson::array(), book["watch"] = ojson::array();
         const std::string why = "data: " + std::to_string(last) + " shares with bars on " + lastDay + " against " + std::to_string(usual) +
                                 " usually: the daily bars are incomplete, no orders";
         writeFile("report/ofm.txt", readFile("report/ofm.txt") + why + "\n");
@@ -929,12 +929,13 @@ int cmdRun(const std::vector<std::string>& args) {
   }
   const int made = book.contains("orders") ? int(book["orders"].size()) : 0;
   const int split = std::max(1, std::min(nxt, made));
-  if (book.contains("orders"))
-    for (auto& o : book["orders"]) {
-      const double cap = o.contains("maxCapital") && o["maxCapital"].is_number() && o["maxCapital"].get<double>() > 0 ? o["maxCapital"].get<double>() : 1e300;
-      o["capital"] = std::min(total / split, cap);
-    }
-  if (total <= 0) book["orders"] = ojson::array();
+  for (const char* list : {"orders", "watch"})  // the watchlist's buys take a slot's amount as the orders' do
+    if (book.contains(list))
+      for (auto& o : book[list]) {
+        const double cap = o.contains("maxCapital") && o["maxCapital"].is_number() && o["maxCapital"].get<double>() > 0 ? o["maxCapital"].get<double>() : 1e300;
+        o["capital"] = std::min(total / split, cap);
+      }
+  if (total <= 0) book["orders"] = ojson::array(), book["watch"] = ojson::array();
   book["budget"] = {{"total", total}, {"trades", split}, {"amount", total / split}, {"share", share}};
   {  // the 5-minute rule learnt on this book's trades (the bridge's 5-minute checks apply it)
     std::vector<std::string> il;
@@ -944,7 +945,7 @@ int cmdRun(const std::vector<std::string>& args) {
     // the daily bars' backtest assumes the day's path; the real 5-minute bars say what the trades made: a market whose
     // trades lose there after costs (50 or more replayed) places nothing
     if (!rule.is_null() && rule.value("trades", 0) >= 50 && rule.contains("outOfSample") && rule["outOfSample"].value("fixed", 0.0) <= 0 && book.contains("orders") && !book["orders"].empty()) {
-      book["orders"] = ojson::array();
+      book["orders"] = ojson::array(), book["watch"] = ojson::array();
       il.push_back("intraday: the trades lose after costs on their real 5-minute bars: no orders");
     }
     if (il.empty()) il.push_back("intraday: no trade log for this book: the fixed bracket");
