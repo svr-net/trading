@@ -89,7 +89,8 @@ static std::string holdBook() {
   b.fill(buy, 990, 100.0);
   at("Europe/London", 16, 30);
   const std::string closed = run(b, "UK", "close", st, ojson());
-  T* sell = b.find("XXX", "SELL");
+  const auto locs = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && t.order.type == "LOC"; });  // its stop: a sell too
+  T* sell = locs.empty() ? nullptr : locs[0];
   check(sell && sell->order.type == "LOC" && sell->order.limit == 101.5 && sell->order.qty == 990, closed);
   ojson s = state(st);
   ojson& p = s["positions"]["XXX"];
@@ -458,7 +459,7 @@ static std::string closeOrdersRefused() {
   pending["XXX"] = {{"conId", 6}, {"qty", 990}, {"exitAbove", 0.012}, {"days", 5}};
   save(st, {{"positions", ojson::object()}, {"pending", pending}});
   const std::string closed = run(b, "UK", "close", st, ojson());
-  auto sells = b.where([](const T& t) { return t.order.action == "SELL"; });
+  auto sells = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type != "STP"; });  // the closing sales (its stop aside)
   check(sells.size() == 2 && sells[0]->order.type == "LOC" && sells[1]->order.type == "LMT" && sells[1]->order.limit == 101.5 && sells[1]->order.tif == "DAY", closed);
   check(sells[1]->status == "Submitted" && contains(closed, "for the rest of the day instead: live"), closed);
   ojson s = state(st);
@@ -466,9 +467,63 @@ static std::string closeOrdersRefused() {
   s["positions"]["XXX"]["closes"] = 4, s["positions"]["XXX"]["offered"] = "2000-01-01";
   save(st, s);
   const std::string last = run(b, "UK", "close", st, ojson());
-  auto s2 = b.where([](const T& t) { return t.order.action == "SELL"; });
+  auto s2 = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type != "STP"; });
   check(s2.size() == 4 && s2[2]->order.type == "MOC" && s2[3]->order.type == "LMT" && contains(last, "limit at the 20-day low instead: live"), last);
   return closed + last;
+}
+
+// 8 Dec, MOON: a day's trade bought without a stop, already 15% under its price paid: the guard gives it one, the
+// book's median distance under the price now (not under the price paid, which would sell it at once), good for the day.
+static std::string noStopGuarded() {
+  at("Europe/London", 7, 50);
+  FakeBroker b;
+  ojson o = order("XXX", 100, 101, nullptr, 1, 1000, 1000);
+  o["bracketTake"] = 104.0;  // a take-profit only, as MOON's
+  ojson bk = book("uk", 1, 5, ojson::array({o}));
+  const fs::path st = dir / "holds-UK-nostop.json";
+  ojson s0;
+  save(st, s0);
+  ojson legacy = bk;
+  run(b, "UK", "place", st, legacy);
+  // as MOON on 8 Dec: its order placed before every trade had a stop (no stop child), bought, the price down 15%
+  for (auto* t : b.where([](const T& t) { return t.order.type == "STP"; })) t->status = "Cancelled";
+  b.fill(b.find("XXX", "BUY"), 990, 100.0);
+  ojson s = state(st);  // held: the position as the book records it, its take-profit and no stop
+  const ojson plan = s["pending"]["XXX"];
+  s["positions"]["XXX"] = {{"conId", plan["conId"]}, {"qty", 990}, {"entry", 100.0}, {"since", TODAY}, {"closes", 0}, {"days", 1}, {"bracketTake", 104.0}};
+  s["pending"] = ojson::object();
+  save(st, s);
+  at("Europe/London", 9, 0);
+  b.bars5["XXX"] = {{86, 86, 85, 85}};
+  const std::string prot = run(b, "UK", "protect", st, ojson());
+  auto stops = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.type == "STP" && t.status != "Cancelled"; });
+  check(stops.size() == 1 && stops[0]->order.aux < 85 && stops[0]->order.aux > 75 && stops[0]->order.tif == "DAY" && contains(prot, "under the price now"),
+        "a day's trade without a stop, 15% down: a stop under the price now, for the day: " + prot);
+  return prot;
+}
+
+// 8 Dec, MOON as it was: bought today with a take-profit only (its stop not there), 15% down at the check: a stop under
+// the price now with its take-profit again, one cancelling the other, for the day; once.
+static std::string todayNoStop() {
+  at("Europe/London", 7, 50);
+  FakeBroker b;
+  ojson o = order("XXX", 100, 101, nullptr, 1, 1000, 1000);
+  o["bracketTake"] = 104.0;
+  const fs::path st = dir / "holds-UK-todaynostop.json";
+  run(b, "UK", "place", st, book("uk", 1, 5, ojson::array({o})));
+  for (auto* t : b.where([](const T& t) { return t.order.type == "STP"; })) t->status = "Cancelled";  // as before every buy had one
+  b.fill(b.find("XXX", "BUY"), 990, 100.0);
+  b.bars5["XXX"] = {{100, 100, 85, 85}};
+  at("Europe/London", 9, 0);
+  const std::string prot = run(b, "UK", "protect", st, ojson());
+  const auto live = [&](const std::string& type) { return b.where([&](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && t.order.type == type && t.status != "Cancelled"; }); };
+  const auto stops = live("STP"), takes = live("LMT");
+  check(stops.size() == 1 && stops[0]->order.aux < 85 && stops[0]->order.tif == "DAY" && takes.size() == 1 && takes[0]->order.limit == 104 &&
+            stops[0]->order.ocaGroup == takes[0]->order.ocaGroup && !stops[0]->order.ocaGroup.empty() && contains(prot, "bought today without a stop"),
+        "bought today without a stop, 15% down: a stop under the price now with its take-profit, one cancelling the other: " + prot);
+  const std::string again = run(b, "UK", "protect", st, ojson());
+  check(live("STP").size() == 1 && !contains(again, "without a stop"), "once: " + again);
+  return prot;
 }
 
 static std::string strategyBook() {
@@ -483,7 +538,11 @@ static std::string strategyBook() {
   const std::string closed = run(b, "UK", "close", st, ojson());
   const ojson p = state(st)["positions"]["XXX"];
   check(p.contains("exitAbove") && p["exitAbove"].is_null() && bridge::num(p, "days") == 260 && bridge::num(p, "closes") == 1, p.dump());
-  check(b.find("XXX", "SELL") == nullptr && contains(closed, "held (1 of at most 260 closes"), closed);
+  // no sale at the close: only the stop every buy has (one added, the order came without)
+  check(b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && t.order.type != "STP"; }).empty() &&
+            b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && t.order.type == "STP"; }).size() == 1 &&
+            contains(closed, "held (1 of at most 260 closes") && contains(placed, "no stop learnt: one added"),
+        closed + placed);
   bk["orders"] = ojson::array();
   bk["updates"] = ojson::array({{{"ticker", "XXX"}, {"keep", false}, {"exitAbove", nullptr}}});
   const std::string dropped = run(b, "UK", "place", st, bk);
@@ -604,6 +663,8 @@ int main() {
   show(adoptAcrossDates(), "APAC across dates: what IBKR holds that the book bought is recorded (from its plan, or its fills); a share bought by hand is not; OK");
   show(ukNoPrice(), "UK without IBKR's price: the buy skipped with its reason; OK");
   show(holdBook(), "hold book: bought in the opening auction only; offered at each close at or above its exit level; sold at any price on its last day; updated every morning; OK");
+  show(todayNoStop(), "never without a stop: a buy of today found without one at a check, 15% down, given one under the price now with its take-profit, one cancelling the other, once; OK");
+  show(noStopGuarded(), "never without a stop: a day's trade bought without one, already 15% down, given one under the price now, for the day; OK");
   show(strategyBook(), "strategy book: held with no exit level, sold at the open when the strategy drops it; OK");
   show(euBook(), "Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
   show(bracketBook(), "intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");

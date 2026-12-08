@@ -71,7 +71,10 @@ inline const std::map<std::string, OpenAt>& auctionEnd() {
   return v;
 }
 constexpr int kAuctionMinutes = 2;
-constexpr int kFallbackMinutes = 30;  // a buy placed again after the auction (the share opened under its limit): good this long
+constexpr int kFallbackMinutes = 30;
+// A stop for a trade that came without one (an orders file from before every trade had one, or a position bought so):
+// the book's own median learnt stop under the close; a book with none, the UK backtest's median (6.5%, 8 Dec 2026)
+constexpr double kStopPct = 0.065;  // a buy placed again after the auction (the share opened under its limit): good this long
 inline int boardLot(const std::string& ex) { return ex == "SGX" ? 100 : 1; }
 
 // The clock (the checks set their own day and time).
@@ -441,6 +444,7 @@ class Holds {
 
   void protect() {
     auctionFallback();
+    stopToday();
     openReset();
     guard();
     intraday();
@@ -483,11 +487,25 @@ class Holds {
   void guard() {
     for (const auto& sym : keys(map("positions"))) {
       if (!held_.count(sym)) continue;
-      const ojson pos = asMap(map("positions").value(sym, ojson()));
-      const double tk = has(pos, "bracketTake") ? num(pos, "bracketTake") : 0, sl = has(pos, "bracketStop") ? num(pos, "bracketStop") : 0;
-      const long long days = has(pos, "days") ? (long long)num(pos, "days") : 0;
-      if ((tk <= 0 && sl <= 0) || days <= 1 || str(pos, "offered") == today_ || str(pos, "exiting") == today_) continue;
+      ojson pos = asMap(map("positions").value(sym, ojson()));
       const Position& p = held_[sym];
+      const long long days = has(pos, "days") ? (long long)num(pos, "days") : 0;
+      if (str(pos, "offered") == today_ || str(pos, "exiting") == today_) continue;
+      double tk = has(pos, "bracketTake") ? num(pos, "bracketTake") : 0, sl = has(pos, "bracketStop") ? num(pos, "bracketStop") : 0;
+      std::string added;
+      if (!(sl > 0)) {  // no stop: one now, never a position without (8 Dec: MOON, a day's trade without one, -17% in an hour)
+        const double pct = st_.contains("stopPct") && st_["stopPct"].is_number() ? st_["stopPct"].get<double>() : kStopPct;
+        const double entry = has(pos, "entry") && num(pos, "entry") > 0 ? num(pos, "entry") : p.avgCost;
+        sl = entry * (1 - pct);
+        const auto bars = ib_.todayBars(p.share, 5);
+        const double now = bars.empty() ? 0.0 : bars.back()[3];
+        if (now > 0 && now <= sl) sl = now * (1 - pct);  // already under it: the same distance under the price now
+        if (!(sl > 0)) continue;
+        map("positions")[sym]["bracketStop"] = sl;
+        added = " (it had no stop: one " + g(100 * pct) + "% under " + (sl < entry * (1 - pct) - 1e-9 ? "the price now" : "the price paid") + ")";
+      }
+      if (tk <= 0 && sl <= 0) continue;
+      if (days <= 1 && added.empty()) continue;  // a day's trade with its own stop: its bracket is the buy's children
       const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : p.qty, p.qty);
       if (qty <= 0) continue;
       bool hasTake = tk <= 0, hasStop = sl <= 0;
@@ -496,8 +514,9 @@ class Holds {
         if (o.type == "LMT") hasTake = true;
         if (o.type == "STP") hasStop = true;
       }
-      if (hasTake && hasStop) continue;
+      if (hasTake && hasStop && added.empty()) continue;
       cancelStops(sym);
+      const std::string tif = days <= 1 ? "DAY" : "GTC";
       const Share c = ib_.exitShare(p.share);
       if (!c.valid()) {
         lines_.push_back(sym + ": its bracket is not working and IBKR does not find the share: NOT PROTECTED");
@@ -507,14 +526,15 @@ class Holds {
       const std::string group = stopRef_ + "G-" + sym + "-" + today_;
       std::string what;
       if (tk > 0) {
-        ib_.place(c, NewOrder::of("SELL", "LMT", qty, roundTo(tk, t.at(tk), "up"), 0, stopRef_ + "T-" + str(pos, "since"), "GTC").oca(group));
+        ib_.place(c, NewOrder::of("SELL", "LMT", qty, roundTo(tk, t.at(tk), "up"), 0, stopRef_ + "T-" + str(pos, "since"), tif).oca(group));
         what += "a take-profit at " + g(roundTo(tk, t.at(tk), "up"));
       }
       if (sl > 0) {
-        ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, roundTo(sl, t.at(sl), "down"), stopRef_ + "L-" + str(pos, "since"), "GTC").oca(group));
+        ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, roundTo(sl, t.at(sl), "down"), stopRef_ + "L-" + str(pos, "since"), tif).oca(group));
         what += std::string(what.empty() ? "" : " and ") + "a stop at " + g(roundTo(sl, t.at(sl), "down"));
       }
-      lines_.push_back(sym + ": its bracket was not working: placed again (" + what + ", one cancels the other, " + g(qty) + ")");
+      lines_.push_back(sym + (added.empty() ? ": its bracket was not working: placed again (" : ": its bracket placed again with a stop" + added + " (") + what + ", one cancels the other, " +
+                       g(qty) + ")");
     }
   }
 
@@ -608,6 +628,60 @@ class Holds {
         const double lv = roundTo(want, tk.at(want), "down");
         if (lv > stop->aux + 1e-9 && ib_.modify(*stop, 0, lv)) lines_.push_back(sym + ": stop raised " + g(stop->aux) + " -> " + g(lv) + " (" + g(z) + " sigma over the buy)");
       }
+    }
+  }
+
+  // Today's buys never without a stop, whatever the checks' rule: a share bought today (its fills) with no stop working
+  // gets one (the book's median distance under the price paid, or under the price now when it is already lower: never
+  // a sale forced by the stop itself), placed with its take-profit again, one cancelling the other (a stop alone would
+  // outlive a take-profit's sale), for the day or, held over several sessions, till cancelled. 8 Dec: MOON, bought for
+  // the day with a take-profit only, fell 17% in its first hour.
+  void stopToday() {
+    std::vector<std::string> order;
+    std::map<std::string, std::array<double, 3>> got;  // bought, cost, sold
+    std::map<std::string, Share> shares;
+    for (const auto& f : ib_.fills()) {
+      const std::string& sym = f.share.symbol;
+      if (f.ref == ref_ && f.side == "BOT") {
+        if (!got.count(sym)) order.push_back(sym), got[sym] = {0, 0, 0};
+        got[sym][0] += f.shares, got[sym][1] += f.shares * f.price, shares[sym] = f.share;
+      } else if (f.ref.rfind("ofm-" + market_, 0) == 0 && f.side == "SLD") got[sym][2] += f.shares;
+    }
+    const double pct = st_.contains("stopPct") && st_["stopPct"].is_number() ? st_["stopPct"].get<double>() : kStopPct;
+    for (const auto& sym : order) {
+      const auto& v = got[sym];
+      const double qty = v[0] - v[2];
+      if (v[0] <= 0 || qty <= 1e-9) continue;
+      double takeAt = 0;
+      bool hasStop = false;
+      for (const auto& o : stopsOf(sym)) {
+        if (o.action != "SELL") continue;
+        if (o.type == "STP" || o.type == "TRAIL") hasStop = true;
+        if (o.type == "LMT") takeAt = o.limit;
+      }
+      if (hasStop) continue;
+      const ojson plan = asMap(map("plans").value(sym, ojson()));
+      if (has(plan, "bracketTake") && num(plan, "bracketTake") > 0) takeAt = num(plan, "bracketTake");
+      const double entry = v[1] / v[0];
+      double sl = entry * (1 - pct);
+      const auto bars = ib_.todayBars(shares[sym], 5);
+      const double now = bars.empty() ? 0.0 : bars.back()[3];
+      const bool lower = now > 0 && now <= sl;
+      if (lower) sl = now * (1 - pct);
+      const Share cx = ib_.exitShare(shares[sym]);
+      const Share& where = cx.valid() ? cx : shares[sym];
+      const Ticks t = ib_.ticks(where);
+      const long long days = has(plan, "days") ? (long long)num(plan, "days") : 1;
+      const std::string tif = days > 1 ? "GTC" : "DAY", group = stopRef_ + "G-" + sym + "-" + today_;
+      cancelStops(sym);
+      std::string what;
+      if (takeAt > 0) {
+        ib_.place(where, NewOrder::of("SELL", "LMT", qty, roundTo(takeAt, t.at(takeAt), "up"), 0, stopRef_ + "T-" + today_, tif).oca(group));
+        what = "its take-profit at " + g(roundTo(takeAt, t.at(takeAt), "up")) + " again and ";
+      }
+      ib_.place(where, NewOrder::of("SELL", "STP", qty, 0, roundTo(sl, t.at(sl), "down"), stopRef_ + "L-" + today_, tif).oca(group));
+      lines_.push_back(sym + ": bought today without a stop: " + what + "a stop at " + g(roundTo(sl, t.at(sl), "down")) + " (" + g(100 * pct) + "% under " +
+                       (lower ? "the price now" : "the price paid") + "; one cancels the other, " + g(qty) + ")");
     }
   }
 
@@ -743,6 +817,16 @@ class Holds {
       lines_.push_back(std::to_string(nPos - own) + " positions of an earlier book held (sold by their own rule); " + std::to_string(free) + " of the book's " +
                        std::to_string(slots) + " slots free");
     if (book.contains("days") && book.at("days").is_number()) st_["bookDays"] = book.at("days").get<long long>();
+    {  // the book's median learnt stop under the close (a stop for an order or a position without one)
+      std::vector<double> d;
+      if (book.contains("orders") && book.at("orders").is_array())
+        for (const auto& x : book.at("orders"))
+          if (has(x, "bracketStop") && num(x, "bracketStop") > 0 && has(x, "close") && num(x, "close") > 0) d.push_back(1 - num(x, "bracketStop") / num(x, "close"));
+      if (!d.empty()) {
+        std::nth_element(d.begin(), d.begin() + long(d.size() / 2), d.end());
+        if (d[d.size() / 2] > 0) st_["stopPct"] = d[d.size() / 2];
+      }
+    }
     const ojson orders = book.contains("orders") && book.at("orders").is_array() ? book.at("orders") : ojson::array();
     for (const auto& x : orders) {
       const ojson o = asMap(x);
@@ -829,12 +913,17 @@ class Holds {
       // The intraday bracket (bracketTake, bracketStop: the engine's levels, fixed from the decision's close): the buy
       // as the parent (not transmitted yet), then a take-profit limit and a stop, day orders, children of it; the last
       // transmits all three. One filling cancels the other; the close cancels what is left before the MOC sale.
-      const bool bracket = has(o, "bracketTake") || has(o, "bracketStop");
       // held over several sessions (days > 1): the take-profit and the stop good till cancelled, working until one of
       // them sells or the close of its last session sells it (the 5-minute checks keep both working, protect)
       const long long holdDays = !has(o, "days") || num(o, "days") == 0 ? 5LL : (long long)num(o, "days");
       const double takeAt = has(o, "bracketTake") && num(o, "bracketTake") > 0 ? num(o, "bracketTake") * scale : NAN;
-      const double stopAt = has(o, "bracketStop") && num(o, "bracketStop") > 0 ? num(o, "bracketStop") * scale : NAN;
+      double stopAt = has(o, "bracketStop") && num(o, "bracketStop") > 0 ? num(o, "bracketStop") * scale : NAN;
+      if (std::isnan(stopAt) && num(o, "close") > 0) {  // no stop learnt (an older orders file): the book's median distance
+        const double pct = st_.contains("stopPct") && st_["stopPct"].is_number() ? st_["stopPct"].get<double>() : kStopPct;
+        stopAt = num(o, "close") * (1 - pct) * scale;
+        how += " (no stop learnt: one added " + g(100 * pct) + "% under the close)";
+      }
+      const bool bracket = has(o, "bracketTake") || !std::isnan(stopAt);  // a stop always: a bracket always
       bool auctionOnly = order.tif == "GTD";
       const int id = placeBuy(c, order, qty, bracket, takeAt, stopAt, holdDays, how);
       Fate f = ib_.fate(id, 20);
