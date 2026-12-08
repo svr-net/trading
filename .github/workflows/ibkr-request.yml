@@ -7,6 +7,7 @@
 #   backfill  the markets' 5-minute bars (config/intraday-backfill.json); `repeat` more runs after this one
 #   place     the markets' orders placed now (the day's placing again; buys already working kept)
 #   sell      the named positions sold at the next price (`symbols`)
+#   report    the markets' day reported again now (today's fills at IBKR; the history keeps the latest report)
 #   test      each market's placing as a dry run, its IBKR data (type, quote, daily and bid/ask bars), a test order
 name: IBKR request
 on:
@@ -15,7 +16,7 @@ on:
       kind:
         description: "What the bridge is asked for"
         type: choice
-        options: [bars, spreads, backfill, place, sell, test]
+        options: [bars, spreads, backfill, place, sell, report, test]
       markets:
         description: "The markets (comma separated; empty: every market)"
         default: ''

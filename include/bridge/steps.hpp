@@ -172,14 +172,16 @@ inline ojson fin(double x) { return std::isfinite(x) && std::fabs(x) < 1e300 ? o
 
 // The report: today's fills of the model's orders (the day's and the hold book's), a share at a time.
 inline ojson report(Broker& ib, const std::string& market, const std::string& today) {
-  const std::string ref = "ofm-" + market + "-" + today;
+  // the day's orders (ofm-<M>-<day>), the hold book's buys and their close (ofm-<M>H-<day>), its brackets and the
+  // safety net's stops (ofm-<M>S...): since the hold book (23 Nov), its buys and sales were all left out
+  const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today, sref = "ofm-" + market + "S";
   std::map<long long, std::string> kinds;
   auto all = ib.openOrders();
   for (const auto& o : ib.completedOrders()) all.push_back(o);
   for (const auto& o : all) kinds[o.permId] = o.type;
   ojson per = ojson::object();
   for (const auto& f : ib.fills()) {
-    if (f.ref.rfind(ref, 0) != 0) continue;
+    if (f.ref.rfind(ref, 0) != 0 && f.ref.rfind(href, 0) != 0 && f.ref.rfind(sref, 0) != 0) continue;
     if (!per.contains(f.share.symbol))
       per[f.share.symbol] = {{"ticker", f.share.symbol}, {"currency", f.share.currency}, {"bought", 0.0}, {"buy_value", 0.0}, {"sold", 0.0},
                              {"sell_value", 0.0},     {"pnl", 0.0},                    {"commission", 0.0}};

@@ -227,6 +227,7 @@ jobs:
                           if [ -n "$job" ]; then echo "$m: $(postd /intraday "$job" | said)"; else echo "$m: not in config/intraday-backfill.json"; fi
                         done;;
               place) for m in $ms; do echo "$m: $(post /place "{\"market\": \"$m\"}" | said)"; done;;
+              report) for m in $ms; do echo "$m: $(post /report "{\"market\": \"$m\"}" | said)"; done;;
               sell) post /flatten "$(jq -c '{symbols: (.symbols // [])}' <<< "$r")" | said | sed -E 's/[0-9]+\.[0-9]+/#/g';;
               test) for m in $ms; do
                       echo "$m placing (dry run): $(post /place "{\"market\": \"$m\", \"dryRun\": true}" | said | tail -1)"

@@ -78,13 +78,20 @@ static std::string report() {
   const int sid = b.place(share("CCC"), NewOrder::of("SELL", "MOC", 10, 0, 0, "ofm-UK-" + TODAY + "-close", "DAY"));
   for (auto& t : b.trades)
     if (t->id == sid) b.fill(t.get(), 10, 88);
-  b.fill(buy(b, "AAA", 3, "ofm-UKH-" + TODAY), 3, 350);
-  b.fill(buy(b, "BBB", 4, "ofm-UK-2026-11-20"), 4, 120);
+  b.fill(buy(b, "AAA", 3, "ofm-UKH-" + TODAY), 3, 350);  // the hold book's buy, still held
+  b.fill(buy(b, "DDD", 5, "ofm-UKH-" + TODAY), 5, 200);   // the hold book's buy, sold by the safety net's stop
+  const int st = b.place(share("DDD"), NewOrder::of("SELL", "STP", 5, 0, 190, "ofm-UKSL-" + TODAY, "DAY"));
+  for (auto& x : b.trades)
+    if (x->id == st) b.fill(x.get(), 5, 190);
+  b.fill(buy(b, "BBB", 4, "ofm-UK-2026-11-20"), 4, 120);  // another day's: not today's report
   const ojson r = bridge::steps::report(b, "UK", TODAY);
-  const ojson& t = r["trades"];
-  check(t.size() == 1 && t[0]["ticker"] == "CCC" && t[0]["bought"].get<double>() == 10 && t[0]["sold"].get<double>() == 10 &&
-            std::fabs(t[0]["ret"].get<double>() - 0.1) < 1e-12 && t[0]["soldBy"] == "close",
+  std::map<std::string, ojson> t;
+  for (const auto& x : r["trades"]) t[x["ticker"]] = x;
+  check(t.size() == 3 && t["CCC"]["bought"].get<double>() == 10 && t["CCC"]["sold"].get<double>() == 10 &&
+            std::fabs(t["CCC"]["ret"].get<double>() - 0.1) < 1e-12 && t["CCC"]["soldBy"] == "close",
         r.dump());
+  check(t["AAA"]["bought"].get<double>() == 3 && t["AAA"]["sold"].get<double>() == 0 && t["AAA"]["ret"].is_null(), "the hold book's buy: " + r.dump());
+  check(std::fabs(t["DDD"]["ret"].get<double>() + 0.05) < 1e-12 && t["DDD"]["soldBy"] == "stop", "the hold book's stop sale: " + r.dump());
   return r.dump() + "\n";
 }
 
@@ -122,6 +129,6 @@ int main() {
   };
   show(leftovers(), "leftovers: the model's shares from earlier days sold at the next price, the hold book's never, a waiting sale not doubled; OK");
   show(close(), "close: today's orders cancelled, what they bought sold at the close, never twice; OK");
-  show(report(), "report: today's fills by share with the return and how it was sold; OK");
+  show(report(), "report: today's fills by share with the return and how it was sold, the hold book's with its stops' sales; OK");
   show(state(), "state: the desk's Today (bought and sold, waiting to buy, held from an earlier day, the hold book's working stops); OK");
 }
