@@ -131,8 +131,20 @@ function renderAlerts() {
   box.hidden = !(w && w.ok === false && items.length);
   box.replaceChildren(el('b', 'Unexpected at Interactive Brokers'), ...items.map((x) => el('div', x)));
 }
+// The newest 5-minute check across the markets (each market's checks today), as a run: the pill shows it when it is
+// newer than the bridge's last action (a check with nothing to do is not an action).
+function lastCheck() {
+  let best = null;
+  for (const m of MARKETS) {
+    const ck = state.trades[m]?.checks;
+    if (ck?.last && (!best || ck.last > best.at)) best = { at: ck.last, market: m, step: 'check', ok: ck.ok !== false, summary: ck.acted || 'OK' };
+  }
+  return best;
+}
 function renderConn() {
-  pill($('conn'), state.runs, state.runsWhy, state.portfolio?.at || '');
+  const ck = lastCheck();
+  const list = state.runs && ck && (!state.runs[0] || ck.at > state.runs[0].at) ? [ck, ...state.runs] : state.runs;
+  pill($('conn'), list, state.runsWhy, state.portfolio?.at || '');
   if (state.usage) $('conn').title = `GitHub Actions: ${state.usage.minutes} minutes since ${state.usage.since} (the IBKR gateway's runs; free for a public repository)`;
 }
 
@@ -416,9 +428,12 @@ async function refreshAccount() {
 async function refreshTrades(m) {
   try {
     const s = await eodJson(`bridge/cloud/${m}/state.json`);
+    const was = state.trades[m]?.checks?.last;
     state.trades[m] = s && s.date === marketDay(m) ? s : { shares: [], error: s ? `Nothing read for today yet (last: ${s.date}).` : 'Nothing read for this market yet.' };
+    const ck = state.trades[m].checks;
+    if (was && ck?.last && ck.last > was) log(`${new Date(ck.last).toLocaleString('en-GB')} · 5-minute check ${m}: ${ck.ok === false ? 'FAILED' : ck.acted || 'OK'} (${ck.count} today)`, ck.ok !== false);
   } catch (e) { state.trades[m] = { error: e.message, shares: [] }; }
-  renderMarkets(); if (m === state.market) renderMarket();
+  renderMarkets(); renderConn(); if (m === state.market) renderMarket();
 }
 async function refreshNext() {
   await Promise.all(MARKETS.map(async (m) => {
