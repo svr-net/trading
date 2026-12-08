@@ -31,6 +31,7 @@
 #include <sstream>
 #include <map>
 #include <thread>
+#include <tuple>
 #include <random>
 #include <regex>
 #include <optional>
@@ -1366,7 +1367,7 @@ int cmdDip(const std::vector<std::string>& a) {
   std::size_t slots = 5, features = 0;  // features: the incremental model's first inputs (0: the rule grid)
   double z = 2;                         // the incremental model buys a prediction over z of its standard errors
   unsigned threads = std::max(1u, std::thread::hardware_concurrency());
-  std::string out, stampFile, only, spreads;
+  std::string out, stampFile, only, spreads, shadow;
   for (std::size_t k = 3; k + 1 < a.size(); k += 2) {
     if (a[k] == "--halflife") halflife = std::atof(a[k + 1].c_str());
     else if (a[k] == "--slots") slots = std::size_t(std::atoi(a[k + 1].c_str()));
@@ -1378,6 +1379,7 @@ int cmdDip(const std::vector<std::string>& a) {
     else if (a[k] == "--features") features = std::size_t(std::atoi(a[k + 1].c_str()));
     else if (a[k] == "--z") z = std::atof(a[k + 1].c_str());
     else if (a[k] == "--spreads") spreads = a[k + 1];
+    else if (a[k] == "--shadow") shadow = a[k + 1];
     else die("dip: unknown option " + a[k]);
   }
   // the market's folders in the store and its round trip: IBKR's commission both ways and the quoted spread (about
@@ -1452,20 +1454,20 @@ int cmdDip(const std::vector<std::string>& a) {
       engine.insert({l.substr(0, c1), t});
     }
   }
-  std::map<std::string, std::vector<std::pair<int, double>>> byDay;
+  std::map<std::string, std::vector<std::tuple<int, double, std::string>>> byDay;  // a day's buys: bar, return, share
   std::size_t liquid = 0;
   for (const auto& [r, c] : res) {
     if (r.medianValue < minValue) continue;
     ++liquid;
     for (const auto& t : r.learnt.trades)
-      if (only.empty() || engine.count({t.date, r.symbol})) byDay[t.date].push_back({t.bar, std::expm1(t.ret)});
+      if (only.empty() || engine.count({t.date, r.symbol})) byDay[t.date].push_back({t.bar, std::expm1(t.ret), r.symbol});
   }
   std::vector<std::string> dates;
   std::vector<double> daily, perTrade;
   for (auto& [d, v] : byDay) {
     std::sort(v.begin(), v.end());
     double sum = 0;
-    for (std::size_t k = 0; k < v.size() && k < slots; ++k) sum += v[k].second, perTrade.push_back(v[k].second);
+    for (std::size_t k = 0; k < v.size() && k < slots; ++k) sum += std::get<1>(v[k]), perTrade.push_back(std::get<1>(v[k]));
     dates.push_back(d), daily.push_back(sum / double(slots));
   }
   const auto stats = [](const std::vector<double>& x, std::size_t from, std::size_t to) {
@@ -1486,6 +1488,40 @@ int cmdDip(const std::vector<std::string>& a) {
   if (!daily.empty())
     std::printf("dip %s: %s .. %s | %s .. %s: %s | %s | whole %s\n", market.c_str(), dates.front().c_str(), dates[h > 0 ? h - 1 : 0].c_str(), dates[h].c_str(), dates.back().c_str(),
                 stats(daily, 0, h).c_str(), stats(daily, h, daily.size()).c_str(), stats(daily, 0, daily.size()).c_str());
+  if (!shadow.empty() && !byDay.empty()) {
+    // the forward record (--shadow FILE, JSON lines): each new day's buys as the model, learnt to the evening before,
+    // makes them on the day's real bars (the book's slots by the earliest buys); the first run records only the last
+    // day, so the record holds only days the model had not seen
+    std::string lastDone;
+    std::vector<double> fwd;
+    {
+      std::istringstream in(fs::exists(shadow) ? readFile(shadow) : std::string());
+      for (std::string l; std::getline(in, l);) try {
+          const ojson j = ojson::parse(l);
+          lastDone = std::max(lastDone, j.value("date", std::string()));
+          for (const auto& t : j.value("trades", ojson::array())) fwd.push_back(t.value("ret", 0.0));
+        } catch (...) {
+        }
+    }
+    std::string add;
+    std::size_t days = 0;
+    for (const auto& [d, v] : byDay) {
+      if (lastDone.empty() ? d != byDay.rbegin()->first : d <= lastDone) continue;
+      ojson trades = ojson::array();
+      for (std::size_t k = 0; k < v.size() && k < slots; ++k) {
+        trades.push_back({{"share", std::get<2>(v[k])}, {"bar", std::get<0>(v[k])}, {"ret", std::get<1>(v[k])}});
+        fwd.push_back(std::get<1>(v[k]));
+      }
+      add += ojson({{"date", d}, {"market", market}, {"trades", trades}}).dump() + "\n";
+      ++days;
+    }
+    writeFile(shadow, (fs::exists(shadow) ? readFile(shadow) : std::string()) + add);
+    double fm = 0, fs2 = 0;
+    for (double x : fwd) fm += x, fs2 += x * x;
+    const double fn = double(fwd.size()), fmean = fn > 0 ? fm / fn : 0, fsd = fn > 1 ? std::sqrt(std::max(0.0, fs2 / fn - fmean * fmean)) : 0;
+    std::printf("dip %s shadow: %zu new days recorded; forward so far %zu trades, %+.3f%% a trade after costs (t %.2f)\n", market.c_str(), days, fwd.size(), 100 * fmean,
+                fsd > 0 ? fmean / fsd * std::sqrt(fn) : 0.0);
+  }
   if (!out.empty()) {  // each liquid share's rule for the next session
     ojson rules = ojson::object();
     for (const auto& [r, c] : res)

@@ -127,6 +127,17 @@ jobs:
           find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; rm -f "$OFM_LEARN_CACHE/.run-start"  # configurations no longer run
           echo "learn cache: $(ls "$OFM_LEARN_CACHE" | grep -c '\.bin$') files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
           { echo '```'; cat report/ofm.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # The intraday model's forward record (stage 2, not trading: apps/ofm_scan dip, include/scan/dip.hpp): each share's
+      # incremental model learnt on its 5-minute bars to the evening before, its buys on the day's real bars recorded in
+      # svr-net/eod shadow/dip-<MARKET>.jsonl (the UK: the only market where it passed its backtest), to be traded once
+      # this record confirms the backtest and real-time data is in place.
+      - name: The intraday model's forward record (UK, not trading)
+        if: matrix.market == 'UK'
+        continue-on-error: true
+        run: |
+          mkdir -p data/eoddata/shadow
+          ofm ofm_scan dip UK data/intraday --stamp-free tools/eoddata/aim.txt --features 4 --z 2 --halflife 120 \
+            --spreads data/eoddata/spreads/UK --shadow data/eoddata/shadow/dip-UK.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
       # What this run downloaded goes back to svr-net/eod (libgit2: one commit, never forced). Another market's
       # job may push first: this run's changes are made again on top of its commit (a file both updated, the
       # shared series, keeps this run's version, which holds the same days or more).
