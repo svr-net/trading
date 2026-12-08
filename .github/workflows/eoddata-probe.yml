@@ -1,0 +1,36 @@
+# A one-off probe of what the EODData key (EODDATA_API_KEY) gives on its current plan: each call's HTTP status, how
+# many rows it answered, and the newest bar's time against now (how fresh the intraday bars are). No key, no prices.
+name: EODData probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Probe
+        env:
+          K: ${{ secrets.EODDATA_API_KEY }}
+        run: |
+          [ -n "$K" ] || { echo "no EODDATA_API_KEY secret"; exit 1; }
+          today=$(date -u +%F); back=$(date -u -d '-5 days' +%F)
+          call() {  # name, route, query
+            local code body n newest
+            body=$(curl -s --max-time 60 -w '\n%{http_code}' "https://api.eoddata.com$2?$3&ApiKey=$K")
+            code=$(tail -n1 <<< "$body"); body=$(sed '$d' <<< "$body")
+            n=$(jq 'if type == "array" then length else (.data // .items // .quotes // [] | length) end' <<< "$body" 2>/dev/null || echo "?")
+            newest=$(jq -r '[.. | objects | .dateStamp? // empty] | max // ""' <<< "$body" 2>/dev/null || echo "")
+            echo "$1: HTTP $code, $n rows, newest $newest (now $(date -u +%FT%TZ))"
+            [ "$code" = 200 ] || echo "  $(head -c 200 <<< "$body" | tr -d '\n' | sed -E 's/[A-Za-z0-9]{24,}/<redacted>/g')"
+          }
+          call "exchanges" /Exchange/List ""
+          call "LSE symbols" /Symbol/List/LSE ""
+          call "LSE latest quotes (the whole exchange)" /Quote/List/LSE ""
+          for s in VOD BARC SHEL; do
+            call "LSE $s daily, 5 days" /Quote/List/LSE/$s "Interval=d&FromDateStamp=$back&ToDateStamp=$today"
+            call "LSE $s 5-minute, today" /Quote/List/LSE/$s "Interval=5&FromDateStamp=$today&ToDateStamp=$today"
+            call "LSE $s 1-minute, today" /Quote/List/LSE/$s "Interval=1&FromDateStamp=$today&ToDateStamp=$today"
+          done
+          call "LSE VOD 5-minute, 5 days" /Quote/List/LSE/VOD "Interval=5&FromDateStamp=$back&ToDateStamp=$today"
+          call "NASDAQ AAPL 5-minute, today" /Quote/List/NASDAQ/AAPL "Interval=5&FromDateStamp=$today&ToDateStamp=$today"
