@@ -529,6 +529,9 @@ int main(int argc, char** argv) {
   // at the broker fills in a falling market: every stop costs it, so the brackets are learnt against fills that
   // happen, not at their exact level. 0: at the level.
   P.emplace("stopslip", 0.0);
+  // stopmax: the furthest a trade's stop may be learnt under the close, in its daily volatilities (0: any of the grid);
+  // every trade has a stop
+  P.emplace("stopmax", 0.0);
   // staleopen: 1 leaves out a day whose open is exactly the previous close (no known open: not bought, nor learnt
   // from). tradewindow: the sessions each trade's buy and bracket are learnt on.
   P.emplace("staleopen", 0.0), P.emplace("tradewindow", 250.0);
@@ -668,7 +671,7 @@ int main(int argc, char** argv) {
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-10";
+    const std::string ver = "tradelv-11";
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
@@ -701,6 +704,7 @@ int main(int argc, char** argv) {
     std::vector<double> sm, s2, sd, fc, yB, yL, qB, qL, dB, dL, nh;
   };
   const bool staleOpenLv = P["staleopen"] > 0;
+  const double stopMax = P["stopmax"];
   const auto learnLv = [&](std::size_t t, std::size_t i, LvScratch& w) -> std::array<double, 9> {
     std::array<double, 9> out{0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
     const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
@@ -796,9 +800,11 @@ int main(int argc, char** argv) {
       // not a choice
       const std::size_t mq = kq / nXH / nEn, eq = kq / nXH % nEn, hq = kq % nXH / nX, xq = kq % nX, aq = xq / nB, bq = xq % nB;
       if (tB[bq] > 0 && -tB[bq] >= tE[eq]) continue;
-      // held over the night: never without a stop (a position is protected from its fill; a trade without one lost up
-      // to 27% in the UK's backtest)
-      if (hq > 0 && !(tB[bq] > 0 && tB[bq] * s0 < 1)) continue;
+      // never without a stop, held over the night or not (a position is protected from its fill: without one a trade
+      // lost up to 27% overnight in the UK's backtest, and on 8 Dec MOON, bought for the day without one, fell 17% in
+      // its first hour), and at most stopmax daily volatilities under the close
+      if (!(tB[bq] > 0 && tB[bq] * s0 < 1)) continue;
+      if (stopMax > 0 && tB[bq] > stopMax) continue;
       if (mq == 1 && tA[aq] > 0 && tA[aq] <= tE[eq]) continue;
       const double n = nh[hq];
       if (n < 20) continue;
@@ -809,6 +815,7 @@ int main(int argc, char** argv) {
       const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m), sc = (m - std::sqrt(v / n)) / per;
       if (sc > best) best = sc, bk = kq;
     }
+    if (best == -1e300) return out;  // no choice allowed (none with a stop): no trade
     const std::size_t md = bk / nXH / nEn, e = bk / nXH % nEn, hz = bk % nXH / nX, kx = bk % nX, a = kx / nB, b = kx % nB;
     out[0] = tA[a] > 0 ? c0 * (1 + tA[a] * s0) : 0.0;
     out[1] = tB[b] > 0 && tB[b] * s0 < 1 ? c0 * (1 - tB[b] * s0) : 0.0;
