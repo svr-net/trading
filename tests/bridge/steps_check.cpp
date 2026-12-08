@@ -100,10 +100,17 @@ static std::string state() {
   b.fill(take, 10, 88);
   buy(b, "DDD", 7, ref);
   b.fill(buy(b, "AAA", 3, "ofm-UK-2026-11-19"), 3, 350);
+  // the hold book's safety net: a stop on the earlier day's share (working), an older one cancelled (not shown)
+  b.place(share("AAA"), NewOrder::of("SELL", "STP", 3, 0, 300, "ofm-UKSL-2026-11-19", "GTC"));
+  b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19"; })[0]->id);
+  b.place(share("AAA"), NewOrder::of("SELL", "STP", 3, 0, 320, "ofm-UKSL-2026-11-19", "GTC"));
   const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY);
   std::map<std::string, std::string> states;
-  for (const auto& r : s["shares"]) states[r["ticker"]] = r["state"];
-  check(states["DDD"] == "waiting to buy" && states["AAA"] == "held from an earlier day" && s["shares"].size() == 3, s.dump());
+  std::map<std::string, ojson> rows;
+  for (const auto& r : s["shares"]) states[r["ticker"]] = r["state"], rows[r["ticker"]] = r;
+  check(states["DDD"] == "waiting to buy" && states["AAA"] == "held from an earlier day, sale waiting" && s["shares"].size() == 3, s.dump());
+  check(rows["AAA"]["stop"] == 320, "the safety net's working stop shown: " + rows["AAA"].dump());
+  check(rows["CCC"]["sold"] == 10 && rows["CCC"]["soldBy"] == "take-profit", "the book's take-profit sale counted: " + rows["CCC"].dump());
   return s.dump() + "\n";
 }
 
@@ -116,5 +123,5 @@ int main() {
   show(leftovers(), "leftovers: the model's shares from earlier days sold at the next price, the hold book's never, a waiting sale not doubled; OK");
   show(close(), "close: today's orders cancelled, what they bought sold at the close, never twice; OK");
   show(report(), "report: today's fills by share with the return and how it was sold; OK");
-  show(state(), "state: the desk's Today (bought and sold, waiting to buy, held from an earlier day); OK");
+  show(state(), "state: the desk's Today (bought and sold, waiting to buy, held from an earlier day, the hold book's working stops); OK");
 }

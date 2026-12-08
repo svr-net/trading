@@ -227,7 +227,9 @@ inline std::string isoNow() {
 
 // The state: the live state of the day's trades and the model's holdings (the desk's "Today at IBKR").
 inline ojson state(Broker& ib, const std::string& market, const std::string& tickers, double capital, const std::string& today) {
-  const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today;
+  // sref: the hold book's protective orders (any day's: a position's stop and take-profit, the safety net's stops)
+  const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today, sref = "ofm-" + market + "S";
+  const auto ours = [&](const std::string& r) { return r.rfind(ref, 0) == 0 || r.rfind(href, 0) == 0 || r.rfind(sref, 0) == 0; };
   const auto my = mine(tickers, market);
   ojson rows = ojson::object();
   const auto row = [&](const Share& c) -> ojson& {
@@ -242,8 +244,10 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
   auto all = ib.openOrders();
   for (const auto& o : ib.completedOrders()) all.push_back(o);
   for (const auto& o : all) {
-    if (o.ref.rfind(ref, 0) != 0 && o.ref.rfind(href, 0) != 0) continue;
-    orders[o.permId] = o;
+    if (!ours(o.ref)) continue;
+    orders[o.permId] = o;  // a sale's order (what sold it)
+    const bool protective = o.ref.rfind(sref, 0) == 0;
+    if (protective && (o.dead() || o.status == "Filled")) continue;  // a protective order shown while it works
     ojson& r = row(o.share);
     if (o.action == "BUY" && o.parentId == 0 && o.type == "LMT") {
       r["limit"] = fin(o.limit);
@@ -251,13 +255,13 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
       r["ordered"] = (r["ordered"].is_null() ? 0.0 : r["ordered"].get<double>()) + o.qty;
     } else if (o.action == "SELL" && (o.type == "STP" || o.type == "TRAIL")) {
       r["stop"] = o.type == "STP" ? fin(o.aux) : fin(o.trailStop);
-    } else if (o.action == "SELL" && o.type == "LMT" && o.parentId != 0) {
+    } else if (o.action == "SELL" && o.type == "LMT" && (o.parentId != 0 || protective)) {
       if (r["take"].is_null()) r["take"] = fin(o.limit);
     }
   }
   std::map<std::pair<std::string, std::string>, double> bv;
   for (const auto& f : ib.fills()) {
-    if (f.ref.rfind(ref, 0) != 0 && f.ref.rfind(href, 0) != 0) continue;
+    if (!ours(f.ref)) continue;
     ojson& r = row(f.share);
     const std::string k = f.side == "BOT" ? "bought" : "sold";
     r[k] = r[k].get<double>() + f.shares;

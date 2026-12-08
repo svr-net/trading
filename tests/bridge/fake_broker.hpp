@@ -93,7 +93,12 @@ class FakeBroker : public Broker {
       if (t->status != "Filled" && t->status != "Cancelled" && t->status != "Inactive") r.push_back(ord(*t));
     return r;
   }
-  std::vector<Ord> completedOrders() override { return {}; }
+  std::vector<Ord> completedOrders() override {  // as IBKR's: the filled and the cancelled
+    std::vector<Ord> r;
+    for (const auto& t : trades)
+      if (t->status == "Filled" || t->status == "Cancelled" || t->status == "Inactive") r.push_back(ord(*t));
+    return r;
+  }
   std::vector<Fill> fills() override { return fillList; }
   int place(const Share& s, const NewOrder& o) override {
     auto t = std::make_unique<T>();
