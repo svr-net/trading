@@ -387,7 +387,16 @@ class Bridge {
           acted += (acted.empty() ? "" : "; ") + x;
       return {r.code == 0, acted.empty() ? "" : acted};
     });
-    if (!d.ok || !d.summary.empty()) log(m, "hold-protect", d.ok, d.summary);
+    bool failedBefore = false;  // the market's last check logged failed (kept across restarts): its recovery logged too
+    {
+      std::lock_guard<std::mutex> l(m_);
+      for (const auto& a : last)
+        if (a.market == m && a.action == "hold-protect") {
+          failedBefore = !a.ok;
+          break;
+        }
+    }
+    if (!d.ok || !d.summary.empty() || failedBefore) log(m, "hold-protect", d.ok, d.ok && d.summary.empty() ? "checked again: OK" : d.summary);
     {
       std::lock_guard<std::mutex> l(m_);
       const auto it = protectEvery.find(m);
