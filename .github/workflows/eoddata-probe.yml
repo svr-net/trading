@@ -17,7 +17,9 @@ jobs:
           today=$(date -u +%F); back=$(date -u -d '-5 days' +%F)
           call() {  # name, route, query
             local code body n newest
-            body=$(curl -s --max-time 60 -w '\n%{http_code}' "https://api.eoddata.com$2?$3&ApiKey=$K")
+            sleep 15
+            body=$(curl -s --max-time 60 -D headers.txt -w '\n%{http_code}' "https://api.eoddata.com$2?$3&ApiKey=$K")
+            grep -iE '^(x-)?rate|^retry-after|^x-ratelimit|^ratelimit' headers.txt | tr -d '\r' | sed 's/^/  header: /' || true
             code=$(tail -n1 <<< "$body"); body=$(sed '$d' <<< "$body")
             n=$(jq 'if type == "array" then length else (.data // .items // .quotes // [] | length) end' <<< "$body" 2>/dev/null || echo "?")
             newest=$(jq -r '[.. | objects | .dateStamp? // empty] | max // ""' <<< "$body" 2>/dev/null || echo "")
@@ -27,7 +29,7 @@ jobs:
           call "exchanges" /Exchange/List ""
           call "LSE symbols" /Symbol/List/LSE ""
           call "LSE latest quotes (the whole exchange)" /Quote/List/LSE ""
-          for s in VOD BARC SHEL; do
+          for s in VOD; do
             call "LSE $s daily, 5 days" /Quote/List/LSE/$s "Interval=d&FromDateStamp=$back&ToDateStamp=$today"
             call "LSE $s 5-minute, today" /Quote/List/LSE/$s "Interval=5&FromDateStamp=$today&ToDateStamp=$today"
             call "LSE $s 1-minute, today" /Quote/List/LSE/$s "Interval=1&FromDateStamp=$today&ToDateStamp=$today"
