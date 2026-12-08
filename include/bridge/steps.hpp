@@ -357,7 +357,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     if (cur.empty() && r["currency"].is_string()) cur = r["currency"];
     bought += val(r, "bought") > 0, heldN += val(r, "held") > 0;
   }
-  // the hold book's positions as the desk shows them: each with its price and open P&L at IBKR, its bracket's levels
+  // the hold book's positions still held at IBKR, as the desk shows them: each with its price and open P&L, its bracket's levels
   // as moves from the price, and its session of the ones it may be held
   ojson held = ojson::array();
   if (holdBook.contains("positions") && holdBook["positions"].is_object())
@@ -369,6 +369,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
         std::replace(sym.begin(), sym.end(), ' ', '.');
         if (it.qty > 0 && sym == t) h = &it;
       }
+      if (!h) continue;  // sold (the book forgets it at its next step): not held
       const double entry = val(p, "entry"), px = h ? h->marketPrice : 0, take = val(p, "bracketTake"), stop = val(p, "bracketStop");
       const long long days = std::max(1LL, (long long)val(p, "days")), closes = (long long)val(p, "closes");
       held.push_back({{"ticker", t}, {"qty", val(p, "qty")}, {"since", p.value("since", "")}, {"entry", fin(entry)}, {"price", px > 0 ? fin(px) : ojson()},

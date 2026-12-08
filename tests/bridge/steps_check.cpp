@@ -112,7 +112,7 @@ static std::string state() {
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19"; })[0]->id);
   b.place(share("AAA"), NewOrder::of("SELL", "STP", 3, 0, 320, "ofm-UKSL-2026-11-19", "GTC"));
   const ojson book = ojson::parse(R"({"positions": {"AAA": {"qty": 3, "since": "2026-11-19", "entry": 350, "bracketTake": 380, "bracketStop": 320,
-                                                         "days": 2, "closes": 1}}})");
+                                                         "days": 2, "closes": 1}, "SOLD": {"qty": 5, "entry": 10}}})");
   const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
   std::map<std::string, std::string> states;
   std::map<std::string, ojson> rows;
@@ -128,7 +128,7 @@ static std::string state() {
   const double px = rows["AAA"]["price"].get<double>();
   check(h.size() == 1 && h[0]["ticker"] == "AAA" && h[0]["session"] == "2 of 2" && std::fabs(h[0]["takeRel"].get<double>() - (380 / px - 1)) < 1e-12 &&
             std::fabs(h[0]["stopRel"].get<double>() - (320 / px - 1)) < 1e-12 && std::fabs(h[0]["ret"].get<double>() - (px / 350 - 1)) < 1e-12,
-        "the held rows: " + h.dump());
+        "the held rows (one sold since: not shown): " + h.dump());
   return s.dump() + "\n";
 }
 
