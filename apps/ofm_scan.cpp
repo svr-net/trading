@@ -1363,9 +1363,10 @@ int cmdDip(const std::vector<std::string>& a) {
   if (a.size() < 3) die("dip MARKET INTRADAY [--halflife H] [--slots K] [--minvalue V] [--stamp-free FILE] [--threads N] [--out FILE]");
   const std::string market = a[1], ix = a[2];
   double halflife = 60, minValue = 100000;
-  std::size_t slots = 5;
+  std::size_t slots = 5, features = 0;  // features: the incremental model's first inputs (0: the rule grid)
+  double z = 2;                         // the incremental model buys a prediction over z of its standard errors
   unsigned threads = std::max(1u, std::thread::hardware_concurrency());
-  std::string out, stampFile, only;
+  std::string out, stampFile, only, spreads;
   for (std::size_t k = 3; k + 1 < a.size(); k += 2) {
     if (a[k] == "--halflife") halflife = std::atof(a[k + 1].c_str());
     else if (a[k] == "--slots") slots = std::size_t(std::atoi(a[k + 1].c_str()));
@@ -1374,6 +1375,9 @@ int cmdDip(const std::vector<std::string>& a) {
     else if (a[k] == "--threads") threads = unsigned(std::atoi(a[k + 1].c_str()));
     else if (a[k] == "--out") out = a[k + 1];
     else if (a[k] == "--only") only = a[k + 1];
+    else if (a[k] == "--features") features = std::size_t(std::atoi(a[k + 1].c_str()));
+    else if (a[k] == "--z") z = std::atof(a[k + 1].c_str());
+    else if (a[k] == "--spreads") spreads = a[k + 1];
     else die("dip: unknown option " + a[k]);
   }
   // the market's folders in the store and its round trip: IBKR's commission both ways and the quoted spread (about
@@ -1386,15 +1390,43 @@ int cmdDip(const std::vector<std::string>& a) {
     for (std::string l; std::getline(in, l);)
       if (!l.empty()) stampFree.insert(l.substr(l.find(':') == std::string::npos ? 0 : l.find(':') + 1));
   }
+  // --spreads DIR (the store's spreads/<MARKET>/: each share's quoted spread measured from IBKR's bid/ask bars): each
+  // share pays its own median spread over the session instead of 0.06%, and a share without one is left out
+  std::map<std::string, double> spread;
+  if (!spreads.empty()) {
+    std::map<std::string, std::vector<double>> got;
+    if (fs::exists(spreads))
+      for (const auto& e : fs::directory_iterator(spreads)) {
+        std::istringstream in(readFile(e.path().string()));
+        std::string l;
+        std::getline(in, l);
+        while (std::getline(in, l)) {
+          std::vector<std::string> c;
+          std::stringstream ls(l);
+          for (std::string x; std::getline(ls, x, ',');) c.push_back(x);
+          if (c.size() >= 4 && std::atof(c[3].c_str()) > 0) {
+            std::string t = c[1].substr(c[1].find(':') == std::string::npos ? 0 : c[1].find(':') + 1);
+            std::replace(t.begin(), t.end(), ' ', '.');
+            got[t].push_back(std::atof(c[3].c_str()));
+          }
+        }
+      }
+    for (auto& [t, v] : got) {
+      std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
+      spread[t] = v[v.size() / 2];
+    }
+  }
   std::vector<fs::path> dirs;
   std::vector<double> cost;
   for (const auto& ex : exchanges.at(market))
     if (fs::exists(fs::path(ix) / ex))
       for (const auto& e : fs::directory_iterator(fs::path(ix) / ex))
         if (e.is_directory()) {
-          dirs.push_back(e.path());
           const std::string sym = e.path().filename().string();
-          cost.push_back(0.0016 + (ex == "LSE" && !stampFree.count(sym) ? 0.005 : 0.0) + (ex == "PAR" ? 0.003 : 0.0));
+          if (!spreads.empty() && !spread.count(sym)) continue;
+          dirs.push_back(e.path());
+          const double sp = spreads.empty() ? 0.0006 : spread.at(sym);
+          cost.push_back(0.001 + sp + (ex == "LSE" && !stampFree.count(sym) ? 0.005 : 0.0) + (ex == "PAR" ? 0.003 : 0.0));
         }
   // the shares grouped by their cost (the kernel takes one), each group its actors
   std::map<double, std::vector<fs::path>> byCost;
@@ -1402,7 +1434,8 @@ int cmdDip(const std::vector<std::string>& a) {
   std::vector<std::pair<dip::ShareResult, double>> res;
   const auto t0 = std::chrono::steady_clock::now();
   for (const auto& [c, ds] : byCost)
-    for (auto& r : dip::run(ds, c, 0.1, halflife, threads)) res.push_back({std::move(r), c});
+    for (auto& r : features ? dip::runOnline(ds, c, 0.1, halflife, std::min(features, dip::kMaxFeat), z, threads) : dip::run(ds, c, 0.1, halflife, threads))
+      res.push_back({std::move(r), c});
   const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   // the book: each day the slots taken by the day's earliest buys of the liquid shares, each slot its share of the book
   std::set<std::pair<std::string, std::string>> engine;  // (date, symbol) of the engine's orders

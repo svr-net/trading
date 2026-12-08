@@ -37,7 +37,7 @@ constexpr std::size_t kCutoffBars = 6;  // no buy in the session's last 30 minut
 
 struct Day {
   std::string date;
-  std::vector<double> o, h, l, c;  // the 5-minute bars
+  std::vector<double> o, h, l, c, v;  // the 5-minute bars (v: volume)
   double sigma = NAN;              // the share's daily volatility known the evening before
   double value = 0;                // the day's traded value (the liquidity filter)
 };
@@ -186,7 +186,7 @@ inline std::vector<Day> load(const fs::path& dir) {
       std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
       for (const auto& [tm, v] : rows) {
         const double o = std::isfinite(v[3]) && v[3] > 0 ? v[3] : std::isfinite(prev) ? prev : v[2];
-        d.o.push_back(o), d.h.push_back(v[0]), d.l.push_back(v[1]), d.c.push_back(v[2]);
+        d.o.push_back(o), d.h.push_back(v[0]), d.l.push_back(v[1]), d.c.push_back(v[2]), d.v.push_back(v[4]);
         d.value += v[4] * v[2];
         prev = v[2];
       }
@@ -224,6 +224,124 @@ inline std::vector<ShareResult> run(const std::vector<fs::path>& dirs, double co
       out[i].symbol = dirs[i].filename().string();
       out[i].medianValue = v.empty() ? 0 : v[v.size() / 2];
       out[i].learnt = walk(days, cost, slip, halflife);
+    }
+  };
+  std::vector<std::thread> pool;
+  for (unsigned k = 0; k < std::max(1u, threads); ++k) pool.emplace_back(actor);
+  for (auto& t : pool) t.join();
+  return out;
+}
+
+// ---- The incremental model: what each 5-minute bar says about buying at the next bar's open, learnt online.
+// A share's recursive least squares with exponential forgetting (each day's bars learnt once the day is over: the
+// next day predicts with the model as it stood the evening before; a bar `halflife` sessions back weighs half). Its
+// inputs at a bar's close, in sigmas (the first `nFeat` of them: added one at a time, each kept only when it helps):
+//   1 (the constant), the move since the open, the bar's own move (a turn), the opening gap from the close before,
+//   the close against the day's volume-weighted average, the time of day (0 to 1), the last three bars' move.
+// Its target: the log return after costs of a buy at the next bar's open under a fixed bracket (take `kTakeS`, stop
+// `kStopS` sigmas, else the close). A share buys at most once a day: at the first bar whose prediction is over `z` of
+// its standard errors (only a gain the model is sure of: the first prediction merely over 0 is mostly its noise).
+constexpr std::size_t kMaxFeat = 7;
+constexpr double kTakeS = 1.5, kStopS = 1.0;
+
+struct Online {
+  std::size_t p;
+  double lambda;
+  std::array<double, kMaxFeat> w{};
+  std::array<double, kMaxFeat * kMaxFeat> P{};
+  double r2 = 0, rn = 0;  // the residuals' squares and count, forgotten as the weights are (the prediction's error)
+  Online(std::size_t nFeat, double lam) : p(nFeat), lambda(lam) {
+    for (std::size_t i = 0; i < p; ++i) P[i * kMaxFeat + i] = 100.0;
+  }
+  double predict(const double* x) const {
+    double s = 0;
+    for (std::size_t i = 0; i < p; ++i) s += w[i] * x[i];
+    return s;
+  }
+  // the prediction's standard error: the residuals' variance times x'Px
+  double error(const double* x) const {
+    double q = 0;
+    for (std::size_t i = 0; i < p; ++i)
+      for (std::size_t j = 0; j < p; ++j) q += x[i] * P[i * kMaxFeat + j] * x[j];
+    return rn > 0 ? std::sqrt(std::max(0.0, q * r2 / rn)) : 1e300;
+  }
+  // one sample in: the recursive least squares' gain, the weights and the inverse covariance (forgetting lambda)
+  void learn(const double* x, double y) {
+    double Px[kMaxFeat] = {}, den = lambda;
+    for (std::size_t i = 0; i < p; ++i) {
+      double s = 0;
+      for (std::size_t j = 0; j < p; ++j) s += P[i * kMaxFeat + j] * x[j];
+      Px[i] = s, den += x[i] * s;
+    }
+    const double e = y - predict(x);
+    r2 = lambda * r2 + e * e, rn = lambda * rn + 1;
+    for (std::size_t i = 0; i < p; ++i) w[i] += Px[i] / den * e;
+    for (std::size_t i = 0; i < p; ++i)
+      for (std::size_t j = 0; j < p; ++j) P[i * kMaxFeat + j] = (P[i * kMaxFeat + j] - Px[i] * Px[j] / den) / lambda;
+  }
+};
+
+// A day's inputs at each bar's close (row k, kMaxFeat wide) and the target of a buy at the next bar's open.
+inline void dayRows(const Day& d, double prevClose, double cost, double slip, std::vector<double>& X, std::vector<double>& Y, std::vector<double>& valid) {
+  const std::size_t n = d.c.size();
+  X.assign(n * kMaxFeat, 0.0), Y.assign(n, 0.0), valid.assign(n, 0.0);
+  const double s = d.sigma, open = n ? d.o[0] : 0;
+  if (n < kCutoffBars + 3 || !(s > 0) || !(open > 0)) return;
+  double pv = 0, vv = 0;
+  for (std::size_t k = 0; k + 1 + kCutoffBars < n; ++k) {
+    const double typ = (d.h[k] + d.l[k] + d.c[k]) / 3, vol = d.v.size() > k ? d.v[k] : 0;
+    pv += typ * vol, vv += vol;
+    const double vwap = vv > 0 ? pv / vv : d.c[k];
+    double* x = &X[k * kMaxFeat];
+    x[0] = 1, x[1] = (d.c[k] / open - 1) / s, x[2] = (d.c[k] / d.o[k] - 1) / s, x[3] = prevClose > 0 ? (open / prevClose - 1) / s : 0;
+    x[4] = (d.c[k] / vwap - 1) / s, x[5] = double(k) / double(n), x[6] = k >= 3 ? (d.c[k] / d.c[k - 3] - 1) / s : 0;
+    // the target: bought at the next bar's open, the bracket walked over the rest of the day
+    const double E = d.o[k + 1], T = E * (1 + kTakeS * s), S = E * (1 - kStopS * s);
+    double r = std::log(std::max(1e-6, d.c[n - 1] / E - cost));
+    for (std::size_t j = k + 1; j < n; ++j) {
+      if (d.o[j] <= S && j > k + 1) { r = std::log(std::max(1e-6, d.o[j] * (1 - slip * s) / E - cost)); break; }
+      if (d.l[j] <= S) { r = std::log(std::max(1e-6, S * (1 - slip * s) / E - cost)); break; }
+      if (d.h[j] >= T) { r = std::log(T / E - cost); break; }
+    }
+    Y[k] = r, valid[k] = 1;
+  }
+}
+
+// A share's walk-forward under the incremental model with its first nFeat inputs.
+inline Learnt walkOnline(const std::vector<Day>& days, double cost, double slip, double halflife, std::size_t nFeat, double z) {
+  Learnt L;
+  // the forgetting a bar: half after `halflife` sessions of about 90 bars
+  Online m(nFeat, halflife > 0 ? std::exp2(-1.0 / (halflife * 90.0)) : 1.0);
+  std::vector<double> X, Y, V;
+  std::size_t seen = 0;
+  for (std::size_t t = 1; t < days.size(); ++t) {
+    const Day& d = days[t];
+    dayRows(d, days[t - 1].c.back(), cost, slip, X, Y, V);
+    if (seen >= 60)
+      for (std::size_t k = 0; k < Y.size(); ++k)
+        if (V[k] > 0 && m.predict(&X[k * kMaxFeat]) > z * m.error(&X[k * kMaxFeat])) {
+          L.trades.push_back({d.date, int(k), Y[k], Rule{}});
+          break;
+        }
+    for (std::size_t k = 0; k < Y.size(); ++k)
+      if (V[k] > 0) m.learn(&X[k * kMaxFeat], Y[k]);
+    ++seen;
+  }
+  return L;
+}
+
+inline std::vector<ShareResult> runOnline(const std::vector<fs::path>& dirs, double cost, double slip, double halflife, std::size_t nFeat, double z, unsigned threads) {
+  std::vector<ShareResult> out(dirs.size());
+  std::atomic<std::size_t> next{0};
+  const auto actor = [&] {
+    for (std::size_t i; (i = next++) < dirs.size();) {
+      const auto days = load(dirs[i]);
+      std::vector<double> v;
+      for (const auto& d : days) v.push_back(d.value);
+      std::sort(v.begin(), v.end());
+      out[i].symbol = dirs[i].filename().string();
+      out[i].medianValue = v.empty() ? 0 : v[v.size() / 2];
+      out[i].learnt = walkOnline(days, cost, slip, halflife, nFeat, z);
     }
   };
   std::vector<std::thread> pool;
