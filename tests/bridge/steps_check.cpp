@@ -111,14 +111,38 @@ static std::string state() {
   b.place(share("AAA"), NewOrder::of("SELL", "STP", 3, 0, 300, "ofm-UKSL-2026-11-19", "GTC"));
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19"; })[0]->id);
   b.place(share("AAA"), NewOrder::of("SELL", "STP", 3, 0, 320, "ofm-UKSL-2026-11-19", "GTC"));
-  const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY);
+  const ojson book = ojson::parse(R"({"positions": {"AAA": {"qty": 3, "since": "2026-11-19", "entry": 350, "bracketTake": 380, "bracketStop": 320,
+                                                         "days": 2, "closes": 1}}})");
+  const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
   std::map<std::string, std::string> states;
   std::map<std::string, ojson> rows;
   for (const auto& r : s["shares"]) states[r["ticker"]] = r["state"], rows[r["ticker"]] = r;
   check(states["DDD"] == "waiting to buy" && states["AAA"] == "held from an earlier day, sale waiting" && s["shares"].size() == 3, s.dump());
   check(rows["AAA"]["stop"] == 320, "the safety net's working stop shown: " + rows["AAA"].dump());
   check(rows["CCC"]["sold"] == 10 && rows["CCC"]["soldBy"] == "take-profit", "the book's take-profit sale counted: " + rows["CCC"].dump());
+  // the day at a glance and the held rows, worked out here for the desk (it only shows them)
+  const ojson& d = s["day"];
+  check(d["bought"] == 1 && d["held"] == 1 && d["currency"] == "GBP" && std::fabs(d["pnl"].get<double>() - (rows["CCC"]["pnl"].get<double>() + rows["AAA"]["open"].get<double>())) < 1e-9,
+        "the day: " + d.dump());
+  const ojson& h = s["held"];
+  const double px = rows["AAA"]["price"].get<double>();
+  check(h.size() == 1 && h[0]["ticker"] == "AAA" && h[0]["session"] == "2 of 2" && std::fabs(h[0]["takeRel"].get<double>() - (380 / px - 1)) < 1e-12 &&
+            std::fabs(h[0]["stopRel"].get<double>() - (320 / px - 1)) < 1e-12 && std::fabs(h[0]["ret"].get<double>() - (px / 350 - 1)) < 1e-12,
+        "the held rows: " + h.dump());
   return s.dump() + "\n";
+}
+
+// The account's tiles: the profits from IBKR's ledger in the base currency, the rest in the account's currency.
+static std::string tiles() {
+  const ojson t = bridge::steps::accountTiles({{"NetLiquidation:GBP", "50656.85"}, {"NetLiquidation:BASE", "50656.85"}, {"TotalCashValue:GBP", "44880.13"},
+                                                {"UnrealizedPnL:GBP", "-1"}, {"$LEDGER-UnrealizedPnL:BASE", "-367.25"}, {"RealizedPnL:GBP", "0"},
+                                                {"BuyingPower:GBP", "187632.46"}});
+  std::map<std::string, ojson> by;
+  for (const auto& x : t) by[x["label"]] = x;
+  check(t.size() == 6 && by["Net liquidation"]["value"] == 50656.85 && by["Net liquidation"]["currency"] == "GBP" && by["Open profit"]["value"] == -367.25 &&
+            by["Open profit"]["currency"] == "GBP" && by["Open profit"]["profit"] == true && by["In positions"]["value"].is_null(),
+        t.dump());
+  return t.dump() + "\n";
 }
 
 int main() {
@@ -130,5 +154,6 @@ int main() {
   show(leftovers(), "leftovers: the model's shares from earlier days sold at the next price, the hold book's never, a waiting sale not doubled; OK");
   show(close(), "close: today's orders cancelled, what they bought sold at the close, never twice; OK");
   show(report(), "report: today's fills by share with the return and how it was sold, the hold book's with its stops' sales; OK");
-  show(state(), "state: the desk's Today (bought and sold, waiting to buy, held from an earlier day, the hold book's working stops); OK");
+  show(tiles(), "tiles: the account's tiles, the profits from IBKR's ledger in the base currency; OK");
+  show(state(), "state: the desk's Today (bought and sold, waiting to buy, held from an earlier day, the hold book's working stops, the day at a glance, the held rows); OK");
 }

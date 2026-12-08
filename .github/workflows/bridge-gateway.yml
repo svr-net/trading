@@ -290,7 +290,7 @@ jobs:
             # values) never replaces the desk's last good one; a market not answered keeps its last.
             rm -f account.new state-*.new
             pids=""
-            { get /portfolio | jq -e --arg at "$(now)" 'select((.account // {}) | length > 0) | {at: $at, account: .account, positions: (.positions // [])}' > account.new || rm -f account.new; } & pids="$pids $!"
+            { get /portfolio | jq -e --arg at "$(now)" 'select((.account // {}) | length > 0) | {at: $at, account: .account, positions: (.positions // []), tiles: (.tiles // [])}' > account.new || rm -f account.new; } & pids="$pids $!"
             for m in $(echo "$MARKETS" | tr ',' ' '); do
               { get "/trades?market=$m" | jq -e --arg at "$(now)" '. + {at: $at}' > "state-$m.new" || rm -f "state-$m.new"; } & pids="$pids $!"
             done

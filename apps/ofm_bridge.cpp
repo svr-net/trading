@@ -687,7 +687,12 @@ class Bridge {
       const std::string day = today(m);
       got = isolated(m + " trades", kJobSeconds, [&] {
         auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), rec::clientId(m) + 6, 2);
-        ojson s = steps::state(*ib, m, list, book::capital(), day);
+        ojson hb = ojson::object();
+        try {
+          hb = ojson::parse(std::ifstream(holdState(m)));
+        } catch (...) {
+        }
+        ojson s = steps::state(*ib, m, list, book::capital(), day, hb);
         ib->close();
         return s;
       });
@@ -715,10 +720,11 @@ class Bridge {
                         {"currency", h.share.currency}, {"qty", h.qty}, {"price", h.marketPrice}, {"avgCost", h.avgCost}, {"value", h.qty * h.marketPrice},
                         {"unrealized", h.unrealizedPnl}});
       }
+      const auto values = ib->accountValues();
       ojson acct = ojson::object();
-      for (const auto& [k, v] : ib->accountValues()) acct[k] = v;
+      for (const auto& [k, v] : values) acct[k] = v;
       ib->close();
-      return ojson{{"positions", rows}, {"account", acct}};
+      return ojson{{"positions", rows}, {"account", acct}, {"tiles", steps::accountTiles(values)}};
       });
       return {true, ""};
     });

@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -1219,6 +1220,75 @@ int cmdDesk(const std::vector<std::string>& a) {
   return 0;
 }
 
+// The desk's charts (SITE/store/charts/<MARKET>.json): each desk share's last 90 daily bars from IBKR (the store's
+// ibkr/<MARKET>/daily/<yyyy-mm>.csv: date,ticker,open,high,low,close) as moves from its last close, no prices published.
+// The desk's shares: the next session's orders (SITE/data/<market>.json), today's and the held (SITE/store/bridge/cloud/
+// <MARKET>/state.json) and the account's positions in the market's currency (SITE/store/bridge/cloud/account.json).
+int cmdCharts(const std::vector<std::string>& a) {
+  if (a.size() < 3) die("charts STORE SITE");
+  const std::string store = a[1], site = a[2];
+  const auto code = [](std::string t) {
+    t = t.substr(t.find_last_of(':') == std::string::npos ? 0 : t.find_last_of(':') + 1);
+    std::replace(t.begin(), t.end(), ' ', '.');
+    return t;
+  };
+  ojson account;
+  tryOJson(site + "/store/bridge/cloud/account.json", account);
+  fs::create_directories(site + "/store/charts");
+  for (const auto& [M, currencies] : std::vector<std::pair<std::string, std::set<std::string>>>{
+           {"UK", {"GBP"}}, {"EU", {"EUR"}}, {"US", {"USD"}}, {"APAC", {"AUD", "SGD"}}, {"INDEX", {"EUR"}}}) {
+    std::set<std::string> want;
+    std::string lower = M;
+    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    ojson j;
+    if (tryOJson(site + "/data/" + lower + ".json", j) && j.contains("orders") && j["orders"].is_array())
+      for (const auto& o : j["orders"])
+        if (o.contains("ticker") && o["ticker"].is_string()) want.insert(code(o["ticker"]));
+    if (tryOJson(site + "/store/bridge/cloud/" + M + "/state.json", j))
+      for (const char* k : {"shares", "held"})
+        if (j.contains(k) && j[k].is_array())
+          for (const auto& r : j[k])
+            if (r.contains("ticker") && r["ticker"].is_string()) want.insert(code(r["ticker"]));
+    if (account.contains("positions") && account["positions"].is_array())
+      for (const auto& p : account["positions"])
+        if (p.contains("symbol") && p["symbol"].is_string() && currencies.count(p.value("currency", std::string()))) want.insert(code(p["symbol"]));
+    std::vector<fs::path> files;
+    const fs::path dir = fs::path(store) / "ibkr" / M / "daily";
+    if (fs::exists(dir))
+      for (const auto& e : fs::directory_iterator(dir))
+        if (e.path().extension() == ".csv") files.push_back(e.path());
+    std::sort(files.begin(), files.end());
+    std::map<std::string, std::vector<std::array<double, 4>>> bars;
+    std::map<std::string, std::vector<std::string>> dates;
+    for (const auto& f : files) {
+      std::istringstream in(readFile(f.string()));
+      std::string line;
+      std::getline(in, line);  // the header
+      while (std::getline(in, line)) {
+        std::vector<std::string> c;
+        std::stringstream ls(line);
+        for (std::string x; std::getline(ls, x, ',');) c.push_back(x);
+        if (c.size() < 6 || !want.count(code(c[1]))) continue;
+        bars[c[1]].push_back({std::atof(c[2].c_str()), std::atof(c[3].c_str()), std::atof(c[4].c_str()), std::atof(c[5].c_str())});
+        dates[c[1]].push_back(c[0].substr(0, 10));
+      }
+    }
+    const auto r5 = [](double x) { return std::round(x * 1e5) / 1e5; };
+    ojson out = ojson::object();
+    for (const auto& [k, b] : bars) {
+      const double last = b.back()[3];
+      if (!(last > 0)) continue;
+      ojson rows = ojson::array();
+      for (std::size_t i = b.size() > 90 ? b.size() - 90 : 0; i < b.size(); ++i)
+        rows.push_back({dates[k][i], r5(b[i][0] / last - 1), r5(b[i][1] / last - 1), r5(b[i][2] / last - 1), r5(b[i][3] / last - 1)});
+      out[k] = rows;
+    }
+    writeFile(site + "/store/charts/" + M + ".json", out.dump());
+    std::cout << "charts " << M << ": " << out.size() << " of " << want.size() << " desk shares\n";
+  }
+  return 0;
+}
+
 int cmdTest() {
   std::mt19937_64 rng(3);
   std::normal_distribution<double> z(0, 1);
@@ -1361,6 +1431,31 @@ int cmdTest() {
     check(h["EU"]["days"].empty(), "desk: a day without an order or a buy is not shown");
     std::cout << "desk: the history merged by day, newest first, ready to show; OK\n";
   }
+  {  // the desk's charts: only the desk's shares (an order, a held row, a position in the market's currency), the last 90
+     // bars as moves from the last close, across the month files
+    const fs::path cd = fs::temp_directory_path() / "ofm_scan_charts";
+    fs::remove_all(cd);
+    fs::create_directories(cd / "eod/ibkr/UK/daily"), fs::create_directories(cd / "site/data"), fs::create_directories(cd / "site/store/bridge/cloud/UK");
+    std::string m1 = "date,ticker,open,high,low,close\n", m2 = m1;
+    for (int k = 0; k < 100; ++k) {
+      std::string& f = k < 60 ? m1 : m2;
+      char day[16];
+      std::snprintf(day, sizeof day, "2026-%02d-%02d", k < 60 ? 10 : 11, k % 28 + 1);
+      f += std::string(day) + ",LSE:AAA,100,110,90," + std::to_string(100 + k) + "\n" + day + ",LSE:BT A,10,11,9,10\n" + std::string(day) + ",LSE:ZZZ,1,1,1,1\n";
+    }
+    writeFile((cd / "eod/ibkr/UK/daily/2026-10.csv").string(), m1), writeFile((cd / "eod/ibkr/UK/daily/2026-11.csv").string(), m2);
+    writeFile((cd / "site/data/uk.json").string(), R"({"orders":[{"ticker":"LSE:AAA"}]})");
+    writeFile((cd / "site/store/bridge/cloud/UK/state.json").string(), R"({"held":[{"ticker":"CCC"}]})");
+    writeFile((cd / "site/store/bridge/cloud/account.json").string(), R"({"positions":[{"symbol":"BT A","currency":"GBP"},{"symbol":"ZZZ","currency":"USD"}]})");
+    cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string()});
+    ojson ch;
+    tryOJson((cd / "site/store/charts/UK.json").string(), ch);
+    check(ch.size() == 2 && ch.contains("LSE:AAA") && ch.contains("LSE:BT A") && ch["LSE:AAA"].size() == 90 && ch["LSE:AAA"].back()[4] == 0.0 &&
+              std::fabs(ch["LSE:AAA"][0][4].get<double>() - (110.0 / 199 - 1)) < 1e-5 && std::fabs(ch["LSE:AAA"][0][2].get<double>() - (110.0 / 199 - 1)) < 1e-5,
+          "charts: the desk's shares only, the last 90 bars as moves from the last close");
+    fs::remove_all(cd);
+    std::cout << "charts: the desk's shares' last 90 bars as moves from the last close, no prices; OK\n";
+  }
   return 0;
 }
 
@@ -1368,13 +1463,14 @@ int cmdTest() {
 
 int main(int argc, char** argv) {
   std::vector<std::string> a(argv + 1, argv + argc);
-  if (a.empty()) die("usage: ofm_scan run|track|mail|index|test ...", 2);
+  if (a.empty()) die("usage: ofm_scan run|track|mail|index|desk|charts|test ...", 2);
   try {
     if (a[0] == "run") return cmdRun(std::vector<std::string>(a.begin() + 1, a.end()));
     if (a[0] == "track") return cmdTrack(a);
     if (a[0] == "mail") return cmdMail(a);
     if (a[0] == "index") return cmdIndex(a);
     if (a[0] == "desk") return cmdDesk(a);
+    if (a[0] == "charts") return cmdCharts(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());

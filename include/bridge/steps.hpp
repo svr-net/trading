@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -228,7 +229,9 @@ inline std::string isoNow() {
 }
 
 // The state: the live state of the day's trades and the model's holdings (the desk's "Today at IBKR").
-inline ojson state(Broker& ib, const std::string& market, const std::string& tickers, double capital, const std::string& today) {
+// holdBook: the market's hold book (holds-<M>.json: its positions held under their bracket), for the desk's held rows.
+inline ojson state(Broker& ib, const std::string& market, const std::string& tickers, double capital, const std::string& today,
+                   const ojson& holdBook = ojson::object()) {
   // sref: the hold book's protective orders (any day's: a position's stop and take-profit, the safety net's stops)
   const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today, sref = "ofm-" + market + "S";
   const auto ours = [&](const std::string& r) { return r.rfind(ref, 0) == 0 || r.rfind(href, 0) == 0 || r.rfind(sref, 0) == 0; };
@@ -312,7 +315,8 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
       r["pnl"] = std::min(r["sold"].get<double>(), r["bought"].get<double>()) * (r["sell"].get<double>() - r["buy"].get<double>()) / mag - r["fees"].get<double>();
     }
   }
-  for (const auto& it : ib.portfolio()) {
+  const auto holdings = ib.portfolio();
+  for (const auto& it : holdings) {
     if (it.qty <= 0 || (!in(my, it.share.symbol) && !rows.contains(it.share.symbol))) continue;
     ojson& r = row(it.share);
     r["held"] = it.qty;
@@ -343,7 +347,73 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     return std::make_tuple(a["held"].get<double>() == 0, a["bought"].get<double>() == 0, a["ticker"].get<std::string>()) <
            std::make_tuple(b["held"].get<double>() == 0, b["bought"].get<double>() == 0, b["ticker"].get<std::string>());
   });
-  return {{"market", market}, {"date", today}, {"at", isoNow()}, {"shares", shares}};
+  // the day at a glance (the market's card): today's P&L, realised and open, the shares bought and held
+  const auto val = [](const ojson& o, const char* k) { return o.contains(k) && o[k].is_number() ? o[k].get<double>() : 0.0; };
+  double dayPnl = 0;
+  int bought = 0, heldN = 0;
+  std::string cur;
+  for (const auto& r : shares) {
+    dayPnl += val(r, "pnl") + val(r, "open");
+    if (cur.empty() && r["currency"].is_string()) cur = r["currency"];
+    bought += val(r, "bought") > 0, heldN += val(r, "held") > 0;
+  }
+  // the hold book's positions as the desk shows them: each with its price and open P&L at IBKR, its bracket's levels
+  // as moves from the price, and its session of the ones it may be held
+  ojson held = ojson::array();
+  if (holdBook.contains("positions") && holdBook["positions"].is_object())
+    for (const auto& [t, p] : holdBook["positions"].items()) {
+      if (!p.is_object()) continue;
+      const Holding* h = nullptr;
+      for (const auto& it : holdings) {
+        std::string sym = it.share.symbol;
+        std::replace(sym.begin(), sym.end(), ' ', '.');
+        if (it.qty > 0 && sym == t) h = &it;
+      }
+      const double entry = val(p, "entry"), px = h ? h->marketPrice : 0, take = val(p, "bracketTake"), stop = val(p, "bracketStop");
+      const long long days = std::max(1LL, (long long)val(p, "days")), closes = (long long)val(p, "closes");
+      held.push_back({{"ticker", t}, {"qty", val(p, "qty")}, {"since", p.value("since", "")}, {"entry", fin(entry)}, {"price", px > 0 ? fin(px) : ojson()},
+                      {"take", take > 0 ? fin(take) : ojson()}, {"stop", stop > 0 ? fin(stop) : ojson()},
+                      {"takeRel", px > 0 && take > 0 ? fin(take / px - 1) : ojson()}, {"stopRel", px > 0 && stop > 0 ? fin(stop / px - 1) : ojson()},
+                      {"session", std::to_string(std::min(closes + 1, days)) + " of " + std::to_string(days)},
+                      {"open", h ? fin(h->unrealizedPnl) : ojson()}, {"ret", px > 0 && entry > 0 ? fin(px / entry - 1) : ojson()}});
+    }
+  return {{"market", market}, {"date", today}, {"at", isoNow()}, {"shares", shares},
+          {"day", {{"pnl", dayPnl}, {"currency", cur}, {"bought", bought}, {"held", heldN}}}, {"held", held}};
+}
+
+// The account's tiles as the desk shows them, from IBKR's account values: the profits IBKR's ledger totals in the base
+// currency ($LEDGER-<key>:BASE), the others in the account's own currency (BASE named as the net liquidation's).
+inline ojson accountTiles(const std::map<std::string, std::string>& acct) {
+  const auto find = [&](const std::function<bool(const std::string&)>& f) -> const std::pair<const std::string, std::string>* {
+    for (const auto& kv : acct)
+      if (f(kv.first)) return &kv;
+    return nullptr;
+  };
+  const auto ends = [](const std::string& a, const std::string& b) { return a.size() >= b.size() && a.compare(a.size() - b.size(), b.size(), b) == 0; };
+  std::string base;
+  if (const auto* n = find([&](const std::string& k) { return k.rfind("NetLiquidation:", 0) == 0 && !ends(k, ":BASE"); })) base = n->first.substr(n->first.find(':') + 1);
+  ojson out = ojson::array();
+  for (const auto& [k, label] : std::vector<std::pair<std::string, std::string>>{{"NetLiquidation", "Net liquidation"}, {"TotalCashValue", "Cash"},
+                                                                                 {"GrossPositionValue", "In positions"}, {"UnrealizedPnL", "Open profit"},
+                                                                                 {"RealizedPnL", "Realised today"}, {"BuyingPower", "Buying power"}}) {
+    const bool profit = k.find("PnL") != std::string::npos;
+    const auto* hit = profit ? find([&](const std::string& x) { return x == "$LEDGER-" + k + ":BASE"; }) : nullptr;
+    if (!hit) hit = find([&](const std::string& x) { return x.rfind(k + ":", 0) == 0 && !ends(x, ":BASE"); });
+    if (!hit) hit = find([&](const std::string& x) { return x == k || x.rfind(k + ":", 0) == 0; });
+    double v = NAN;
+    std::string cur;
+    if (hit) {
+      try {
+        v = std::stod(hit->second);
+      } catch (...) {
+      }
+      const auto c = hit->first.find(':');
+      cur = c == std::string::npos ? "" : hit->first.substr(c + 1);
+      if (cur == "BASE") cur = base;
+    }
+    out.push_back({{"label", label}, {"value", fin(v)}, {"currency", cur}, {"profit", profit}});
+  }
+  return out;
 }
 
 }  // namespace bridge::steps

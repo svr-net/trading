@@ -4,12 +4,12 @@ name: Pages
 # test), and after each round of the IBKR gateway that wrote the desk's files (its dispatch: the data only).
 # The data is the bridge's records in the private store svr-net/eod, read with the EOD_TOKEN secret and published
 # under store/ for the page to read without a key. Only what the page shows, and no price series (the data licence):
-#   bridge/cloud/            the account, each market's day, the runs, the Actions minutes
-#   bridge/state.json        only the hold books (holds-<MARKET>.json: the positions held under their bracket)
+#   bridge/cloud/            the account (its tiles worked out by the bridge), each market's day (its summary and held
+#                            rows worked out by the bridge), the runs, the Actions minutes
 #   desk/history.json        each market's history by day, ready to show (the C++ tools' ofm_scan desk, from the
 #                            bridge's records)
 #   charts/<MARKET>.json     the shares on the desk (positions, held, today's, the next session's
-#                            orders): their last 90 daily bars as moves from the last close (no prices)
+#                            orders): their last 90 daily bars as moves from the last close (no prices; ofm_scan charts)
 on:
   push:
     branches: [main]
@@ -65,25 +65,15 @@ jobs:
           git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json
           mkdir -p site/store/bridge site/store/desk site/store/charts
           cp -r eod/bridge/cloud site/store/bridge/
-          jq '{files: (.files // {} | with_entries(select(.key | test("^holds-[A-Z]+\\.json$"))))}' \
-            eod/bridge/state.json > site/store/bridge/state.json
-          # the charts' shares: each market's on the desk (the next session's orders, the hold book, today's, positions)
-          mkdir -p want
-          for M in UK EU US APAC INDEX; do
-            m=$(echo "$M" | tr 'A-Z' 'a-z')
-            {
-              jq -r '.orders[]?.ticker' "site/data/$m.json" 2>/dev/null || true
-              jq -r --arg f "holds-$M.json" '.files[$f] // "{}" | fromjson | (.positions // {}) | keys[]' site/store/bridge/state.json
-              jq -r '.shares[]?.ticker' "site/store/bridge/cloud/$M/state.json" 2>/dev/null || true
-              case "$M" in UK) cur=GBP;; US) cur=USD;; APAC) cur='AUD|SGD';; *) cur=EUR;; esac
-              jq -r --arg c "^($cur)$" '.positions[]? | select(.currency | test($c)) | .symbol' site/store/bridge/cloud/account.json 2>/dev/null || true
-            } | sed 's/.*://; s/ /./g' | sort -u > "want/$M.txt"
-          done
-          # the inputs' keys: the history's records; the charts' shares and their daily files (blob ids: nothing fetched)
+          # the inputs' keys (only to know whether the history and the charts change; the C++ tools make them): the
+          # history's records; the tickers that decide the desk's shares and their daily files (blob ids: nothing fetched)
           months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)
           echo "$months" > months.txt
           hk=$( { jq -r '.files["history.jsonl"] // ""' eod/bridge/state.json; cat eod/bridge/cloud/history.jsonl 2>/dev/null || true; } | sha256sum | cut -c1-16)
-          ck=$( { cat want/*.txt; for mo in $months; do git -C eod ls-tree -r HEAD ibkr | grep "/daily/$mo.csv" || true; done; } | sha256sum | cut -c1-16)
+          ck=$( { cat site/data/*.json | jq -r '.orders[]?.ticker' 2>/dev/null || true
+                  cat site/store/bridge/cloud/*/state.json | jq -r '.shares[]?.ticker, .held[]?.ticker' 2>/dev/null || true
+                  jq -r '.positions[]? | .symbol + " " + .currency' site/store/bridge/cloud/account.json 2>/dev/null || true
+                  for mo in $months; do git -C eod ls-tree -r HEAD ibkr | grep "/daily/$mo.csv" || true; done; } | sort | sha256sum | cut -c1-16)
           jq -n --arg h "$hk" --arg c "$ck" '{history: $h, charts: $c}' > site/store/desk/keys.json
           build=true
           if [ "${{ github.event_name }}" != push ] && live=$(curl -fsS --max-time 20 "$LIVE/desk/keys.json") &&
@@ -106,19 +96,7 @@ jobs:
           cp eod/desk/history.json site/store/desk/history.json
           # the desk's charts: from the last five months of each market's IBKR daily bars
           git -C eod sparse-checkout add $(for mo in $(cat months.txt); do printf '/ibkr/*/daily/%s.csv ' "$mo"; done)
-          for M in UK EU US APAC INDEX; do
-            files=$(ls eod/ibkr/$M/daily/????-??.csv 2>/dev/null | sort)
-            if [ -z "$files" ] || [ ! -s "want/$M.txt" ]; then echo '{}' > "site/store/charts/$M.json"; continue; fi
-            awk -F, -v N=90 'NR == FNR { want[$1] = 1; next }
-              FNR > 1 { s = $2; sub(/.*:/, "", s); gsub(/ /, ".", s); if (s in want) { k = $2; i = ++n[k]; d[k, i] = $1; o[k, i] = $3; h[k, i] = $4; l[k, i] = $5; c[k, i] = $6 } }
-              END { printf "{"; f = 1
-                for (k in n) { last = c[k, n[k]]; if (!(last > 0)) continue; a = n[k] > N ? n[k] - N + 1 : 1
-                  printf "%s\"%s\":[", (f ? "" : ","), k; f = 0
-                  for (i = a; i <= n[k]; i++) printf "%s[\"%s\",%.5f,%.5f,%.5f,%.5f]", (i > a ? "," : ""), substr(d[k, i], 1, 10), o[k, i] / last - 1, h[k, i] / last - 1, l[k, i] / last - 1, c[k, i] / last - 1
-                  printf "]" }
-                print "}" }' "want/$M.txt" $files > "site/store/charts/$M.json"
-            echo "charts $M: $(jq 'length' "site/store/charts/$M.json") of $(wc -l < "want/$M.txt") desk shares"
-          done
+          ofm ofm_scan charts eod site
       - name: The published files
         run: |
           rm -f site/store/bridge/cloud/history.jsonl

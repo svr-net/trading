@@ -17,7 +17,7 @@ const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } cat
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
 const marketDay = (m) => new Intl.DateTimeFormat('en-CA', { timeZone: SESSIONS[m][0] }).format(new Date());
 
-const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, holds: {}, charts: {}, chart: null };
+const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, charts: {}, chart: null };
 if (!MARKETS.includes(state.market)) state.market = 'UK';
 
 // ---- small helpers
@@ -61,13 +61,10 @@ function session(m, now = new Date()) {
   const note = isOpen ? `closes in ${span(c - mins)}` : weekday && mins < o ? `opens in ${span(o - mins)}` : 'opens next trading day';
   return { time: `${parts.hour}:${parts.minute}`, isOpen, note };
 }
+// the market's day at a glance, as the bridge worked it out (its /trades: day)
 function dayOf(m) {
-  const t = state.trades[m];
-  const rows = t && Array.isArray(t.shares) ? t.shares : [];
-  let pnl = 0, cur = '', bought = 0, held = 0;
-  for (const r of rows) { pnl += (r.pnl || 0) + (r.open || 0); cur = cur || r.currency || ''; if (r.bought > 0) bought += 1; if (r.held > 0) held += 1; }
-  const n = (state.next[m]?.orders || []).length;
-  return { pnl, cur, bought, held, n, known: Boolean(t) };
+  const t = state.trades[m], d = t?.day || {};
+  return { pnl: d.pnl || 0, cur: d.currency || '', bought: d.bought || 0, held: d.held || 0, n: (state.next[m]?.orders || []).length, known: Boolean(t?.day) };
 }
 function renderMarkets() {
   const box = $('markets');
@@ -97,22 +94,12 @@ function renderMarkets() {
 
 // ---- the account
 function renderAccount() {
-  const box = $('account');
-  box.replaceChildren();
-  const acct = state.portfolio?.account || {};
-  // the profits are IBKR's ledger totals in the base currency ($LEDGER-UnrealizedPnL:BASE); the others in the account's currency
-  const pick = (k) => (/PnL/.test(k) && Object.entries(acct).find(([key]) => key === `$LEDGER-${k}:BASE`))
-    || Object.entries(acct).find(([key]) => key.startsWith(`${k}:`) && !key.endsWith(':BASE')) || Object.entries(acct).find(([key]) => key === k || key.startsWith(`${k}:`));
-  const tiles = [['NetLiquidation', 'Net liquidation'], ['TotalCashValue', 'Cash'], ['GrossPositionValue', 'In positions'], ['UnrealizedPnL', 'Open profit'], ['RealizedPnL', 'Realised today'], ['BuyingPower', 'Buying power']];
-  for (const [k, label] of tiles) {
-    const hit = pick(k);
+  // the tiles as the bridge worked them out from IBKR's account values (its /portfolio: tiles)
+  $('account').replaceChildren(...(state.portfolio?.tiles || []).map((x) => {
     const t = el('div', null, 'tile');
-    const v = hit ? +hit[1] : null;
-    const cur = hit && hit[0].includes(':') ? hit[0].split(':')[1] : '';
-    const base = Object.keys(acct).find((key) => key.startsWith('NetLiquidation:') && !key.endsWith(':BASE'))?.split(':')[1] || '';
-    t.append(el('span', label, 'k'), el('span', hit ? num(v) : '–', `v ${/PnL/.test(k) ? tone(v) : ''}`), el('span', cur === 'BASE' ? base : cur, 's'));
-    box.append(t);
-  }
+    t.append(el('span', x.label, 'k'), el('span', num(x.value), `v ${x.profit ? tone(x.value) : ''}`), el('span', x.currency || '', 's'));
+    return t;
+  }));
 }
 function renderPositions() {
   const p = state.portfolio;
@@ -176,36 +163,21 @@ function renderMarket() {
     nx ? 'No trade for the next session: none expected to gain after its costs.' : 'Loading…');
 }
 
-// ---- the selected market's positions held under their bracket (the bridge's hold book, holds-<M>.json in
-// bridge/state.json): bought, its take-profit and stop working at IBKR (the 5-minute checks keep them), sold by one of
+// ---- the selected market's positions held under their bracket (the bridge's hold book, as its /trades gives them:
+// each row worked out there): bought, its take-profit and stop working at IBKR (the 5-minute checks keep them), sold by one of
 // them or at the close of its last session
+// (the bridge's /trades: held, each row worked out there: its price and open P&L at IBKR, its levels from the price)
+const heldOf = (m) => state.trades[m]?.held;
 function renderHeld() {
-  const m = state.market, hb = state.holds[m];
-  const held = Object.fromEntries((state.portfolio?.positions || []).map((p) => [p.symbol.replace(' ', '.'), p]));
-  const rows = Object.entries(hb?.positions || {}).map(([t, p]) => {
-    const h = held[t], px = h ? h.price : null, ret = px && p.entry ? px / p.entry - 1 : null;
-    const days = p.days || 1, closes = p.closes || 0;
-    const lv = px ? { takeRel: p.bracketTake ? p.bracketTake / px - 1 : null, stopRel: p.bracketStop ? p.bracketStop / px - 1 : null } : null;
-    return [[t, '', () => openChart([m], t, lv)], [num(p.qty, 0), 'num'], [p.since || '', ''], [num(p.entry, 3), 'num'], [px == null ? '–' : num(px, 3), 'num'],
-      [p.bracketTake ? num(p.bracketTake, 3) : '–', 'num pos'], [p.bracketStop ? num(p.bracketStop, 3) : '–', 'num neg'],
-      [`${Math.min(closes + 1, days)} of ${days}`, 'num'], [h ? `${signed(h.unrealized)} (${pct(ret)})` : '–', `num ${h ? tone(h.unrealized) : ''}`]];
-  });
+  const m = state.market, hb = heldOf(m);
+  const rows = (hb || []).map((p) => [[p.ticker, '', () => openChart([m], p.ticker, { takeRel: p.takeRel, stopRel: p.stopRel })], [num(p.qty, 0), 'num'], [p.since || '', ''],
+    [num(p.entry, 3), 'num'], [num(p.price, 3), 'num'], [p.take ? num(p.take, 3) : '–', 'num pos'], [p.stop ? num(p.stop, 3) : '–', 'num neg'], [p.session, 'num'],
+    [p.open == null ? '–' : `${signed(p.open)} (${pct(p.ret)})`, `num ${tone(p.open)}`]]);
   table($('held'), [['Share'], ['Shares', 'num'], ['Bought'], ['Paid', 'num'], ['Price', 'num'], ['Take-profit', 'num'], ['Stop', 'num'], ['Session', 'num'], ['Open P&L', 'num']],
     rows, hb ? 'Nothing held over the night in this market.' : 'No held positions read yet.');
   $('held-note').textContent = rows.length ? 'Each sells at its take-profit, its stop, or the close of its last session; the bridge checks every 5 minutes that both orders are working.' : '';
 }
 
-async function refreshHolds() {
-  try {
-    const st = await eodJson('bridge/state.json');
-    if (!changed('holds', st)) return;
-    for (const m of MARKETS) {
-      const f = st?.files?.[`holds-${m}.json`];
-      state.holds[m] = f ? JSON.parse(f) : null;
-    }
-  } catch { /* kept as it was */ }
-  renderHeld();
-}
 // ---- the chart: a desk share's last 90 daily bars as moves from its last close (store/charts/<MARKET>.json: the
 // page publishes no prices), its order's or position's levels on it the same way
 function marketOfPosition(p) {
@@ -228,8 +200,9 @@ const PARAMS = {
 };
 const code = (x) => x.split(':').pop().replace(' ', '.');
 function renderParams(markets, ticker) {
-  const m = markets.find((x) => (state.next[x]?.orders || []).some((o) => code(o.ticker) === code(ticker)) || state.holds[x]?.positions?.[code(ticker)]) || markets[0];
-  const nx = state.next[m] || {}, o = (nx.orders || []).find((x) => code(x.ticker) === code(ticker)), h = state.holds[m]?.positions?.[code(ticker)];
+  const heldRow = (x) => (heldOf(x) || []).find((p) => code(p.ticker) === code(ticker));
+  const m = markets.find((x) => (state.next[x]?.orders || []).some((o) => code(o.ticker) === code(ticker)) || heldRow(x)) || markets[0];
+  const nx = state.next[m] || {}, o = (nx.orders || []).find((x) => code(x.ticker) === code(ticker)), h = heldRow(m);
   const sd = (v) => (v == null ? '' : ` (${num(v, 2)} σ)`);
   const rows = [];
   const add = (k, v) => rows.push([[k], [v, 'num']]);
@@ -261,9 +234,9 @@ function renderParams(markets, ticker) {
   if (h) {
     add('Held since', h.since || '–');
     add('Paid', num(h.entry, 3));
-    add('Session', `${Math.min((h.closes || 0) + 1, h.days || 1)} of ${h.days || 1}`);
-    add('Take-profit at IBKR', h.bracketTake ? num(h.bracketTake, 3) : 'none');
-    add('Stop at IBKR', h.bracketStop ? num(h.bracketStop, 3) : 'none');
+    add('Session', h.session);
+    add('Take-profit at IBKR', h.take ? num(h.take, 3) : 'none');
+    add('Stop at IBKR', h.stop ? num(h.stop, 3) : 'none');
   }
   const r = nx.intraday;
   if (r && (o || h)) {
@@ -431,9 +404,9 @@ async function refreshAccount() {
       if (state.portfolio?.at) { state.portfolio.age = Math.round((Date.now() - Date.parse(state.portfolio.at)) / 1000); renderPositions(); }
       renderConn(); return;
     }
-    state.portfolio = a ? { account: a.account || {}, positions: a.positions || [], at: a.at, age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { account: {}, positions: [] };
+    state.portfolio = a ? { tiles: a.tiles || [], positions: a.positions || [], at: a.at, age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { tiles: [], positions: [] };
   } catch (e) { $('pos-note').textContent = `Account not read: ${e.message}`; }
-  renderAccount(); renderPositions(); renderAlerts(); renderHeld(); renderConn();
+  renderAccount(); renderPositions(); renderAlerts(); renderConn();
 }
 async function refreshTrades(m) {
   try {
@@ -453,7 +426,7 @@ async function refreshNext() {
   renderMarkets(); renderMarket();
 }
 function refreshAll() {
-  refreshRuns(); refreshAccount(); refreshNext(); refreshHolds();
+  refreshRuns(); refreshAccount(); refreshNext();
   for (const m of MARKETS) refreshTrades(m);
 }
 
@@ -461,6 +434,6 @@ renderMarkets(); renderMarket(); renderAccount(); renderPositions();
 showView(location.hash.slice(1) || stored('deskView', 'today'));
 refreshAll();
 setInterval(() => { if (!document.hidden) renderMarkets(); }, 15000);
-setInterval(() => { if (!document.hidden) { refreshRuns(); refreshAccount(); refreshHolds(); } }, 60000);
+setInterval(() => { if (!document.hidden) { refreshRuns(); refreshAccount(); } }, 60000);
 setInterval(() => { if (!document.hidden) for (const m of MARKETS) refreshTrades(m); }, 60000);
 setInterval(() => { if (!document.hidden) { refreshNext(); } }, 10 * 60000);
