@@ -33,6 +33,7 @@
 #include "bridge/book.hpp"
 #include "bridge/holds.hpp"
 #include "bridge/http.hpp"
+#include "bridge/isolate.hpp"
 #include "bridge/mirror.hpp"
 #include "bridge/recordings.hpp"
 #include "bridge/schedule.hpp"
@@ -123,6 +124,10 @@ class Bridge {
     std::ofstream(mark(m, step)).flush();
     mirror.changed();
   }
+
+  // a job's IBKR work in a process of its own (isolate.hpp), stopped past this: a hung job never holds its market's
+  // next checks (its requests time out within a minute or two each; a book's step is a few of them per share)
+  static constexpr double kJobSeconds = 600;
 
   std::mutex m_;  // the maps below
   std::map<std::string, sch::Attempt> attempts;  // "<MARKET> <step> <day>"
@@ -315,22 +320,31 @@ class Bridge {
     }
   }
   steps::Result holds(const std::string& m, const std::string& action, const ojson& bk) {
-    auto ib = Ib::connect(rec::clientId(m) + 7);
-    Holds h(*ib, m, action, holdState(m), 1000.0, today(m));
-    std::string lastLine;
+    const fs::path statePath = holdState(m);
+    const std::string day = today(m);
+    ojson r;
     try {
-      lastLine = h.run(bk);
-      if (h.state().contains("protectEvery") && h.state()["protectEvery"].is_number()) {
-        std::lock_guard<std::mutex> l(m_);
-        protectEvery[m] = h.state()["protectEvery"].get<double>();
-      }
+      r = isolated(m + " " + action, kJobSeconds, [&] {
+        auto ib = Ib::connect(rec::clientId(m) + 7);
+        Holds h(*ib, m, action, statePath, 1000.0, day);
+        const std::string summary = h.run(bk);
+        ib->close();
+        return ojson{{"lines", h.lines()}, {"last", summary}};
+      });
     } catch (...) {
       mirror.changed();
       throw;
     }
     mirror.changed();
-    ib->close();
-    return {0, h.lines(), lastLine};
+    try {
+      const ojson st = ojson::parse(std::ifstream(statePath));
+      if (st.contains("protectEvery") && st["protectEvery"].is_number()) {
+        std::lock_guard<std::mutex> l(m_);
+        protectEvery[m] = st["protectEvery"].get<double>();
+      }
+    } catch (...) {
+    }
+    return {0, r.value("lines", std::vector<std::string>{}), r.value("last", "")};
   }
 
   // --- the day's steps
@@ -638,9 +652,13 @@ class Bridge {
     for (const auto& x : t) list += (list.empty() ? "" : ",") + x;
     ojson got;
     const Done d = step([&]() -> Done {
-      auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), rec::clientId(m) + 6, 2);
-      got = steps::state(*ib, m, list, book::capital(), today(m));
-      ib->close();
+      const std::string day = today(m);
+      got = isolated(m + " trades", kJobSeconds, [&] {
+        auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), rec::clientId(m) + 6, 2);
+        ojson s = steps::state(*ib, m, list, book::capital(), day);
+        ib->close();
+        return s;
+      });
       return {true, ""};
     });
     std::lock_guard<std::mutex> l(m_);
@@ -650,6 +668,7 @@ class Bridge {
   void readPortfolio() {
     ojson out;
     const Done d = step([&]() -> Done {
+      out = isolated("portfolio", kJobSeconds, [] {
       auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), rec::clientId("UK") + 8, 2);
       ojson rows = ojson::array();
       for (const auto& h : ib->portfolio()) {
@@ -660,8 +679,9 @@ class Bridge {
       }
       ojson acct = ojson::object();
       for (const auto& [k, v] : ib->accountValues()) acct[k] = v;
-      out = {{"positions", rows}, {"account", acct}};
       ib->close();
+      return ojson{{"positions", rows}, {"account", acct}};
+      });
       return {true, ""};
     });
     std::lock_guard<std::mutex> l(m_);
@@ -1231,6 +1251,7 @@ const char* zoneinfo_dir_override() { return bridge::zoneinfoDir(); }
 
 int main(int argc, char** argv) {
   std::signal(SIGPIPE, SIG_IGN);
+  crashReport();
   // every market's zone, or no start: the day's steps are times in them (a bridge that cannot read them would trade
   // at the wrong times, or not at all)
   for (const auto& [m, o] : marketOpen()) try {

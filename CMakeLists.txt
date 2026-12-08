@@ -81,7 +81,7 @@ endif()
 # with its checks against the same stand-in IBKR (tests/bridge/); C++20 for its time zones. Built where nlohmann-json and
 # libgit2 are (its store: include/eod/git.hpp).
 if(nlohmann_json_FOUND AND LIBGIT2_FOUND)
-  foreach(check holds_check steps_check schedule_check recordings_check)
+  foreach(check holds_check steps_check schedule_check recordings_check isolate_check)
     add_executable(bridge_${check} tests/bridge/${check}.cpp)
     target_include_directories(bridge_${check} PRIVATE include tests)
     target_link_libraries(bridge_${check} PRIVATE nlohmann_json::nlohmann_json PkgConfig::LIBGIT2)
@@ -137,6 +137,7 @@ if(TWSAPI_DIR AND PROTOBUF_DIR AND BID_LIB AND nlohmann_json_FOUND)
   target_link_libraries(ofm_bridge PRIVATE bridge_ib Threads::Threads)
   set_target_properties(ofm_bridge PROPERTIES CXX_STANDARD 20)
   target_compile_options(ofm_bridge PRIVATE -Wall -Wextra -Wshadow -Werror)
+  target_link_options(ofm_bridge PRIVATE -rdynamic)  # a crash's stack with the functions' names (isolate.hpp)
   # BRIDGE_BUNDLE: its libraries beside it (lib/, an RPATH, not a RUNPATH: searched for the libraries' own needs too,
   # libgit2's http_parser), glibc the system's (the gateway image's newer one)
   option(BRIDGE_BUNDLE "ofm_bridge and eod_git find their libraries in lib/ beside them" OFF)
