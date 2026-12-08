@@ -3,8 +3,10 @@
 # (London 06:45 to 22:00: UK, EU, INDEX and US, and after their reports the day's daily and 5-minute bars; and a night
 # window, 22:15 to 06:00 UTC, for APAC; WINDOW_START/WINDOW_END repository variables to change the day's). The 5-minute checks run inside the
 # bridge through each session. The bridge's state
-# comes back from svr-net/eod at each start and goes there as it changes; every 10 minutes the desk's files
-# (bridge/cloud/: the account, each market's Today, the bridge's actions) are written there when they changed. At the
+# comes back from svr-net/eod at each start and goes there as it changes; every minute the desk's files
+# (bridge/cloud/: the account, each market's Today with its checks, the bridge's actions) are read from the bridge and,
+# when they changed, written there and the page published again (about 2 minutes from a bridge event to the page;
+# the bridge's own log every 10 minutes). At the
 # end of each run, this workflow's minutes this month go to bridge/cloud/usage.json and the run's summary.
 # Secrets: TWS_USERID, TWS_PASSWORD (the paper login), EOD_TOKEN. Nothing is printed but outcomes (public logs).
 name: IBKR gateway
@@ -50,7 +52,7 @@ jobs:
           now=$(date +%s); dow=$(TZ=Europe/London date +%u)
           start=$(TZ=Europe/London date -d "today $START" +%s); end=$(TZ=Europe/London date -d "today $END" +%s)
           if [ "$HAS_LOGIN" != true ]; then echo "no TWS_USERID secret yet"; echo "go=" >> "$GITHUB_OUTPUT"; exit 0; fi
-          echo "AUTO=$MARKETS" >> "$GITHUB_ENV"; echo "EVERY=10" >> "$GITHUB_ENV"
+          echo "AUTO=$MARKETS" >> "$GITHUB_ENV"; echo "EVERY=1" >> "$GITHUB_ENV"
           # a run for requests (the IBKR request workflow): inside a trading window the day's run as usual (it takes the
           # requests too); outside, no automatic trading, up as long as asked, IBKR's bars asked faster (nothing else asks)
           hm=$(date -u +%H%M); inside=
@@ -145,15 +147,15 @@ jobs:
           echo "IB Gateway did not log in (8 minutes); the container $(docker inspect -f '{{.State.Status}} (exit {{.State.ExitCode}})' ibkr). IBC's last words:"
           docker logs ibkr 2>&1 | grep -iE 'ibc|login|log in|2fa|second factor|authenticat|password|error|exception' | sed -E 's/[0-9]{5,}/#/g; s/(user|password)[^ ]*[ =:]+[^ ]+/\1 #/Ig' | tail -12
           exit 1
-      - name: The day (the desk's files every 10 minutes)
+      - name: The day (the desk's files every minute, when they changed)
         if: steps.t.outputs.go
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           get() { sudo curl -s --unix-socket "$PWD/history/bridge.sock" --max-time 60 -H "X-Bridge-Key: $KEY" "http://bridge$1"; }
           # The round's changed files (the "at" and "age" fields aside) in one commit to svr-net/eod, through the bridge's
-          # own libgit2 clone (eod_git in the container, as the bridge's user): no file through GitHub's API. A failed
-          # write never ends the day: the next round, 10 minutes on, writes it again.
+          # own libgit2 clone (eod_git in the container, as the bridge's user): no file through GitHub's API; nothing
+          # changed, nothing written nor published. A failed write never ends the day: the next round writes it again.
           # the round's queue: the runner's own folder in the history (the bridge's user owns the rest; it reads these)
           sudo install -d -m 755 -o "$(id -u)" -g "$(id -g)" history/desk
           put() {  # store path, file: queued when it changed
@@ -286,16 +288,19 @@ jobs:
             get /status | jq -c '.last // [] | .[]' | while read -r a; do
               w=$(echo "$a" | jq -r .when); echo "$a" | jq -c --arg at "$(date -u -d "$w" +%FT%TZ 2>/dev/null || now)" '{at: (.at // $at), step: .action, market, ok, summary}'
             done | jq -s '.' > runs.json && put bridge/cloud/runs.json runs.json
-            # what the bridges say and do (the private store only, never the page: bridge/log/): the trading bridge's
-            # status (IB Gateway's API as it sees it, the steps running, each market's checks) and the container's last lines
+            # what the bridges say and do (the private store only, never the page: bridge/log/), every 10 minutes: the
+            # trading bridge's status (IB Gateway's API as it sees it, the steps running, each market's checks) and the
+            # container's last lines
+            if [ $((k % 10)) -eq 1 ]; then
             { get /status | jq '{at: (now | todate), gatewayApi, busy, auto}'; for m in $(echo "$MARKETS" | tr ',' ' '); do get "/trades?market=$m" | jq -c --arg m "$m" '{market: $m, checks}'; done; } > status.json 2>/dev/null &&
               put bridge/log/status.json status.json
             docker logs --tail 300 ibkr > container.log 2>&1 && put bridge/log/container.txt container.log
             usage
+            fi
             flush
             pagesAgain
             swap
-            echo "$(date -u +%H:%M) the desk's files written; the account: $(jq '.positions | length' account.json) positions"
+            [ $((k % 10)) -eq 1 ] && echo "$(date -u +%H:%M) the desk's files read; the account: $(jq '.positions | length' account.json) positions"
             sleep 60
           done
       - name: Stop (the bridge's last state to svr-net/eod)
