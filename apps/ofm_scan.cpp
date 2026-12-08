@@ -38,6 +38,7 @@
 
 #include "eod/common.hpp"
 #include "eod/http.hpp"
+#include "scan/dip.hpp"
 #include "scan/intraday.hpp"
 
 extern char** environ;
@@ -1352,6 +1353,118 @@ int cmdCharts(const std::vector<std::string>& a) {
   return 0;
 }
 
+// The intraday entry (scan/dip.hpp) on a market's 5-minute store: its walk-forward backtest by halves (each share's
+// trades under the rule learnt on its days before, the book's slots filled in the order the day's buys came, after
+// costs) and, with --out, each liquid share's rule for the next session (the bridge's checks buy by it).
+//   dip MARKET INTRADAY [--halflife H] [--slots K] [--minvalue V] [--stamp-free FILE] [--threads N] [--out FILE]
+//       [--only TRADELOG]: the backtest trades only the engine's shares of each day (its orders, X_TRADELOG), the
+//       learning on every day still
+int cmdDip(const std::vector<std::string>& a) {
+  if (a.size() < 3) die("dip MARKET INTRADAY [--halflife H] [--slots K] [--minvalue V] [--stamp-free FILE] [--threads N] [--out FILE]");
+  const std::string market = a[1], ix = a[2];
+  double halflife = 60, minValue = 100000;
+  std::size_t slots = 5;
+  unsigned threads = std::max(1u, std::thread::hardware_concurrency());
+  std::string out, stampFile, only;
+  for (std::size_t k = 3; k + 1 < a.size(); k += 2) {
+    if (a[k] == "--halflife") halflife = std::atof(a[k + 1].c_str());
+    else if (a[k] == "--slots") slots = std::size_t(std::atoi(a[k + 1].c_str()));
+    else if (a[k] == "--minvalue") minValue = std::atof(a[k + 1].c_str());
+    else if (a[k] == "--stamp-free") stampFile = a[k + 1];
+    else if (a[k] == "--threads") threads = unsigned(std::atoi(a[k + 1].c_str()));
+    else if (a[k] == "--out") out = a[k + 1];
+    else if (a[k] == "--only") only = a[k + 1];
+    else die("dip: unknown option " + a[k]);
+  }
+  // the market's folders in the store and its round trip: IBKR's commission both ways and the quoted spread (about
+  // 0.16% at the order's size), London's stamp duty on a buy (0.5%, none on AIM shares), Paris's tax on a buy (0.3%)
+  const std::map<std::string, std::vector<std::string>> exchanges{{"UK", {"LSE"}}, {"EU", {"AMS", "PAR", "BRU"}}, {"US", {"NASDAQ", "NYSE"}}, {"APAC", {"ASX"}}};
+  if (!exchanges.count(market)) die("dip: no 5-minute store for " + market);
+  std::set<std::string> stampFree;
+  if (!stampFile.empty()) {
+    std::istringstream in(readFile(stampFile));
+    for (std::string l; std::getline(in, l);)
+      if (!l.empty()) stampFree.insert(l.substr(l.find(':') == std::string::npos ? 0 : l.find(':') + 1));
+  }
+  std::vector<fs::path> dirs;
+  std::vector<double> cost;
+  for (const auto& ex : exchanges.at(market))
+    if (fs::exists(fs::path(ix) / ex))
+      for (const auto& e : fs::directory_iterator(fs::path(ix) / ex))
+        if (e.is_directory()) {
+          dirs.push_back(e.path());
+          const std::string sym = e.path().filename().string();
+          cost.push_back(0.0016 + (ex == "LSE" && !stampFree.count(sym) ? 0.005 : 0.0) + (ex == "PAR" ? 0.003 : 0.0));
+        }
+  // the shares grouped by their cost (the kernel takes one), each group its actors
+  std::map<double, std::vector<fs::path>> byCost;
+  for (std::size_t i = 0; i < dirs.size(); ++i) byCost[cost[i]].push_back(dirs[i]);
+  std::vector<std::pair<dip::ShareResult, double>> res;
+  const auto t0 = std::chrono::steady_clock::now();
+  for (const auto& [c, ds] : byCost)
+    for (auto& r : dip::run(ds, c, 0.1, halflife, threads)) res.push_back({std::move(r), c});
+  const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  // the book: each day the slots taken by the day's earliest buys of the liquid shares, each slot its share of the book
+  std::set<std::pair<std::string, std::string>> engine;  // (date, symbol) of the engine's orders
+  if (!only.empty()) {
+    std::istringstream in(readFile(only));
+    std::string l;
+    std::getline(in, l);
+    while (std::getline(in, l)) {
+      const auto c1 = l.find(','), c2 = l.find(',', c1 + 1);
+      if (c1 == std::string::npos || c2 == std::string::npos) continue;
+      std::string t = l.substr(c1 + 1, c2 - c1 - 1);
+      t = t.substr(t.find(':') == std::string::npos ? 0 : t.find(':') + 1);
+      std::replace(t.begin(), t.end(), ' ', '.');
+      engine.insert({l.substr(0, c1), t});
+    }
+  }
+  std::map<std::string, std::vector<std::pair<int, double>>> byDay;
+  std::size_t liquid = 0;
+  for (const auto& [r, c] : res) {
+    if (r.medianValue < minValue) continue;
+    ++liquid;
+    for (const auto& t : r.learnt.trades)
+      if (only.empty() || engine.count({t.date, r.symbol})) byDay[t.date].push_back({t.bar, std::expm1(t.ret)});
+  }
+  std::vector<std::string> dates;
+  std::vector<double> daily, perTrade;
+  for (auto& [d, v] : byDay) {
+    std::sort(v.begin(), v.end());
+    double sum = 0;
+    for (std::size_t k = 0; k < v.size() && k < slots; ++k) sum += v[k].second, perTrade.push_back(v[k].second);
+    dates.push_back(d), daily.push_back(sum / double(slots));
+  }
+  const auto stats = [](const std::vector<double>& x, std::size_t from, std::size_t to) {
+    double s = 0, s2 = 0, lg = 0;
+    for (std::size_t k = from; k < to; ++k) s += x[k], s2 += x[k] * x[k], lg += std::log1p(x[k]);
+    const double n = double(to - from), m = n > 0 ? s / n : 0, sd = n > 0 ? std::sqrt(std::max(0.0, s2 / n - m * m)) : 0;
+    char b[96];
+    std::snprintf(b, sizeof b, "%+.1f%% a year, Sharpe %.2f", n > 0 ? 100 * std::expm1(lg * 252 / n) : 0.0, sd > 0 ? m / sd * std::sqrt(252.0) : 0.0);
+    return std::string(b);
+  };
+  double tm = 0, ts = 0;
+  for (double x : perTrade) tm += x, ts += x * x;
+  const double nt = double(perTrade.size()), mt = nt > 0 ? tm / nt : 0, st = nt > 1 ? std::sqrt(std::max(0.0, ts / nt - mt * mt)) : 0;
+  const std::size_t h = daily.size() / 2;
+  std::printf("dip %s: %zu shares (%zu liquid), halflife %g, %zu slots, %.1f s on %u threads\n", market.c_str(), res.size(), liquid, halflife, slots, secs, threads);
+  std::printf("dip %s: %zu trades, %+.3f%% a trade after costs (t %.2f), %.0f%% gained\n", market.c_str(), perTrade.size(), 100 * mt, st > 0 ? mt / st * std::sqrt(nt) : 0.0,
+              nt > 0 ? 100.0 * double(std::count_if(perTrade.begin(), perTrade.end(), [](double x) { return x > 0; })) / nt : 0.0);
+  if (!daily.empty())
+    std::printf("dip %s: %s .. %s | %s .. %s: %s | %s | whole %s\n", market.c_str(), dates.front().c_str(), dates[h > 0 ? h - 1 : 0].c_str(), dates[h].c_str(), dates.back().c_str(),
+                stats(daily, 0, h).c_str(), stats(daily, h, daily.size()).c_str(), stats(daily, 0, daily.size()).c_str());
+  if (!out.empty()) {  // each liquid share's rule for the next session
+    ojson rules = ojson::object();
+    for (const auto& [r, c] : res)
+      if (r.medianValue >= minValue && r.learnt.ok)
+        rules[r.symbol] = {{"depth", r.learnt.next.depth}, {"take", r.learnt.next.take}, {"stop", r.learnt.next.stop}, {"expected", r.learnt.expected},
+                           {"fills", r.learnt.fills}, {"cost", c}};
+    writeFile(out, ojson({{"market", market}, {"halflife", halflife}, {"rules", rules}}).dump());
+    std::printf("dip %s: %zu shares' rules for the next session -> %s\n", market.c_str(), rules.size(), out.c_str());
+  }
+  return 0;
+}
+
 int cmdTest() {
   std::mt19937_64 rng(3);
   std::normal_distribution<double> z(0, 1);
@@ -1494,6 +1607,21 @@ int cmdTest() {
     check(h["EU"]["days"].empty(), "desk: a day without an order or a buy is not shown");
     std::cout << "desk: the history merged by day, newest first, ready to show; OK\n";
   }
+  {  // the intraday entry's kernel: a dip of 0.5 sigma under the open bought at its level, sold at its take-profit
+    dip::Day dd;
+    dd.sigma = 0.02;
+    const std::vector<std::array<double, 4>> bars{{100, 100.5, 99.8, 100}, {100, 100, 98.9, 99}, {99, 101.5, 99, 101.2}};  // o, h, l, c
+    for (const auto& b : bars) dd.o.push_back(b[0]), dd.h.push_back(b[1]), dd.l.push_back(b[2]), dd.c.push_back(b[3]);
+    for (int k = 0; k < 8; ++k) dd.o.push_back(101), dd.h.push_back(101), dd.l.push_back(101), dd.c.push_back(101);
+    std::array<double, dip::nR> r{};
+    std::array<int, dip::nD> fb{};
+    dip::dayResults(dd, 0.001, 0.1, r, fb);
+    const double E = 100 * (1 - 0.5 * 0.02);
+    check(fb[1] == 1 && std::fabs(r[dip::ruleOf(1, 2, 0)] - std::log(1.02 - 0.001)) < 1e-12, "dip: bought at the dip's level, sold at its take-profit after costs");
+    check(std::fabs(r[dip::ruleOf(1, 0, 4)] - std::log(101.0 / E - 0.001)) < 1e-12, "dip: no take-profit, the stop not reached: sold at the close");
+    check(fb[5] == -1 && r[dip::ruleOf(5, 2, 0)] == 0.0, "dip: never down to 2 sigma: not bought, nothing");
+    std::cout << "dip: the intraday entry's fused kernel (a dip's buy, its take-profit, the close, no buy); OK\n";
+  }
   {  // the desk's charts: only the desk's shares (an order, a held row, a position in the market's currency), the last 90
      // bars as moves from the last close, across the month files
     const fs::path cd = fs::temp_directory_path() / "ofm_scan_charts";
@@ -1543,6 +1671,7 @@ int main(int argc, char** argv) {
     if (a[0] == "index") return cmdIndex(a);
     if (a[0] == "desk") return cmdDesk(a);
     if (a[0] == "charts") return cmdCharts(a);
+    if (a[0] == "dip") return cmdDip(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());
