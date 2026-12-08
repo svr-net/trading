@@ -388,7 +388,7 @@ class Bridge {
       for (const auto& x : r.lines)
         if (x.find("bought back") != std::string::npos || x.find("NO STOP") != std::string::npos || x.find("partly filled") != std::string::npos ||
             x.find("sigma") != std::string::npos || x.find("checks every") != std::string::npos || x.find("in the auction") != std::string::npos ||
-            x.find("without a stop") != std::string::npos || x.find("with a stop") != std::string::npos)
+            x.find("without a stop") != std::string::npos || x.find("with a stop") != std::string::npos || x.find("bought later") != std::string::npos)
           acted += (acted.empty() ? "" : "; ") + x;
       return {r.code == 0, acted.empty() ? "" : acted};
     });

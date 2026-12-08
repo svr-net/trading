@@ -72,6 +72,9 @@ inline const std::map<std::string, OpenAt>& auctionEnd() {
 }
 constexpr int kAuctionMinutes = 2;
 constexpr int kFallbackMinutes = 30;
+// A buy that missed at the open is watched by the checks for the price back at its limit until this long before the
+// session's close (a buy at the very end has no session left for its bracket).
+constexpr int kLateCutoffMinutes = 30;
 // A stop for a trade that came without one (an orders file from before every trade had one, or a position bought so):
 // the book's own median learnt stop under the close; a book with none, the UK backtest's median (6.5%, 8 Dec 2026)
 constexpr double kStopPct = 0.065;  // a buy placed again after the auction (the share opened under its limit): good this long
@@ -444,6 +447,7 @@ class Holds {
 
   void protect() {
     auctionFallback();
+    missedBuys();
     stopToday();
     openReset();
     guard();
@@ -750,6 +754,46 @@ class Holds {
       p["fallback"] = today_;
       if (!map("pending").contains(sym)) map("pending")[sym] = p;
       lines_.push_back(sym + ": not bought in the auction though it opened at " + g(open) + ", at or under its limit " + g(lim) + ": bought again " + how + ": " + f.fate + said(f.messages));
+    }
+  }
+
+  // The buys that missed at the open (the auction did not buy them, nor the fallback: opened over the limit, or the
+  // fallback's order ended unfilled), watched at every check through the session: once a finished 5-minute bar closes
+  // at or under the buy's limit (the price back where the model buys), the buy is placed again at its limit with its
+  // bracket (the stop always), a day order, until kLateCutoffMinutes before the close. Once a share a day, never a share
+  // already bought today. The plan keeps "late" (when, the bar's close): these buys' results apart from the auction's.
+  void missedBuys() {
+    const auto now = clock()();
+    const auto& mo = marketOpen().at(market_);
+    if (now >= localToday(mo.zone, mo.hour, mo.minute) + std::chrono::minutes(sessionMinutes(market_) - kLateCutoffMinutes)) return;
+    std::set<std::string> working, bought;
+    bool asked = false;
+    for (const auto& sym : keys(map("plans"))) {
+      ojson& p = map("plans")[sym];
+      if (!p.is_object() || str(p, "placed") != today_ || !has(p, "fallback") || has(p, "late")) continue;
+      if (str(p, "fallback") == "bought in the auction" || held_.count(sym)) continue;
+      if (!asked) {
+        for (const auto& t : ib_.openOrders())
+          if (t.ref == ref_ && t.action == "BUY" && !t.dead()) working.insert(t.share.symbol);
+        for (const auto& f : ib_.fills())
+          if (f.ref == ref_ && f.side == "BOT") bought.insert(f.share.symbol);
+        asked = true;
+      }
+      if (working.count(sym) || bought.count(sym)) continue;  // its buy still working, or bought (and sold) already today
+      const Share c0 = shareOf(str(p, "ticker"), market_);
+      const Share c = c0.valid() ? ib_.qualify(c0) : Share{};
+      if (!c.valid()) continue;
+      const auto bars = ib_.todayBars(c, 5);
+      const double lim = num(p, "limit"), last = bars.empty() ? 0 : bars.back()[3];
+      if (!(last > 0 && last <= lim)) continue;  // not back at its limit: the next check
+      const NewOrder order = NewOrder::of("BUY", "LMT", num(p, "qty"), lim, 0, ref_, "DAY");
+      std::string how = "at most its limit (a day order)";
+      const long long holdDays = has(p, "days") ? (long long)num(p, "days") : 5LL;
+      const Fate f = ib_.fate(placeBuy(c, order, num(p, "qty"), isTrue(p, "bracket"), num(p, "bracketTake"), num(p, "bracketStopAt"), holdDays, how), 20);
+      p["late"] = {{"at", utcStamp(now)}, {"close", last}};
+      if (!map("pending").contains(sym)) map("pending")[sym] = p;
+      lines_.push_back(sym + ": missed at the open, back at its limit (a 5-minute close " + g(last) + ", its limit " + g(lim) + "): bought later " + how + ": " +
+                       f.fate + said(f.messages));
     }
   }
 
