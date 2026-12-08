@@ -424,6 +424,11 @@ std::vector<std::string> Ib::accounts() const {
 
 void Ib::close() {
   auto& m = *impl_;
+  // IBKR's client joins its reader's thread in eDisconnect (the reader registers itself with the client) and again in
+  // the reader's destructor: a thread joined twice, undefined, the bridge's crashes (8 Dec 2026: EReader::~EReader in
+  // every crash's stack). Unregistered, the reader's thread is joined once, by its destructor; it ends by itself once
+  // the socket is closed.
+  m.client.registerEReader(nullptr);
   if (m.client.isConnected()) m.client.eDisconnect();
   m.signal.issueSignal();  // the pump wakes, sees the connection closed and ends
   if (m.pump.joinable()) m.pump.join();
