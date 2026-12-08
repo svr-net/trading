@@ -151,4 +151,5 @@ if(TWSAPI_DIR AND PROTOBUF_DIR AND BID_LIB AND nlohmann_json_FOUND)
   target_link_libraries(bridge_ib_check PRIVATE bridge_ib)
   set_target_properties(bridge_ib_check PROPERTIES CXX_STANDARD 20)
   target_compile_options(bridge_ib_check PRIVATE -Wall -Wextra -Wshadow -Werror)
+  target_link_options(bridge_ib_check PRIVATE -Wl,--wrap=pthread_create -Wl,--wrap=pthread_join)  # threads' joins counted
 endif()

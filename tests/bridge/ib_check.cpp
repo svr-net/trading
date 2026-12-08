@@ -1,9 +1,73 @@
 // The C++ bridge's IBKR connection without IB Gateway: execution times as hh:mm UTC, and a gateway that is not there
-// refused at once (no hang).
+// refused at once (no hang); with a stand-in gateway (the API's handshake and an order id), a connection closed joins
+// each of its threads once (8 Dec 2026: IBKR's reader thread joined three times on each close, the bridge's crashes;
+// pthread_join counted through the linker's --wrap).
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <chrono>
+#include <cstring>
 #include <iostream>
+#include <map>
+#include <mutex>
+#include <thread>
 
 #include "bridge/ib.hpp"
+
+static std::mutex joinsM;
+static std::map<pthread_t, int> joins;
+static int joinedAgain = 0;
+extern "C" int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
+extern "C" int __real_pthread_join(pthread_t, void**);
+extern "C" int __wrap_pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*f)(void*), void* p) {
+  const int r = __real_pthread_create(t, a, f, p);
+  std::lock_guard<std::mutex> l(joinsM);
+  joins[*t] = 0;
+  return r;
+}
+extern "C" int __wrap_pthread_join(pthread_t t, void** r) {
+  {
+    std::lock_guard<std::mutex> l(joinsM);
+    if (++joins[t] > 1) return ++joinedAgain, 0;  // joined before: not again (undefined)
+  }
+  return __real_pthread_join(t, r);
+}
+
+// A stand-in gateway on `port`: per connection, the server's version and time, then an order id and the account.
+static void standIn(int port, int connections) {
+  const int s = socket(AF_INET, SOCK_STREAM, 0);
+  const int one = 1;
+  setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(uint16_t(port));
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (bind(s, (sockaddr*)&a, sizeof a) != 0 || listen(s, 8) != 0) return;
+  const auto msg = [](std::initializer_list<const char*> f) {
+    std::string b;
+    for (const char* x : f) b += std::string(x) + '\0';
+    const uint32_t n = htonl(uint32_t(b.size()));
+    return std::string((const char*)&n, 4) + b;
+  };
+  for (int k = 0; k < connections; ++k) {
+    const int c = accept(s, nullptr, nullptr);
+    if (c < 0) break;
+    char buf[4096];
+    (void)!read(c, buf, sizeof buf);  // API\0 and the client's versions
+    const std::string hello = msg({"176", "20261208 15:00:00 GMT"});
+    (void)!write(c, hello.data(), hello.size());
+    (void)!read(c, buf, sizeof buf);  // startApi
+    const std::string ready = msg({"9", "1", "1"}) + msg({"15", "1", "DU0"});
+    (void)!write(c, ready.data(), ready.size());
+    while (read(c, buf, sizeof buf) > 0) {
+    }
+    ::close(c);
+  }
+  ::close(s);
+}
 
 static int failed = 0;
 static void check(bool ok, const std::string& why) {
@@ -28,5 +92,19 @@ int main() {
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   check(refused && s < 10, "no gateway: refused in " + std::to_string(s) + " s");
   std::cout << "connect: no gateway refused at once; OK\n";
+  std::thread gw(standIn, 4779, 3);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  int opened = 0;
+  for (int k = 0; k < 3; ++k) try {
+      auto ib = Ib::connect("127.0.0.1", 4779, 5, 1);
+      ++opened;
+      ib->sleep(0.05);
+      ib->close();
+    } catch (const std::exception& e) {
+      check(false, std::string("the stand-in gateway: ") + e.what());
+    }
+  gw.join();
+  check(opened == 3 && joinedAgain == 0, std::to_string(joinedAgain) + " threads joined again in " + std::to_string(opened) + " connections closed");
+  std::cout << "close: each connection's threads joined once (" << opened << " connections); " << (opened == 3 && joinedAgain == 0 ? "OK" : "FAILED") << "\n";
   return failed;
 }
