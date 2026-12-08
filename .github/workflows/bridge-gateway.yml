@@ -166,6 +166,10 @@ jobs:
             printf '%s\t/data/history/desk/%s\n' "$1" "$(basename "$f")" >> history/desk/manifest
             echo "$new" > "$2.pending"
           }
+          # The push (the commit, then the page's deploy) in the background: the round's reads of the bridge never wait
+          # for GitHub. One push at a time; while one runs, the next rounds read nothing new for the desk (a change is
+          # always against what was last pushed, so the round after it pushes what changed meanwhile).
+          pushing() { [ -f push.pid ] && kill -0 "$(cat push.pid)" 2>/dev/null; }
           flush() {  # the queued files in one commit
             [ -s history/desk/manifest ] || return 0
             if out=$(docker exec -i -u 1000:1000 ibkr /app/bridge/eod_git --dir /data/eodgit/eod.git put --message "bridge desk files" < history/desk/manifest 2>&1); then
@@ -280,30 +284,42 @@ jobs:
               echo "the container stopped: $(docker inspect -f '{{.State.Status}} (exit {{.State.ExitCode}})' ibkr)"
               docker logs ibkr 2>&1 | grep -iE 'ibc|login|error|exception' | sed -E 's/[0-9]{5,}/#/g' | tail -8; exit 1; }
             k=$((k + 1)); if [ "$EVERY" -gt 1 ] && [ $((k % EVERY)) -ne 1 ]; then sleep 60; continue; fi
-            # an empty answer (IBKR not read this time: no account values) never replaces the desk's last good one
-            get /portfolio | jq -e --arg at "$(now)" 'select((.account // {}) | length > 0) | {at: $at, account: .account, positions: (.positions // [])}' > account.json &&
-              put bridge/cloud/account.json account.json
+            if pushing; then swap; sleep 60; continue; fi
+            # The bridge read now, every market at once (each answer live from IBKR while its market trades), the round
+            # waiting for them all: one consistent picture. An empty account answer (IBKR not read this time: no account
+            # values) never replaces the desk's last good one; a market not answered keeps its last.
+            rm -f account.new state-*.new
+            pids=""
+            { get /portfolio | jq -e --arg at "$(now)" 'select((.account // {}) | length > 0) | {at: $at, account: .account, positions: (.positions // [])}' > account.new || rm -f account.new; } & pids="$pids $!"
             for m in $(echo "$MARKETS" | tr ',' ' '); do
-              get "/trades?market=$m" | jq --arg at "$(now)" '. + {at: $at}' > "state-$m.json" && put "bridge/cloud/$m/state.json" "state-$m.json"
+              { get "/trades?market=$m" | jq -e --arg at "$(now)" '. + {at: $at}' > "state-$m.new" || rm -f "state-$m.new"; } & pids="$pids $!"
             done
             get /status | jq -c '.last // [] | .[]' | while read -r a; do
               w=$(echo "$a" | jq -r .when); echo "$a" | jq -c --arg at "$(date -u -d "$w" +%FT%TZ 2>/dev/null || now)" '{at: (.at // $at), step: .action, market, ok, summary}'
-            done | jq -s '.' > runs.json && put bridge/cloud/runs.json runs.json
+            done | jq -s '.' > runs.json
+            wait $pids
+            [ -s account.new ] && mv account.new account.json && put bridge/cloud/account.json account.json
+            for m in $(echo "$MARKETS" | tr ',' ' '); do
+              [ -s "state-$m.new" ] && mv "state-$m.new" "state-$m.json" && put "bridge/cloud/$m/state.json" "state-$m.json"
+            done
+            put bridge/cloud/runs.json runs.json
             # what the bridges say and do (the private store only, never the page: bridge/log/), every 10 minutes: the
             # trading bridge's status (IB Gateway's API as it sees it, the steps running, each market's checks) and the
             # container's last lines
             if [ $((k % 10)) -eq 1 ]; then
-            { get /status | jq '{at: (now | todate), gatewayApi, busy, auto}'; for m in $(echo "$MARKETS" | tr ',' ' '); do get "/trades?market=$m" | jq -c --arg m "$m" '{market: $m, checks}'; done; } > status.json 2>/dev/null &&
+            { get /status | jq '{at: (now | todate), gatewayApi, busy, auto}'; for m in $(echo "$MARKETS" | tr ',' ' '); do jq -c --arg m "$m" '{market: $m, checks}' "state-$m.json" 2>/dev/null; done; } > status.json 2>/dev/null &&
               put bridge/log/status.json status.json
             docker logs --tail 300 ibkr > container.log 2>&1 && put bridge/log/container.txt container.log
             usage
             fi
-            flush
+            if [ -s history/desk/manifest ]; then flush & echo $! > push.pid; fi
             pagesAgain
             swap
             [ $((k % 10)) -eq 1 ] && echo "$(date -u +%H:%M) the desk's files read; the account: $(jq '.positions | length' account.json) positions"
             sleep 60
           done
+          # the last push finished before the run ends
+          if pushing; then wait "$(cat push.pid)" 2>/dev/null || true; fi
       - name: Stop (the bridge's last state to svr-net/eod)
         if: always() && steps.t.outputs.go
         run: |
