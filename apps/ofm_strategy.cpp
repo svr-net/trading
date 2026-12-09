@@ -124,8 +124,8 @@ Options parse(int argc, char** argv) {
 // ---------------------------------------------------------------------------------------------------------
 // The data: date,ticker,open,high,low,close,volume (a header naming the columns, any order).
 
-// lf: the day's low before its high (1), after it (0), unknown (NaN)
-struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf; };
+// lf: the day's low before its high (1), after it (0), unknown (NaN); v5: the value its opening 5-minute bar traded
+struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf, v5; };
 
 struct Raw {
   std::vector<std::string> days, tickers;
@@ -160,8 +160,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
       a = c + 1;
     }
     // lowfirst (optional): which of the day's low and high came first, from its 5-minute bars (the scan's)
-    const char* want[8] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst"};
-    for (int k = 0; k < 8; ++k)
+    // val5 (optional): the value the session's opening 5-minute bar traded (its opening print with it), the scan's
+    const char* want[9] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst", "val5"};
+    for (int k = 0; k < 9; ++k)
       for (std::size_t j = 0; j < names.size(); ++j)
         if (names[j] == want[k]) col[k] = int(j);
     body = e + 1;
@@ -213,8 +214,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
         auto ti = tIx.emplace(tk, std::uint32_t(out.tickers.size()));
         if (ti.second) out.tickers.push_back(tk);
         const bool hasLf = col[7] >= 0 && col[7] < int(nf) && fe[col[7]] > f[col[7]];
+        const bool hasV5 = col[8] >= 0 && col[8] < int(nf) && fe[col[8]] > f[col[8]];
         Bar bar{di.first->second, ti.first->second, num(f[col[2]], fe[col[2]]), num(f[col[3]], fe[col[3]]), num(f[col[4]], fe[col[4]]),
-                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN};
+                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN, hasV5 ? num(f[col[8]], fe[col[8]]) : kNaN};
         if (bar.o > 0 && bar.h > 0 && bar.l > 0 && bar.c > 0 && bar.h >= bar.l) out.bars.push_back(bar);
       }
     }
@@ -255,10 +257,10 @@ void toPanel(const Raw& r, strat::Data& d) {
   for (std::uint32_t k = 0; k < tOrd.size(); ++k) tAt[tOrd[k]] = k, d.tickers.push_back(r.tickers[tOrd[k]]);
   d.T = d.days.size(), d.N = d.tickers.size();
   const std::size_t n = d.T * d.N;
-  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN);
+  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN), d.V5.assign(n, kNaN);
   for (const auto& b : r.bars) {
     const std::size_t k = std::size_t(dAt[b.d]) * d.N + tAt[b.i];
-    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf;
+    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf, d.V5[k] = b.v5;
   }
 }
 
@@ -736,7 +738,7 @@ int main(int argc, char** argv) {
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-12";  // 12: the bracket from the buy's limit
+    const std::string ver = "tradelv-13";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
@@ -755,12 +757,20 @@ int main(int argc, char** argv) {
     const std::size_t q0 = t + 1 > tradeW + 2 ? t - tradeW - 2 : 0;
     for (std::size_t q = q0; q <= t; ++q) {
       const std::size_t x = q * N + i;
-      const double v[7] = {d.O[x], d.H[x], d.L[x], d.C[x], d.Cf[x], d.V[x], d.sigma[x]};
+      // everything a day's learning reads: its bar, its real path's order and its opening bar's value with it
+      const double v[9] = {d.O[x], d.H[x], d.L[x], d.C[x], d.Cf[x], d.V[x], d.sigma[x], d.LF.empty() ? kNaN : d.LF[x], d.V5.empty() ? kNaN : d.V5[x]};
       h = fnv(h, v, sizeof v);
     }
     h = fnv(h, d.days[q0].data(), 4);
     h = fnv(h, d.days[t].data(), d.days[t].size());
     return fnv(h, &tradeW, sizeof tradeW);
+  };
+  // The part of an order the opening auction fills: at most what the session's opening 5-minute bar traded (a thin
+  // share's opening print is often a few shares at the day's extreme: an order of thousands does not fill there; the
+  // replay's rule, ofm_replay); unknown: whole.
+  const auto auctionPart = [&](std::size_t q, std::size_t i) {
+    const double v = d.V5.empty() ? kNaN : d.V5[q * N + i];
+    return std::isfinite(v) && o.capital > 0 ? std::min(1.0, v / unit / o.capital) : 1.0;
   };
   // A share's learner is an actor of its own: its scratch (the grid's sums, kept from one decision to the next) and
   // the share's own days, read only; it writes nothing another share reads, so every share learns at once (below,
@@ -836,7 +846,9 @@ int main(int argc, char** argv) {
       const double wq = halfLife > 0 ? std::exp(-0.6931471805599453 * double(t - q) / halfLife) : 1.0;  // the day's weight
       // the day into one (mode, limit)'s sums: each holding period whose last session is known, its brackets in one
       // contiguous sweep (the fused kernel: no branch or division inside, so it vectorises)
-      const auto add = [&](std::size_t off, const std::vector<double>& y, const std::vector<double>& y2, const std::vector<double>& held) {
+      // f: the part of the order this day filled (its result counts for that part; the rest of the slot earns nothing)
+      const auto add = [&](std::size_t off, const std::vector<double>& y, const std::vector<double>& y2, const std::vector<double>& held, double f) {
+        const double wf = wq * f;
         for (std::size_t h = 0; h < nH && q + h <= t; ++h) {
           double* __restrict m1 = &sm[off + h * nX];
           double* __restrict m2 = &s2[off + h * nX];
@@ -845,19 +857,21 @@ int main(int argc, char** argv) {
           const double* __restrict ya = &y[h * nX];
           const double* __restrict yq = &y2[h * nX];
           const double* __restrict ha = &held[h * nX];
-          for (std::size_t x = 0; x < nX; ++x) m1[x] += wq * ya[x], m2[x] += wq * yq[x], md_[x] += wq * ha[x], mn[x] += wq * (ya[x] < 0 ? yq[x] : 0.0);
-          fc[off / nX + h] += wq;
+          for (std::size_t x = 0; x < nX; ++x) m1[x] += wf * ya[x], m2[x] += wf * yq[x], md_[x] += wf * ha[x], mn[x] += wf * (ya[x] < 0 ? yq[x] : 0.0);
+          fc[off / nX + h] += wf;
         }
       };
+      const double fa = auctionPart(q, i);  // the part the opening auction fills
       for (std::size_t e = 0; e < nEn; ++e) {
         const double lim = c * (1 + tE[e] * s);
-        if (O <= lim) holdVec(q, lim, s, O, false, yB, qB, dB);  // bought in the auction (either mode)
-        else if (Lw <= lim) holdVec(q, lim, s, lim, true, yL, qL, dL);  // all day: bought at its limit once the price came down to it
+        const bool inAuction = O <= lim, later = Lw <= lim;
+        if (inAuction) holdVec(q, lim, s, O, false, yB, qB, dB);  // bought in the auction (either mode), its part
+        if (later && (!inAuction || fa < 1)) holdVec(q, lim, s, lim, true, yL, qL, dL);  // all day: (the rest) at its limit
         for (std::size_t md = 0; md < 2; ++md) {
           const std::size_t off = (md * nEn + e) * nXH;
-          if (O <= lim) add(off, yB, qB, dB);
-          else if (md == 1 && Lw <= lim) add(off, yL, qL, dL);
-          // else not bought: the day counts as nothing (0)
+          if (inAuction) add(off, yB, qB, dB, fa);
+          if (md == 1 && later && (!inAuction || fa < 1)) add(off, yL, qL, dL, inAuction ? 1 - fa : 1.0);
+          // else not bought: the day (or the order's unfilled part) counts as nothing (0)
         }
       }
       for (std::size_t h = 0; h < nH; ++h)
@@ -948,14 +962,15 @@ int main(int argc, char** argv) {
       const double tk = tA[a] > 0 ? lim * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? lim * (1 - tB[b] * s) : 0.0;
       const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= o.capital));
       const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || d.highFirst(q, i)));
-      r[1] += 1, r[2] += late ? 0.0 : 1.0;
+      const double fw = late ? 1.0 : auctionPart(q, i);  // the part of the order filled
+      r[1] += fw, r[2] += late ? 0.0 : fw;
       const auto add = [&](double w, double ret, bool isTake, bool isStop) {
         r[3] += isTake ? w : 0.0, r[4] += isStop ? w : 0.0;
         r[5] += ret > 0 ? w : 0.0, r[6] += ret > cost ? w : 0.0, r[7] += w * ret;
       };
-      if (stopped) add(1, std::min(sl, E) * slipAt(q, i) / E - 1, false, true);
-      else if (tH) add(1, std::max(tk, E) / E - 1, true, false);
-      else add(1, C / E - 1, false, false);
+      if (stopped) add(fw, std::min(sl, E) * slipAt(q, i) / E - 1, false, true);
+      else if (tH) add(fw, std::max(tk, E) / E - 1, true, false);
+      else add(fw, C / E - 1, false, false);
     }
     return r;
   };
@@ -1448,7 +1463,9 @@ int main(int argc, char** argv) {
       if (E > 0 && E < O) ++tradeDayEntries;
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
-        r.frac = fracOf(t, i), r.trip = tripOf(t, i) * r.frac;
+        r.frac = fracOf(t, i);
+        if (E == O) r.frac = std::min(r.frac, auctionPart(u, i));  // bought in the auction: at most what it traded
+        r.trip = tripOf(t, i) * r.frac;
         --free;
         {  // under its bracket, fixed from the decision's close when the order is made (the very prices the bridge places):
           // sold at the first level touched, else at the close of its last session. A day that touched both counts the stop
