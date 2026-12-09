@@ -1041,7 +1041,7 @@ int cmdRun(const std::vector<std::string>& args) {
     // the market's recovery (config/markets.json): the 5-minute rule chosen by its recovery period as the brackets are
     const bool recov = s.contains("params") && s["params"].value("recovery", 0.0) > 0;
     const ojson rule = cv != model.end() && cv + 1 != model.end() ? intradayRule(market, "data/budget/trades-" + K + ".csv", *(cv + 1), il, recov) : ojson();
-    book["intraday"] = rule.is_null() ? borrowedRule(market, il) : rule;
+    book["intraday"] = rule.is_null() || rule.value("trades", 0) <= 0 ? borrowedRule(market, il) : rule;
     // the daily bars' backtest assumes the day's path; the real 5-minute bars say what the trades made: a market whose
     // trades lose there after costs (50 or more replayed) places nothing
     if (!rule.is_null() && rule.value("trades", 0) >= 50 && rule.contains("outOfSample") && rule["outOfSample"].value("fixed", 0.0) <= 0 && book.contains("orders") && !book["orders"].empty()) {
