@@ -9,6 +9,9 @@
 FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk AS twsapi
 ARG TWSAPI_URL=https://download2.interactivebrokers.com/installers/tws-api/stable/tws-api-stable-linux-x64.sh
 RUN apt-get update && apt-get install --no-install-recommends --yes curl ca-certificates && rm -rf /var/lib/apt/lists/*
+# An extra certificate authority only where the build's network re-signs HTTPS (a proxy): the build secret "ca", if given
+# (as docker/native/Dockerfile's).
+RUN --mount=type=secret,id=ca,required=false if [ -f /run/secrets/ca ]; then cat /run/secrets/ca >> /etc/ssl/certs/ca-certificates.crt; fi
 RUN curl -fsSL -o /tmp/twsapi.sh "$TWSAPI_URL" \
  && sh /tmp/twsapi.sh -q -dir /opt/twsapi \
  && rm /tmp/twsapi.sh \
@@ -27,6 +30,9 @@ COPY --from=twsapi /opt/twsapi/source/cppclient /cppclient
 FROM ubuntu:24.04 AS cppdeps
 RUN apt-get update && apt-get install --no-install-recommends --yes g++ make cmake ninja-build curl ca-certificates \
       nlohmann-json3-dev libcurl4-openssl-dev libssl-dev zlib1g-dev pkg-config tzdata && rm -rf /var/lib/apt/lists/*
+# An extra certificate authority only where the build's network re-signs HTTPS (a proxy): the build secret "ca", if given
+# (as docker/native/Dockerfile's).
+RUN --mount=type=secret,id=ca,required=false if [ -f /run/secrets/ca ]; then cat /run/secrets/ca >> /etc/ssl/certs/ca-certificates.crt; fi
 # libgit2 1.9 (Ubuntu 24.04 has 1.7, which cannot push from a shallow clone: "object not found", every write refused;
 # the bridge keeps a shallow clone of svr-net/eod), HTTPS through OpenSSL, its own HTTP parser and regular expressions
 ARG LIBGIT2_URL=https://github.com/libgit2/libgit2/archive/refs/tags/v1.9.0.tar.gz
