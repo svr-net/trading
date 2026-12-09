@@ -15,7 +15,7 @@
      "hold": 2,
      "openreset": 1,
      "halflife": 60,
-     "downside": 1
+     "recovery": 1
     }
    }
   ],
