@@ -9,7 +9,8 @@
 //                                            session so far (the bridge's 5-minute bars), deciding only that day for
 //                                            these tickers, with the evening's network (--net: saved by the evening's run)
 //   ofm_strategy ... --books DIR             every evening's book of the backtest as the bridge would have had it
-//                                            (DIR/<date>.json, the orders file's form): the replay's (ofm_replay)
+//                                            (DIR/<date>.json, the orders file's form) and its network (<date>.net):
+//                                            the replay's (ofm_replay)
 //   ofm_strategy --list                      the back ends built in
 //   ofm_strategy --synthetic out.csv [--seed n]   a generated market for the checks
 //
@@ -708,7 +709,9 @@ int main(int argc, char** argv) {
     return H > Lw ? V * (H - tk) / (H - Lw) * tk / unit : 0.0;
   };
   // The grids, in the trade's daily volatilities: the buy's limit from the close (and whether it works through the
-  // day after the auction), the take-profit over the close, the stop under it (0: none).
+  // day after the auction); the take-profit over the buy's limit and the stop under it (0: none), the bracket measured
+  // from the price the order is placed at, so every buy risks its own stop's distance (measured from the close, a deep
+  // limit paired with a stop just under it risked next to nothing on paper and won the recovery period's ranking).
   const std::array<double, 10> tE{-1.5, -1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0, 3.0};
   const std::array<double, 8> tA{0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
   const std::array<double, 11> tB{0.0, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0};
@@ -733,7 +736,7 @@ int main(int argc, char** argv) {
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-11";
+    const std::string ver = "tradelv-12";  // 12: the bracket from the buy's limit
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
@@ -794,11 +797,12 @@ int main(int argc, char** argv) {
     // open; else the stop first where a day reached both, unless its real path (lowfirst) says the high came first, then the take-profit (when the value
     // traded over it covers the order); the last session's close otherwise. Only the periods whose last session is at
     // most t (no later data).
-    const auto holdVec = [&](std::size_t q, double c, double s, double E, bool late, std::vector<double>& y, std::vector<double>& y2, std::vector<double>& held) {
+    // lim: the buy's limit, the bracket's base (its take-profit and stop measured from the price the order is placed at)
+    const auto holdVec = [&](std::size_t q, double lim, double s, double E, bool late, std::vector<double>& y, std::vector<double>& y2, std::vector<double>& held) {
       const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i], sl0 = slipAt(q, i);
       for (std::size_t a = 0; a < nA; ++a)
         for (std::size_t b = 0; b < nB; ++b) {
-          const double tk = tA[a] > 0 ? c * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? c * (1 - tB[b] * s) : 0.0;
+          const double tk = tA[a] > 0 ? lim * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? lim * (1 - tB[b] * s) : 0.0;
           const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= o.capital));
           const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || d.highFirst(q, i)));  // the real path's order
           double X = stopped ? std::min(sl, E) * sl0 : tH ? std::max(tk, E) : C, mark = C;
@@ -845,18 +849,15 @@ int main(int argc, char** argv) {
           fc[off / nX + h] += wq;
         }
       };
-      bool base = false;
       for (std::size_t e = 0; e < nEn; ++e) {
         const double lim = c * (1 + tE[e] * s);
+        if (O <= lim) holdVec(q, lim, s, O, false, yB, qB, dB);  // bought in the auction (either mode)
+        else if (Lw <= lim) holdVec(q, lim, s, lim, true, yL, qL, dL);  // all day: bought at its limit once the price came down to it
         for (std::size_t md = 0; md < 2; ++md) {
           const std::size_t off = (md * nEn + e) * nXH;
-          if (O <= lim) {  // bought in the auction
-            if (!base) holdVec(q, c, s, O, false, yB, qB, dB), base = true;
-            add(off, yB, qB, dB);
-          } else if (md == 1 && Lw <= lim) {  // works through the day: bought at its limit once the price came down to it
-            holdVec(q, c, s, lim, true, yL, qL, dL);
-            add(off, yL, qL, dL);
-          }  // else not bought: the day counts as nothing (0)
+          if (O <= lim) add(off, yB, qB, dB);
+          else if (md == 1 && Lw <= lim) add(off, yL, qL, dL);
+          // else not bought: the day counts as nothing (0)
         }
       }
       for (std::size_t h = 0; h < nH; ++h)
@@ -866,16 +867,12 @@ int main(int argc, char** argv) {
     double best = -1e300;
     std::size_t bk = 0;
     for (std::size_t kq = 0; kq < sm.size(); ++kq) {
-      // a stop at or over the buy's limit, or (bought during the day) a take-profit at or under it, would sell at once:
-      // not a choice
-      const std::size_t mq = kq / nXH / nEn, eq = kq / nXH % nEn, hq = kq % nXH / nX, xq = kq % nX, aq = xq / nB, bq = xq % nB;
-      if (tB[bq] > 0 && -tB[bq] >= tE[eq]) continue;
+      const std::size_t hq = kq % nXH / nX, bq = kq % nX % nB;
       // never without a stop, held over the night or not (a position is protected from its fill: without one a trade
       // lost up to 27% overnight in the UK's backtest, and on 8 Dec MOON, bought for the day without one, fell 17% in
-      // its first hour), and at most stopmax daily volatilities under the close
+      // its first hour), and at most stopmax daily volatilities under the buy's limit
       if (!(tB[bq] > 0 && tB[bq] * s0 < 1)) continue;
       if (stopMax > 0 && tB[bq] > stopMax) continue;
-      if (mq == 1 && tA[aq] > 0 && tA[aq] <= tE[eq]) continue;
       if (nh[hq] < 20) continue;
       // the weighted days: their mean over the weights, its error over the effective number of days (equal weights:
       // the plain mean and the days' count)
@@ -888,7 +885,7 @@ int main(int argc, char** argv) {
       double sc = (m - std::sqrt(v / nEff)) / per;
       if (recovery) {  // the recovery period, shortest best (a bracket that gains only)
         if (!(sc > 0)) continue;
-        const double loss = -std::log((1 - tB[bq] * s0) * (1 - stopSlip * s0) / (1 + tE[eq] * s0));
+        const double loss = -std::log((1 - tB[bq] * s0) * (1 - stopSlip * s0));  // the stop's distance under the buy's limit
         sc = -(loss / sc);
         if (sc > best) best = sc, bk = kq;
         continue;
@@ -901,10 +898,10 @@ int main(int argc, char** argv) {
     }
     if (best == -1e300) return out;  // no choice allowed (none with a stop): no trade
     const std::size_t md = bk / nXH / nEn, e = bk / nXH % nEn, hz = bk % nXH / nX, kx = bk % nX, a = kx / nB, b = kx % nB;
-    out[0] = tA[a] > 0 ? c0 * (1 + tA[a] * s0) : 0.0;
-    out[1] = tB[b] > 0 && tB[b] * s0 < 1 ? c0 * (1 - tB[b] * s0) : 0.0;
+    out[3] = c0 * (1 + tE[e] * s0);  // the buy's limit, the bracket's base
+    out[0] = tA[a] > 0 ? out[3] * (1 + tA[a] * s0) : 0.0;
+    out[1] = tB[b] > 0 && tB[b] * s0 < 1 ? out[3] * (1 - tB[b] * s0) : 0.0;
     out[2] = std::expm1(sm[bk] / nw[hz]);
-    out[3] = c0 * (1 + tE[e] * s0);
     out[4] = md == 1 ? 1.0 : 0.0;
     out[5] = double(md), out[6] = double(e), out[7] = double(kx), out[8] = double(hz + 1);
     return out;
@@ -948,7 +945,7 @@ int main(int argc, char** argv) {
       if (O <= lim) E = O, late = false;
       else if (md == 1 && Lw <= lim) E = lim, late = true;
       else continue;  // not bought that day
-      const double tk = tA[a] > 0 ? c * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? c * (1 - tB[b] * s) : 0.0;
+      const double tk = tA[a] > 0 ? lim * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? lim * (1 - tB[b] * s) : 0.0;
       const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= o.capital));
       const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || d.highFirst(q, i)));
       r[1] += 1, r[2] += late ? 0.0 : 1.0;
@@ -1385,7 +1382,10 @@ int main(int argc, char** argv) {
   for (std::size_t t = start; t + 1 < T && !rescan; ++t) {
     decide(t);
     // the evening's book as the bridge would have had it (the calibration's refits left to the backtest's own days)
-    if (!o.books.empty()) writeBook(bookAt(t, false), t, o.books + "/" + d.days[t] + ".json");
+    if (!o.books.empty()) {  // and its network (the replay's rescans shape with that evening's, as the bridge's do)
+      writeBook(bookAt(t, false), t, o.books + "/" + d.days[t] + ".json");
+      net.save(o.books + "/" + d.days[t] + ".net");
+    }
     const std::size_t u = t + 1;
     double day = 0, dayCost = 0;  // dayCost: the day's round trips (netrec: every trade's; else the buy-backs' only)
     std::vector<std::size_t> done;
