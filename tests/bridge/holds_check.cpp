@@ -347,6 +347,36 @@ static std::string closeOrdersRefused() {
 
 // 8 Dec, MOON: a day's trade bought without a stop, already 15% under its price paid: the guard gives it one, the
 // book's median distance under the price now (not under the price paid, which would sell it at once), good for the day.
+// The guard asks IBKR again before it protects: a position whose stop filled after the positions were read gets no new
+// stop (a second stop would sell it again, short; the replay found it: BAMNB, 21 Nov 2025).
+static std::string guardRechecks() {
+  struct Racing : FakeBroker {
+    int asked = 0;
+    bridge::Share share;  // held when the positions were first read, sold by its stop since
+    std::vector<bridge::Position> positions() override { return ++asked == 1 ? std::vector<bridge::Position>{{share, 990, 100}} : FakeBroker::positions(); }
+  };
+  at("Europe/London", 7, 50);
+  Racing b;
+  ojson o = order("XXX", 100, 101, nullptr, 2, 1000, 1000);
+  o["bracketStop"] = 95.0;
+  const fs::path st = dir / "holds-UK-race.json";
+  save(st, ojson::object());
+  run(b, "UK", "place", st, book("uk", 2, 5, ojson::array({o})));
+  b.fill(b.find("XXX", "BUY"), 990, 100.0);
+  b.share = b.find("XXX", "BUY")->share;
+  for (auto* t : b.where([](const T& t) { return t.order.type == "STP"; })) b.fill(t, 990, 95.0);  // its stop sold it
+  ojson s = state(st);
+  s["positions"]["XXX"] = {{"conId", s["pending"]["XXX"]["conId"]}, {"qty", 990}, {"entry", 100.0}, {"since", TODAY}, {"closes", 0}, {"days", 2}, {"bracketStop", 95.0}};
+  s["pending"] = ojson::object();
+  save(st, s);
+  at("Europe/London", 9, 0);
+  b.asked = 0;
+  const std::string prot = run(b, "UK", "protect", st, ojson());
+  check(b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.type == "STP" && t.status != "Filled"; }).empty() && !contains(prot, "placed again"),
+        "a position sold since the positions were read: no new stop: " + prot);
+  return prot;
+}
+
 static std::string noStopGuarded() {
   at("Europe/London", 7, 50);
   FakeBroker b;
@@ -581,6 +611,7 @@ int main() {
   show(ukNoPrice(), "UK without IBKR's price: the buy skipped with its reason; OK");
   show(holdBook(), "hold book: bought in the opening auction only; offered at each close at or above its exit level; sold at any price on its last day; OK");
   show(todayNoStop(), "never without a stop: a buy of today found without one at a check, 15% down, given one under the price now with its take-profit, one cancelling the other, once; OK");
+  show(guardRechecks(), "the guard asks IBKR again before it protects: a position its stop sold since gets no second stop; OK");
   show(noStopGuarded(), "never without a stop: a day's trade bought without one, already 15% down, given one under the price now, for the day; OK");
   show(strategyBook(), "strategy book: held with no exit level; OK");
   show(euBook(), "Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");

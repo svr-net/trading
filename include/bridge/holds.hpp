@@ -599,6 +599,11 @@ class Holds {
         if (o.type == "STP") hasStop = true;
       }
       if (hasTake && hasStop && added.empty()) continue;
+      // still held now (IBKR asked again): a stop that filled since the positions were read leaves nothing to protect,
+      // and a new stop on it would sell a second time, short (the replay found it: BAMNB, 21 Nov 2025)
+      bool still = false;
+      for (const auto& q : ib_.positions()) still = still || (q.share.symbol == sym && q.qty > 0);
+      if (!still) continue;
       cancelStops(sym);
       const std::string tif = days <= 1 ? "DAY" : "GTC";
       const Share c = ib_.exitShare(p.share);
