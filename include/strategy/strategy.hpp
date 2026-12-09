@@ -24,6 +24,10 @@ struct Data {
   std::size_t T = 0, N = 0;
   std::vector<std::string> days, tickers;
   std::vector<double> O, H, L, C, V;  // the bars (NaN: no bar), row-major [day * N + share]
+  std::vector<double> LF;             // the day's low before its high (1), after it (0), unknown (NaN): its real path
+  // a day whose high came before its low (its 5-minute bars say so): a stop and a take-profit both reached, the
+  // take-profit first
+  bool highFirst(std::size_t t, std::size_t i) const { return !LF.empty() && LF[t * N + i] == 0.0; }
   std::vector<double> Cf;             // the close carried forward over a few missing bars (the signals' price)
   std::vector<double> ret;            // the day's log return of Cf (NaN before a share's first bar)
   std::vector<double> sigma;          // the daily volatility: 60 sessions of ret

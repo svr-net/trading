@@ -60,7 +60,7 @@ using strat::kNaN;
 namespace {
 
 struct Options {
-  std::string csv, market = "UK", backend, stampFree, venues, jsonOut, ordersOut, traceOut, synthetic;
+  std::string csv, market = "UK", backend, stampFree, venues, jsonOut, ordersOut, traceOut, synthetic, spreads;
   std::map<std::string, double> params;
   double capital = 5000, advShare = 0.01, minOrder = 500;
   std::size_t slots = 5, roll = 5;
@@ -94,6 +94,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--slots") o.slots = std::size_t(std::max(1, std::atoi(next().c_str())));
     else if (a == "--stamp-free") o.stampFree = next();
     else if (a == "--venues") o.venues = next();
+    else if (a == "--spreads") o.spreads = next();
     else if (a == "--pricing") o.tiered = next() == "tiered";
     else if (a == "--adv-share") o.advShare = std::atof(next().c_str());
     else if (a == "--roll") o.roll = std::size_t(std::atoi(next().c_str()));
@@ -111,7 +112,7 @@ Options parse(int argc, char** argv) {
 // ---------------------------------------------------------------------------------------------------------
 // The data: date,ticker,open,high,low,close,volume (a header naming the columns, any order).
 
-struct Bar { std::uint32_t d, i; double o, h, l, c, v; };
+struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf; };  // lf: the day's low before its high (1), after it (0), unknown (NaN)
 
 struct Raw {
   std::vector<std::string> days, tickers;
@@ -132,7 +133,7 @@ std::string slurp(const std::string& path) {
 Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
   std::string text = slurp(path);
   text.push_back('\n');
-  int col[7] = {0, 1, 2, 3, 4, 5, 6};
+  int col[8] = {0, 1, 2, 3, 4, 5, 6, -1};
   std::size_t body = 0;
   {  // the header: which column is which
     const std::size_t e = text.find('\n');
@@ -145,8 +146,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
       if (c == std::string::npos) break;
       a = c + 1;
     }
-    const char* want[7] = {"date", "ticker", "open", "high", "low", "close", "volume"};
-    for (int k = 0; k < 7; ++k)
+    // lowfirst (optional): which of the day's low and high came first, from its 5-minute bars (the scan's)
+    const char* want[8] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst"};
+    for (int k = 0; k < 8; ++k)
       for (std::size_t j = 0; j < names.size(); ++j)
         if (names[j] == want[k]) col[k] = int(j);
     body = e + 1;
@@ -197,8 +199,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
         if (di.second) out.days.push_back(day);
         auto ti = tIx.emplace(tk, std::uint32_t(out.tickers.size()));
         if (ti.second) out.tickers.push_back(tk);
+        const bool hasLf = col[7] >= 0 && col[7] < int(nf) && fe[col[7]] > f[col[7]];
         Bar bar{di.first->second, ti.first->second, num(f[col[2]], fe[col[2]]), num(f[col[3]], fe[col[3]]), num(f[col[4]], fe[col[4]]),
-                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]])};
+                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN};
         if (bar.o > 0 && bar.h > 0 && bar.l > 0 && bar.c > 0 && bar.h >= bar.l) out.bars.push_back(bar);
       }
     }
@@ -239,10 +242,10 @@ void toPanel(const Raw& r, strat::Data& d) {
   for (std::uint32_t k = 0; k < tOrd.size(); ++k) tAt[tOrd[k]] = k, d.tickers.push_back(r.tickers[tOrd[k]]);
   d.T = d.days.size(), d.N = d.tickers.size();
   const std::size_t n = d.T * d.N;
-  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN);
+  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN);
   for (const auto& b : r.bars) {
     const std::size_t k = std::size_t(dAt[b.d]) * d.N + tAt[b.i];
-    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v;
+    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf;
   }
 }
 
@@ -322,6 +325,8 @@ struct Costs {
   bool tiered = false;
   std::set<std::string> stampFree;
   std::map<std::string, std::vector<double>> venue;  // amount, rate, minimum, fee, tax on buying, tax both sides, tax on buying held
+  std::map<std::string, double> spread;  // each share's quoted spread measured at IBKR (its median over the session, a fraction)
+  double spreadOther = 0;                // a share not measured: the measured shares' median
 
   const std::vector<double>* venueOf(const std::string& t) const {
     const auto k = t.find(':');
@@ -360,7 +365,9 @@ struct Costs {
   }
   // The round trip as a share of the order's value; price in the currency (not pence).
   double roundTrip(double value, const std::string& t, double price) const {
-    return value > 0 ? (2 * commission(value, t, price) + saleFees(value, price)) / value + buyTax(t) : 0.0;
+    // the spread crossed once over the round trip (half buying at the ask, half selling at the bid)
+    const auto sp = spread.find(t);
+    return value > 0 ? (2 * commission(value, t, price) + saleFees(value, price)) / value + buyTax(t) + (sp != spread.end() ? sp->second : spreadOther) : 0.0;
   }
 };
 
@@ -606,6 +613,31 @@ int main(int argc, char** argv) {
       if (!l.empty() && l[0] != '#') costs.stampFree.insert(l.substr(0, c));
     }
   }
+  if (!o.spreads.empty()) {  // --spreads DIR: the store's spreads/<MARKET>/<yyyy-mm>.csv (date,ticker,open,day,bars)
+    std::map<std::string, std::vector<double>> got;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(o.spreads, ec)) {
+      std::ifstream f(e.path());
+      std::string l;
+      std::getline(f, l);
+      while (std::getline(f, l)) {
+        const auto c1 = l.find(','), c2 = l.find(',', c1 + 1), c3 = l.find(',', c2 + 1), c4 = l.find(',', c3 + 1);
+        if (c3 == std::string::npos) continue;
+        const double v = std::atof(l.substr(c3 + 1, c4 == std::string::npos ? std::string::npos : c4 - c3 - 1).c_str());
+        if (v > 0) got[l.substr(c1 + 1, c2 - c1 - 1)].push_back(v);
+      }
+    }
+    std::vector<double> all;
+    for (auto& [t, v] : got) {
+      std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
+      costs.spread[t] = v[v.size() / 2], all.push_back(v[v.size() / 2]);
+    }
+    if (!all.empty()) {
+      std::nth_element(all.begin(), all.begin() + long(all.size() / 2), all.end());
+      costs.spreadOther = all[all.size() / 2];
+    }
+    std::printf("strategy: the quoted spreads of %zu shares measured at IBKR (the others at their median, %.3f%%), in every round trip\n", all.size(), 100 * costs.spreadOther);
+  }
   if (!o.venues.empty()) {
     std::ifstream f(o.venues);
     for (std::string l; std::getline(f, l);) {
@@ -729,7 +761,7 @@ int main(int argc, char** argv) {
     // Every (take, stop) bought on day q at E (late: during the day, under the open), held 1 to holdN sessions under
     // the bracket fixed at its buy (y: the holding periods one after another, each the result once sold): a later
     // session's open through the stop sells at the open (with the stop's slip), its open over the take-profit at the
-    // open; else the stop first (a daily bar does not say which came first), then the take-profit (when the value
+    // open; else the stop first where a day reached both, unless its real path (lowfirst) says the high came first, then the take-profit (when the value
     // traded over it covers the order); the last session's close otherwise. Only the periods whose last session is at
     // most t (no later data).
     const auto holdVec = [&](std::size_t q, double c, double s, double E, bool late, std::vector<double>& y, std::vector<double>& y2, std::vector<double>& held) {
@@ -738,7 +770,7 @@ int main(int argc, char** argv) {
         for (std::size_t b = 0; b < nB; ++b) {
           const double tk = tA[a] > 0 ? c * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? c * (1 - tB[b] * s) : 0.0;
           const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= o.capital));
-          const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && O >= tk);
+          const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || d.highFirst(q, i)));  // the real path's order
           double X = stopped ? std::min(sl, E) * sl0 : tH ? std::max(tk, E) : C, mark = C;
           bool open = !stopped && !tH;
           std::size_t j = q;
@@ -752,7 +784,7 @@ int main(int argc, char** argv) {
               const double sj = slipAt(j, i);
               if (sl > 0 && Oj <= sl) X = Oj * sj, open = false;
               else if (tk > 0 && Oj >= tk) X = Oj, open = false;
-              else if (sl > 0 && Lj <= sl) X = sl * sj, open = false;
+              else if (sl > 0 && Lj <= sl && !(tk > 0 && Hj >= tk && valueOver(j, i, tk) >= o.capital && d.highFirst(j, i))) X = sl * sj, open = false;
               else if (tk > 0 && Hj >= tk && valueOver(j, i, tk) >= o.capital) X = tk, open = false;
               else mark = Cj;
             }
@@ -874,7 +906,7 @@ int main(int argc, char** argv) {
           const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i];
           if (!(O > 0 && H > 0 && Lw > 0 && C > 0)) continue;
           const double h = oj * H / O, l = oj * Lw / O, cl = oj * C / O;
-          const double X = sl > 0 && l <= sl ? sl * sj : tk > 0 && h >= tk ? tk : cl;
+          const double X = sl > 0 && l <= sl && !(tk > 0 && h >= tk && d.highFirst(q, i)) ? sl * sj : tk > 0 && h >= tk ? tk : cl;
           sum += X / oj - 1, n += 1;
         }
         if (n >= 20 && sum / n >= 0) out.first = std::min(out.first, oj), out.second = std::max(out.second, oj);
@@ -910,7 +942,7 @@ int main(int argc, char** argv) {
       else continue;  // not bought that day
       const double tk = tA[a] > 0 ? c * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? c * (1 - tB[b] * s) : 0.0;
       const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= o.capital));
-      const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && O >= tk);
+      const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || d.highFirst(q, i)));
       r[1] += 1, r[2] += late ? 0.0 : 1.0;
       const auto add = [&](double w, double ret, bool isTake, bool isStop) {
         r[3] += isTake ? w : 0.0, r[4] += isStop ? w : 0.0;
@@ -972,7 +1004,7 @@ int main(int argc, char** argv) {
     const bool sH = sl > 0 && Lw > 0 && Lw <= sl;
     bool tH = tk > 0 && (late ? tk > E && C >= tk : d.H[u * N + i] >= tk);
     if (tH && valueOver(u, i, tk) < value && !(O >= tk)) { tH = false; ++nTakeThin; }
-    const bool stopped = sH && !(tH && O >= tk);
+    const bool stopped = sH && !(tH && (O >= tk || (!late && d.highFirst(u, i))));
     const double X = stopped ? std::min(sl, E) * slipAt(u, i) : tH ? std::max(tk, E) : C;
     return X / E - 1;
   };
@@ -1221,7 +1253,7 @@ int main(int argc, char** argv) {
         if (c.sl > 0 && Oj <= c.sl) X = Oj * sj, out = hit = true;
         else if (c.tk > 0 && Oj >= c.tk) X = Oj, out = true;
         else if (openReset && !keepsAt(r.t, i, u - 1, Oj)) X = Oj, out = true, ++nOpenExits;  // the reset at the open (the range of the evening before): sold
-        else if (c.sl > 0 && Lj <= c.sl) X = c.sl * sj, out = hit = true;
+        else if (c.sl > 0 && Lj <= c.sl && !(c.tk > 0 && Hj >= c.tk && valueOver(u, i, c.tk) >= o.capital && d.highFirst(u, i))) X = c.sl * sj, out = hit = true;
         else if (c.tk > 0 && Hj >= c.tk && valueOver(u, i, c.tk) >= o.capital) X = c.tk, out = true;
       }
       if (!out && c.left <= 1) X = Cj > 0 ? Cj : c.mark, out = true;

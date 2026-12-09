@@ -1609,6 +1609,85 @@ int cmdDip(const std::vector<std::string>& a) {
   return 0;
 }
 
+// The daily bars' real paths (the engine's lowfirst column): for each day of STOCKS (date,ticker,open,high,low,close,
+// volume) whether its low came before its high, from the share's 5-minute bars in INTRADAY (<EXCHANGE>/<SYMBOL>/
+// <yyyy-mm>.json; the ticker's own exchange, else the market's): 1 low first, 0 high first, empty where not known (no
+// bars, or both in one 5-minute bar). The engine's learning, backtest and simulation then take a day that reached a
+// stop and a take-profit in its real order instead of the stop first. STOCKS rewritten in place.
+//   lowfirst STOCKS INTRADAY MARKET
+int cmdLowFirst(const std::vector<std::string>& a) {
+  if (a.size() < 4) die("lowfirst STOCKS INTRADAY MARKET");
+  const std::string path = a[1], ix = a[2], market = a[3];
+  const std::map<std::string, std::vector<std::string>> exchanges{
+      {"UK", {"LSE"}}, {"EU", {"AMS", "PAR", "BRU"}}, {"US", {"NASDAQ", "NYSE"}}, {"APAC", {"ASX", "SGX"}}, {"INDEX", {"INDEX", "EUREX"}}};
+  const std::vector<std::string> mine = exchanges.count(market) ? exchanges.at(market) : std::vector<std::string>{};
+  std::istringstream in(readFile(path));
+  std::string header;
+  std::getline(in, header);
+  if (!header.empty() && header.back() == '\r') header.pop_back();
+  const bool had = header.find(",lowfirst") != std::string::npos;
+  // a share's months (its folder found once), each month's days: the bar index of its low and of its high
+  std::map<std::string, fs::path> dirOf;
+  std::map<std::pair<std::string, std::string>, std::map<std::string, int>> monthOf;  // (symbol, yyyy-mm) -> date -> lowfirst
+  const auto folder = [&](const std::string& ticker) -> fs::path {
+    if (const auto it = dirOf.find(ticker); it != dirOf.end()) return it->second;
+    std::string sym = ticker.substr(ticker.find(':') == std::string::npos ? 0 : ticker.find(':') + 1);
+    std::replace(sym.begin(), sym.end(), ' ', '.');
+    std::vector<std::string> tries;
+    if (ticker.find(':') != std::string::npos) tries.push_back(ticker.substr(0, ticker.find(':')));
+    for (const auto& e : mine) tries.push_back(e);
+    fs::path got;
+    for (const auto& e : tries)
+      if (fs::exists(fs::path(ix) / e / sym)) {
+        got = fs::path(ix) / e / sym;
+        break;
+      }
+    return dirOf[ticker] = got;
+  };
+  std::string out = (had ? header : header + ",lowfirst") + "\n";
+  std::size_t rows = 0, known = 0;
+  for (std::string l; std::getline(in, l);) {
+    if (!l.empty() && l.back() == '\r') l.pop_back();
+    if (l.empty()) continue;
+    if (had) l = l.substr(0, l.rfind(','));
+    ++rows;
+    const auto c1 = l.find(','), c2 = l.find(',', c1 + 1);
+    std::string lf;
+    if (c1 != std::string::npos && c2 != std::string::npos) {
+      const std::string date = l.substr(0, std::min<std::size_t>(10, c1)), ticker = l.substr(c1 + 1, c2 - c1 - 1);
+      const fs::path dir = folder(ticker);
+      if (!dir.empty() && date.size() >= 7) {
+        auto& m = monthOf[{dir.string(), date.substr(0, 7)}];
+        if (m.empty()) {
+          m[""] = -1;  // read once
+          ojson j;
+          if (tryOJson((dir / (date.substr(0, 7) + ".json")).string(), j) && j.contains("days") && j["days"].is_object())
+            for (auto& [day, bars] : j["days"].items()) {
+              int lo = -1, hi = -1;
+              double L = 1e300, H = -1e300;
+              int k = 0;
+              std::vector<std::pair<std::string, std::pair<double, double>>> v;
+              for (const auto& b : bars)
+                if (b.is_array() && b.size() >= 3 && b[1].is_number() && b[2].is_number()) v.push_back({b[0].get<std::string>(), {b[1].get<double>(), b[2].get<double>()}});
+              std::sort(v.begin(), v.end());
+              for (const auto& [tm, hl] : v) {
+                if (hl.first > H) H = hl.first, hi = k;
+                if (hl.second < L) L = hl.second, lo = k;
+                ++k;
+              }
+              m[day] = lo < 0 || hi < 0 || lo == hi ? -1 : lo < hi ? 1 : 0;
+            }
+        }
+        if (const auto it = m.find(date); it != m.end() && it->second >= 0) lf = std::to_string(it->second), ++known;
+      }
+    }
+    out += l + "," + lf + "\n";
+  }
+  writeFile(path, out);
+  std::printf("lowfirst %s: %zu of %zu days with their real order from the 5-minute bars (%.0f%%)\n", market.c_str(), known, rows, rows ? 100.0 * double(known) / double(rows) : 0.0);
+  return 0;
+}
+
 int cmdTest() {
   std::mt19937_64 rng(3);
   std::normal_distribution<double> z(0, 1);
@@ -1831,6 +1910,7 @@ int main(int argc, char** argv) {
     if (a[0] == "desk") return cmdDesk(a);
     if (a[0] == "charts") return cmdCharts(a);
     if (a[0] == "dip") return cmdDip(a);
+    if (a[0] == "lowfirst") return cmdLowFirst(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());

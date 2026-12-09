@@ -117,7 +117,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
       else return 0.0;
       in = true;
       const bool tH = tk > 0 && (late ? tk > E && c >= tk : h >= tk);
-      const bool stopped = sl > 0 && l <= sl && !(tH && !late && o >= tk);
+      const bool stopped = sl > 0 && l <= sl && !(tH && !late && (o >= tk || d.highFirst(q, i)));
       X = stopped ? std::min(sl, E) * ord.slip : tH ? std::max(tk, E) : c, mark = c;
       open = !stopped && !tH;
       if (!open || kq >= ord.hold) break;
@@ -125,7 +125,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     }
     if (sl > 0 && o <= sl) X = o * ord.slip, open = false;
     else if (tk > 0 && o >= tk) X = o, open = false;
-    else if (sl > 0 && l <= sl) X = sl * ord.slip, open = false;
+    else if (sl > 0 && l <= sl && !(tk > 0 && h >= tk && d.highFirst(q, i))) X = sl * ord.slip, open = false;
     else if (tk > 0 && h >= tk) X = tk, open = false;
     else mark = c;
     if (!open || kq >= ord.hold) break;
