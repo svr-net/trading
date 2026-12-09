@@ -116,6 +116,7 @@ class Sim : public bridge::Broker {
   double referenceClose(const bridge::Share& s) override { return closeOf.count(s.symbol) ? closeOf.at(s.symbol) : NAN; }
   double floorPrice(const bridge::Share&) override { return NAN; }
   std::vector<bridge::Position> positions() override {
+    advance();  // what IBKR holds now: every fill up to the clock first (else a stop filled since reads as still held)
     std::map<std::string, std::pair<double, double>> q;  // qty, cost
     for (const auto& f : fillList) {
       auto& x = q[f.share.symbol];
@@ -388,7 +389,8 @@ int main(int argc, char** argv) {
     bridge::Holds h(sim, market, action, state, capital, sim.day);
     if (!rescanArgs.empty() && action == "protect" && (minute - open) % every == 0)
       h.setRescan([&](const bridge::rescan::Bars& b) { return bridge::rescan::run(market, sim.day, b); });
-    h.run(bk);
+    const std::string last = h.run(bk);
+    if (std::getenv("OFM_REPLAY_LOG") && !h.lines().empty()) std::cerr << sim.day << " " << minute / 60 << ":" << minute % 60 << " " << last << "\n";
   };
   for (std::size_t x = 1; x < days.size(); ++x) {
     const std::string& d = days[x];
@@ -417,6 +419,10 @@ int main(int argc, char** argv) {
     const double now = total + sim.cash / (market == "UK" ? 100.0 : 1.0) + held;
     daily.push_back({d, now / value - 1}), value = now, ++sessions;
   }
+  if (std::getenv("OFM_REPLAY_LOG"))
+    for (const auto& t : sim.trades)
+      std::cerr << "order " << t->id << " " << t->share.symbol << " " << t->order.action << " " << t->order.type << " " << t->order.qty << " lim " << t->order.limit << " aux "
+                << t->order.aux << " " << t->order.tif << " parent " << t->order.parentId << " oca " << t->order.ocaGroup << " " << t->order.ref << " " << t->status << " filled " << t->filled << "\n";
   fs::remove(state);
   const auto stats = [&](std::size_t a0, std::size_t a1) {
     double s = 0, s2 = 0, lg = 0;
