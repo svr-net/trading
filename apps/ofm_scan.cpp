@@ -256,6 +256,27 @@ std::map<std::string, double> fxRates(const std::string& path) {  // each curren
 // The intraday rule (include/scan/intraday.hpp): the budget run's trades (X_TRADELOG) replayed on their day's 5-minute
 // bars from the store (OFM_INTRADAY, data/intraday: the market's exchanges of svr-net/eod-intraday, <EXCHANGE>/<SYMBOL>/<yyyy-mm>.json), the rule learnt
 // walk-forward; its record out of sample beside the fixed bracket's. The bridge's 5-minute checks apply it.
+// A market without 5-minute bars (INDEX) learns no rule of its own: it takes the rule another market learnt on the most
+// real trades (the published books), so no position is left on an unchanged bracket; with none learnt anywhere, the
+// unchanged bracket remains
+ojson borrowedRule(const std::string& market, std::vector<std::string>& lines) {
+  ojson best;
+  std::string from;
+  std::error_code ec;
+  for (const auto& e : std::filesystem::directory_iterator("data/eoddata/orders", ec)) {
+    const std::string m = e.path().stem().string();
+    if (m == market || e.path().extension() != ".json") continue;
+    const auto j = ojson::parse(readFile(e.path().string()), nullptr, false);
+    if (j.is_discarded() || !j.contains("intraday") || !j["intraday"].is_object() || j["intraday"].value("trades", 0) <= 0) continue;
+    if (best.is_null() || j["intraday"].value("trades", 0) > best.value("trades", 0)) best = j["intraday"], from = m;
+  }
+  if (best.is_null()) return ojson(intraday::Rule{}.json());
+  best["borrowed"] = from;
+  lines.push_back("intraday " + market + ": no 5-minute bars of its own, the rule learnt in " + from + " on " +
+                  std::to_string(best.value("trades", 0)) + " trades: " + best.value("name", std::string()));
+  return best;
+}
+
 ojson intradayRule(const std::string& market, const std::string& tradeLog, const std::string& csvPath, std::vector<std::string>& lines, bool recovery = false) {
   std::map<std::string, std::vector<std::string>> days;
   std::map<std::pair<std::string, std::string>, double> closeOf;
@@ -1020,7 +1041,7 @@ int cmdRun(const std::vector<std::string>& args) {
     // the market's recovery (config/markets.json): the 5-minute rule chosen by its recovery period as the brackets are
     const bool recov = s.contains("params") && s["params"].value("recovery", 0.0) > 0;
     const ojson rule = cv != model.end() && cv + 1 != model.end() ? intradayRule(market, "data/budget/trades-" + K + ".csv", *(cv + 1), il, recov) : ojson();
-    book["intraday"] = rule.is_null() ? ojson(intraday::Rule{}.json()) : rule;
+    book["intraday"] = rule.is_null() ? borrowedRule(market, il) : rule;
     // the daily bars' backtest assumes the day's path; the real 5-minute bars say what the trades made: a market whose
     // trades lose there after costs (50 or more replayed) places nothing
     if (!rule.is_null() && rule.value("trades", 0) >= 50 && rule.contains("outOfSample") && rule["outOfSample"].value("fixed", 0.0) <= 0 && book.contains("orders") && !book["orders"].empty()) {
