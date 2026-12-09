@@ -102,7 +102,7 @@
      "minvalue": 100000,
      "hold": 2,
      "openreset": 1,
-     "downside": 1
+     "recovery": 1
     }
    }
   ]
