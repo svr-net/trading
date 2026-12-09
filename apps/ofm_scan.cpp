@@ -53,6 +53,11 @@ const double MIN_ORDER = 500.0;  // the strategy engine's smallest order, in the
 const std::size_t SPLIT_WINDOW = 250;  // the split's memory: a year of after-cost daily results (20 sessions until 1 Dec 2026:
                                        // a Sharpe from 20 days is noise, and a weak month shut out the one market with an edge)
 const double HALF_LIFE = 60;           // a day this many sessions old counts half as much as the last
+// The paper account's own days in a market's record (the split's): blended in at n / (n + LIVE_CREDIBILITY) for n days
+// of them (half after 20 days, most after a few months); the reports from LIVE_FROM on (before it they left the
+// multi-day book's trades out, every day empty).
+const double LIVE_CREDIBILITY = 20;
+const std::string LIVE_FROM = "2026-12-08";
 const std::map<std::string, std::string> CURRENCY{{"UK", "GBP"}, {"EU", "EUR"}, {"US", "USD"}, {"APAC", "AUD"}, {"INDEX", "EUR"}, {"FOREX", "USD"}};
 
 [[noreturn]] void die(const std::string& why, int code = 1) {
@@ -354,6 +359,53 @@ Record daysOf(const std::string& path) {  // a run's daily results (X_TRADELOG.d
     if (c.size() >= 2) out[c[0]] = std::atof(c[1].c_str());
   }
   return out;
+}
+
+// The paper account's daily results in a market from the bridge's reports (its history's "result" records, JSON
+// lines): a day's result the sum of its trades' returns over the book's slots (each trade a slot of the money), the
+// latest report of a day kept; trades not sold yet (no return) count nothing.
+Record liveDays(const std::string& history, const std::string& market, int slots) {
+  Record out;
+  std::istringstream in(history);
+  for (std::string l; std::getline(in, l);) {
+    ojson r;
+    try {
+      r = ojson::parse(l);
+    } catch (...) {
+      continue;
+    }
+    if (!r.is_object() || r.value("kind", std::string()) != "result" || r.value("market", std::string()) != market) continue;
+    const std::string d = r.value("date", std::string());
+    if (d < LIVE_FROM || !r.contains("trades") || !r["trades"].is_array()) continue;
+    double sum = 0;
+    for (const auto& t : r["trades"])
+      if (t.contains("ret") && t["ret"].is_number()) sum += t["ret"].get<double>();
+    out[d] = sum / double(std::max(1, slots));
+  }
+  return out;
+}
+
+// A market's record with its live days blended in (n / (n + LIVE_CREDIBILITY) of each live day the account's own).
+Record blendLive(Record record, const Record& live) {
+  const double w = double(live.size()) / (double(live.size()) + LIVE_CREDIBILITY);
+  for (const auto& [d, v] : live) record[d] = record.count(d) ? (1 - w) * record[d] + w * v : v;
+  return record;
+}
+
+// The split's shares a market cannot use (its share of the account under one order for each slot of its smallest
+// book) given to the others in proportion; need: each market's least usable share.
+std::map<std::string, double> moveIdle(std::map<std::string, double> alloc, const std::map<std::string, double>& need) {
+  for (bool moved = true; moved;) {
+    moved = false;
+    double idle = 0, rest = 0;
+    for (auto& [m, v] : alloc)
+      if (v > 0 && need.count(m) && v < need.at(m)) idle += v, v = 0, moved = true;
+    if (!moved) break;
+    for (const auto& [m, v] : alloc) rest += v;
+    if (rest <= 0) break;
+    for (auto& [m, v] : alloc) v += idle * v / rest;
+  }
+  return alloc;
 }
 
 struct Choice {
@@ -703,6 +755,18 @@ int cmdRun(const std::vector<std::string>& args) {
   const double runTotal = total;
   Record record;  // the last year's daily results of the choice, before costs (the split's record)
   for (std::size_t i = days.size() > 250 ? days.size() - 250 : 0; i < days.size(); ++i) record[days[i]] = ch.meta[i];
+  {  // the paper account's own days blended in (the bridge's reports, the store's bridge history)
+    std::string hist;
+    ojson st;
+    if (tryOJson("data/eoddata/bridge/state.json", st) && st.contains("files") && st["files"].contains("history.jsonl") && st["files"]["history.jsonl"].is_string())
+      hist = st["files"]["history.jsonl"].get<std::string>();
+    const Record live = liveDays(hist, market, nxt);
+    if (!live.empty()) {
+      record = blendLive(record, live);
+      std::cout << "budget:   " << live.size() << " days of the paper account's own results blended into the split's record ("
+                << f("%.0f", 100 * double(live.size()) / (double(live.size()) + LIVE_CREDIBILITY)) << "%)\n";
+    }
+  }
   const std::vector<double> lastMeta(ch.meta.end() - long(std::min<std::size_t>(SPLIT_WINDOW, ch.meta.size())), ch.meta.end());
   const double score = shrunk(lastMeta, HALF_LIFE);
   const auto [outlook, fexp, fdel] = forwardOf("data/budget/orders-" + std::to_string(nxt) + ".json", "data/budget/trades-" + std::to_string(nxt) + ".csv",
@@ -731,6 +795,17 @@ int cmdRun(const std::vector<std::string>& args) {
     if (paper && acc.contains("paper_floors") && acc["paper_floors"].is_object())
       for (auto it = acc["paper_floors"].begin(); it != acc["paper_floors"].end(); ++it) floors[it.key()] = it.value().get<double>();
     for (const auto& [m, v] : allocate(recs, acc.value("market_cap", 0.5), floor_, &fwd, 0.5, HALF_LIFE, SPLIT_WINDOW, &floors)) alloc[m] = v * room;
+    {  // a share too small for the market's smallest book (one order a slot) given to the others
+      std::map<std::string, double> need;
+      for (const auto& [m, v] : alloc) {
+        if (!config["markets"].contains(m) || !CURRENCY.count(m) || !rates.count(CURRENCY.at(m))) continue;
+        int least = 0;
+        for (const auto& k : config["markets"][m].value("budget", ojson::object()).value("slots", ojson::array()))
+          if (k.is_number() && k.get<int>() > 0 && (least == 0 || k.get<int>() < least)) least = k.get<int>();
+        if (least > 0 && daily > 0) need[m] = MIN_ORDER * least / (daily * rates.at(CURRENCY.at(m)));
+      }
+      alloc = moveIdle(alloc, need);
+    }
     share = alloc.count(market) ? alloc[market] : 0.0;
     if (!paper) {  // growing only into its part of what is free
       std::vector<std::string> withBudget;
@@ -1675,6 +1750,21 @@ int cmdTest() {
           "desk: a day's rows (the price paid against the model's in the same unit, a share not bought)");
     check(h["EU"]["days"].empty(), "desk: a day without an order or a buy is not shown");
     std::cout << "desk: the history merged by day, newest first, ready to show; OK\n";
+  }
+  {  // the split's own days and its idle shares
+    const std::string hist = R"({"kind":"result","date":"2026-12-05","market":"UK","trades":[]})" "\n"
+                             R"({"kind":"result","date":"2026-12-08","market":"UK","trades":[{"ret":0.02},{"ret":-0.01},{"ret":null}]})" "\n"
+                             R"({"kind":"result","date":"2026-12-08","market":"EU","trades":[{"ret":0.05}]})" "\n"
+                             R"({"kind":"placed","date":"2026-12-09","market":"UK","orders":[]})" "\n";
+    const Record live = liveDays(hist, "UK", 10);
+    check(live.size() == 1 && std::fabs(live.at("2026-12-08") - 0.001) < 1e-12, "split: a live day the trades' returns over the slots, the reports before the fix left out");
+    const Record b = blendLive({{"2026-12-08", 0.011}, {"2026-12-05", 0.004}}, live);
+    const double wLive = 1.0 / 21.0;
+    check(std::fabs(b.at("2026-12-08") - ((1 - wLive) * 0.011 + wLive * 0.001)) < 1e-12 && b.at("2026-12-05") == 0.004, "split: a live day blended in at n / (n + 20)");
+    const auto moved = moveIdle({{"UK", 0.5}, {"EU", 0.3}, {"US", 0.01}, {"INDEX", 0.19}}, {{"US", 0.05}, {"UK", 0.05}, {"EU", 0.05}, {"INDEX", 0.03}});
+    check(moved.at("US") == 0.0 && std::fabs(moved.at("UK") + moved.at("EU") + moved.at("INDEX") - 1.0) < 1e-12 && std::fabs(moved.at("UK") / moved.at("EU") - 0.5 / 0.3) < 1e-9,
+          "split: a share too small for one order a slot given to the others in proportion");
+    std::cout << "split: the paper account's own days blended into each market's record; a share too small for its book given to the others; OK\n";
   }
   {  // the intraday entry's kernel: a dip of 0.5 sigma under the open bought at its level, sold at its take-profit
     dip::Day dd;
