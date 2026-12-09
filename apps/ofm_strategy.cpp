@@ -539,6 +539,11 @@ int main(int argc, char** argv) {
   // stopmax: the furthest a trade's stop may be learnt under the close, in its daily volatilities (0: any of the grid);
   // every trade has a stop
   P.emplace("stopmax", 0.0);
+  // downside: 1 scores each trade's bracket by its record (its mean less its error, a session held) over its downside
+  // deviation (the root mean square of its losing days, after costs, on the share's own replayed days: a deep loss
+  // weighs as its square, so a wide stop is chosen only where the share's days pay for its worst losses); 0: by its
+  // record alone
+  P.emplace("downside", 0.0);
   // staleopen: 1 leaves out a day whose open is exactly the previous close (no known open: not bought, nor learnt
   // from). tradewindow: the sessions each trade's buy and bracket are learnt on.
   P.emplace("staleopen", 0.0), P.emplace("tradewindow", 250.0);
@@ -738,10 +743,12 @@ int main(int argc, char** argv) {
   // before the day loop) and the numbers are the same as one after another.
   struct LvScratch {
     std::vector<double> sm, s2, sd, fc, yB, yL, qB, qL, dB, dL, nh, nw, nw2;
+    std::vector<double> sn;  // downside: the squares of the losing days' results, summed
   };
   const double halfLife = P["halflife"];
   const bool staleOpenLv = P["staleopen"] > 0;
   const double stopMax = P["stopmax"];
+  const bool downside = P["downside"] > 0;
   const auto learnLv = [&](std::size_t t, std::size_t i, LvScratch& w) -> std::array<double, 9> {
     std::array<double, 9> out{0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
     const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
@@ -754,6 +761,8 @@ int main(int argc, char** argv) {
     // filled, one per (mode, limit, holding period): the same for every bracket. y: a day's results, q: their squares.
     auto &sm = w.sm, &s2 = w.s2, &sd = w.sd, &fc = w.fc, &yB = w.yB, &yL = w.yL, &qB = w.qB, &qL = w.qL, &dB = w.dB, &dL = w.dL;
     sm.assign(2 * nEn * nXH, 0.0), s2.assign(2 * nEn * nXH, 0.0), sd.assign(2 * nEn * nXH, 0.0), fc.assign(2 * nEn * nH, 0.0);
+    auto& sn = w.sn;
+    sn.assign(2 * nEn * nXH, 0.0);
     yB.assign(nXH, 0.0), yL.assign(nXH, 0.0), qB.assign(nXH, 0.0), qL.assign(nXH, 0.0), dB.assign(nXH, 1.0), dL.assign(nXH, 1.0);
     auto& nh = w.nh;  // the replayed days each holding period has (its last session at most t)
     auto &nw = w.nw, &nw2 = w.nw2;  // their weights' sum and sum of squares (halflife: the recent days weigh most)
@@ -807,10 +816,11 @@ int main(int argc, char** argv) {
           double* __restrict m1 = &sm[off + h * nX];
           double* __restrict m2 = &s2[off + h * nX];
           double* __restrict md_ = &sd[off + h * nX];
+          double* __restrict mn = &sn[off + h * nX];
           const double* __restrict ya = &y[h * nX];
           const double* __restrict yq = &y2[h * nX];
           const double* __restrict ha = &held[h * nX];
-          for (std::size_t x = 0; x < nX; ++x) m1[x] += wq * ya[x], m2[x] += wq * yq[x], md_[x] += wq * ha[x];
+          for (std::size_t x = 0; x < nX; ++x) m1[x] += wq * ya[x], m2[x] += wq * yq[x], md_[x] += wq * ha[x], mn[x] += wq * (ya[x] < 0 ? yq[x] : 0.0);
           fc[off / nX + h] += wq;
         }
       };
@@ -853,7 +863,12 @@ int main(int argc, char** argv) {
       // trade's sessions on average, 1 when it never filled
       const double nf = fc[kq / nX];
       const double per = nf > 0 ? std::max(1.0, sd[kq] / nf) : 1.0;
-      const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m), sc = (m - std::sqrt(v / nEff)) / per;
+      const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m);
+      double sc = (m - std::sqrt(v / nEff)) / per;
+      if (downside) {  // the record over the downside deviation (only a record that gains is a choice)
+        if (!(sc > 0)) continue;
+        sc /= std::sqrt(std::max(sn[kq] / n, 1e-12));
+      }
       if (sc > best) best = sc, bk = kq;
     }
     if (best == -1e300) return out;  // no choice allowed (none with a stop): no trade
