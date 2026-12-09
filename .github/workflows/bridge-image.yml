@@ -8,6 +8,11 @@ on:
     branches: [main]
     paths:
       - 'apps/ofm_bridge.cpp'
+      # the engine the bridge's 5-minute rescans run (built into the image: the same as the evening scan's)
+      - 'apps/ofm_strategy.cpp'
+      - 'include/strategy/**'
+      - 'backends/**'
+      - 'CMakeLists.txt'
       - 'apps/eod_git.cpp'
       - 'include/eod/**'
       - 'tests/eod/**'
