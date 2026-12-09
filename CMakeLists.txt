@@ -15,7 +15,7 @@ option(OFM_BRIDGE_ONLY "build only the bridge, eod_git and their checks" OFF)
 # back end (backends/*.cpp): a new file in either folder is built in and chosen by name, nothing else changes.
 file(GLOB OFM_BACKENDS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/backends/*.cpp)
 find_package(Threads REQUIRED)
-if(NOT OFM_BRIDGE_ONLY)
+# (the bridge image too: its 5-minute rescans run the engine, include/bridge/rescan.hpp)
 add_executable(ofm_strategy apps/ofm_strategy.cpp ${OFM_BACKENDS})
 target_include_directories(ofm_strategy PRIVATE include)
 target_link_libraries(ofm_strategy PRIVATE Threads::Threads)
@@ -31,8 +31,6 @@ if(NOT MSVC)
   if(OFM_ARCH AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
     target_compile_options(ofm_strategy PRIVATE -march=${OFM_ARCH})
   endif()
-endif()
-
 endif()
 
 # The loaders and the scan (apps/ofm_eod, apps/ofm_scan): the store svr-net/eod through libgit2, the AIM list and
@@ -81,7 +79,7 @@ endif()
 # with its checks against the same stand-in IBKR (tests/bridge/); C++20 for its time zones. Built where nlohmann-json and
 # libgit2 are (its store: include/eod/git.hpp).
 if(nlohmann_json_FOUND AND LIBGIT2_FOUND)
-  foreach(check holds_check steps_check schedule_check recordings_check isolate_check)
+  foreach(check holds_check steps_check schedule_check recordings_check isolate_check rescan_check)
     add_executable(bridge_${check} tests/bridge/${check}.cpp)
     target_include_directories(bridge_${check} PRIVATE include tests)
     target_link_libraries(bridge_${check} PRIVATE nlohmann_json::nlohmann_json PkgConfig::LIBGIT2)

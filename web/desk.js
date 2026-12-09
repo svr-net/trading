@@ -144,7 +144,7 @@ function renderMarket() {
   const t = state.trades[m];
   // the 5-minute checks today (the bridge's count, the last one and its interval)
   const ck = t?.checks;
-  const checks = ck && ck.count ? `checks: ${ck.count} today, the last ${ago(ck.last)}${ck.ok === false ? ' (failed)' : ''}${ck.every ? `, every ${num(ck.every, 1)} min` : ''}` : '';
+  const checks = ck && ck.count ? `checks: ${ck.count} today, the last ${ago(ck.last)}${ck.ok === false ? ' (failed)' : ''}` : '';
   $('mkt-note').textContent = [lastRun ? `last run: ${lastRun.step} ${ago(lastRun.at)}${lastRun.ok ? '' : ' (failed)'}` : '', checks].filter(Boolean).join(' · ');
   table($('today'), [['Share'], ['State'], ['Bought', 'num'], ['Sold', 'num'], ['Held', 'num'], ['P&L', 'num']],
     (t?.shares || []).map((r) => {
@@ -242,16 +242,7 @@ function renderParams(markets, ticker) {
     add('Take-profit at IBKR', h.take ? num(h.take, 3) : 'none');
     add('Stop at IBKR', h.stop ? num(h.stop, 3) : 'none');
   }
-  const r = nx.intraday;
-  if (r && (o || h)) {
-    const parts = [];
-    if (r.cut > 0) parts.push(`sold ${num(r.cut, 1)} σ under the buy`);
-    if (r.takeCap > 0) parts.push(`take-profit at most +${num(r.takeCap, 1)} σ`);
-    if (r.be > 0) parts.push(`stop to the buy from +${num(r.be, 1)} σ`);
-    if (r.trailAt > 0) parts.push(`stop trailed ${num(r.trail, 1)} σ from +${num(r.trailAt, 1)} σ`);
-    add('The checks\' rule (first session)', parts.length ? parts.join('; ') : 'the fixed bracket');
-    add('Checks', 'every 5 minutes at its normal volatility, 2 to 15 as it changes');
-  }
+  if (o || h) add('Checks', 'every 5 minutes: the model run again on the session so far (its buys, brackets and sales)');
   table($('params-trade'), [['Parameter'], ['Value', 'num']], rows, 'Not on the next session\'s list and not held: no trade parameters.');
   const P = nx.params || {};
   table($('params-model'), [['Parameter'], ['Value', 'num']],
