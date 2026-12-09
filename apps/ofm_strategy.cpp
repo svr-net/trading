@@ -8,6 +8,8 @@
 //                                            the 5-minute rescan: the same model on the same data, its last day the
 //                                            session so far (the bridge's 5-minute bars), deciding only that day for
 //                                            these tickers, with the evening's network (--net: saved by the evening's run)
+//   ofm_strategy ... --books DIR             every evening's book of the backtest as the bridge would have had it
+//                                            (DIR/<date>.json, the orders file's form): the replay's (ofm_replay)
 //   ofm_strategy --list                      the back ends built in
 //   ofm_strategy --synthetic out.csv [--seed n]   a generated market for the checks
 //
@@ -66,6 +68,7 @@ namespace {
 struct Options {
   std::string csv, market = "UK", backend, stampFree, venues, jsonOut, ordersOut, traceOut, synthetic, spreads;
   std::string rescan, net;  // --rescan FILE: the 5-minute rescan of these tickers only; --net FILE: the network's weights
+  std::string books;        // --books DIR: every evening's book of the backtest, DIR/<date>.json (the replay's)
   std::map<std::string, double> params;
   double capital = 5000, advShare = 0.01, minOrder = 500;
   std::size_t slots = 5, roll = 5;
@@ -108,6 +111,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--trace") o.traceOut = next();
     else if (a == "--rescan") o.rescan = next();
     else if (a == "--net") o.net = next();
+    else if (a == "--books") o.books = next();
     else if (a == "--synthetic") o.synthetic = next();
     else if (a == "--seed") o.seed = unsigned(std::atoi(next().c_str()));
     else if (a == "--list") o.list = true;
@@ -119,8 +123,8 @@ Options parse(int argc, char** argv) {
 // ---------------------------------------------------------------------------------------------------------
 // The data: date,ticker,open,high,low,close,volume (a header naming the columns, any order).
 
-// lf: the day's low before its high (1), after it (0), unknown (NaN); v5: the value traded in its first 5 minutes (NaN unknown)
-struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf, v5; };
+// lf: the day's low before its high (1), after it (0), unknown (NaN)
+struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf; };
 
 struct Raw {
   std::vector<std::string> days, tickers;
@@ -155,9 +159,8 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
       a = c + 1;
     }
     // lowfirst (optional): which of the day's low and high came first, from its 5-minute bars (the scan's)
-    // val5 (optional): the value traded in the session's first 5 minutes, the opening auction with them (the scan's)
-    const char* want[9] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst", "val5"};
-    for (int k = 0; k < 9; ++k)
+    const char* want[8] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst"};
+    for (int k = 0; k < 8; ++k)
       for (std::size_t j = 0; j < names.size(); ++j)
         if (names[j] == want[k]) col[k] = int(j);
     body = e + 1;
@@ -209,9 +212,8 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
         auto ti = tIx.emplace(tk, std::uint32_t(out.tickers.size()));
         if (ti.second) out.tickers.push_back(tk);
         const bool hasLf = col[7] >= 0 && col[7] < int(nf) && fe[col[7]] > f[col[7]];
-        const bool hasV5 = col[8] >= 0 && col[8] < int(nf) && fe[col[8]] > f[col[8]];
         Bar bar{di.first->second, ti.first->second, num(f[col[2]], fe[col[2]]), num(f[col[3]], fe[col[3]]), num(f[col[4]], fe[col[4]]),
-                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN, hasV5 ? num(f[col[8]], fe[col[8]]) : kNaN};
+                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN};
         if (bar.o > 0 && bar.h > 0 && bar.l > 0 && bar.c > 0 && bar.h >= bar.l) out.bars.push_back(bar);
       }
     }
@@ -252,10 +254,10 @@ void toPanel(const Raw& r, strat::Data& d) {
   for (std::uint32_t k = 0; k < tOrd.size(); ++k) tAt[tOrd[k]] = k, d.tickers.push_back(r.tickers[tOrd[k]]);
   d.T = d.days.size(), d.N = d.tickers.size();
   const std::size_t n = d.T * d.N;
-  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN), d.V5.assign(n, kNaN);
+  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN);
   for (const auto& b : r.bars) {
     const std::size_t k = std::size_t(dAt[b.d]) * d.N + tAt[b.i];
-    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf, d.V5[k] = b.v5;
+    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf;
   }
 }
 
@@ -1240,9 +1242,149 @@ int main(int argc, char** argv) {
     }
     prof.learn = clock() - c0;
   }
+  // ------------------------------------------------------------------ a session's orders
+  // The book the evening of day L publishes (the bridge's orders file): the target's orders with their Monte Carlo
+  // outlook, after costs, those that pay, ranked; the watchlist after them. The same for tonight's orders and, with
+  // --books, every evening of the backtest (the replay's books, ofm_replay).
+  struct Order { std::size_t i, rank; double close, limit, value, gross, fill, cost = 0, net = 0; double p5 = kNaN, p95 = kNaN, pLoss = kNaN; std::array<double, 9> pr{}; double cFill = kNaN, cGain = kNaN, cSig = kNaN; };
+  struct Book {
+    std::vector<Order> orders, final, watch;
+    double mcNext[5] = {kNaN, kNaN, kNaN, kNaN, kNaN};  // the book's Monte Carlo: mean, 5%, 50%, 95%, chance of a loss
+  };
+  const std::size_t kWatchRanks = 40;  // the ranked shares the bridge follows beyond the book (at least)
+  const auto bookAt = [&](std::size_t L, bool refit) {
+    Book bk;
+    auto &orders = bk.orders, &final = bk.final, &watch = bk.watch;
+    double* mcNext = bk.mcNext;
+    if (refit) calibFit(L, rows);  // the signal's chances on every order decided before the last close
+    for (std::size_t rank = 0; rank < target.size(); ++rank) {
+      const std::size_t i = target[rank];
+      Order x{i, rank, d.Cf[L * N + i], 0, 0, learnt.expected(rank), 0, 0, 0};
+      x.limit = tradeLv(L, i)[3];
+      x.value = std::min(o.capital, o.advShare * d.value[L * N + i]);
+      if (!(x.value >= o.minOrder)) continue;
+      orders.push_back(x);
+    }
+    // The Monte Carlo from the last close (a reset on today's real market): each order's expected return over the
+    // horizon (its trade's mean over the paths, after its round trip), its 5% and 95%, its chance of a loss; and the
+    // book's.
+    if (!target.empty()) {
+      std::vector<strat::McOrder> ords;
+      for (std::size_t i : target) ords.push_back(orderOf(L, i));
+      strat::McReset rr;
+      std::vector<double> mu, sc;
+      shapesFor(L, target, mu, sc);
+      strat::mcRun(d, L, target, ords, k, mc, L, *backend, rr, mu, sc);
+      for (auto& x : orders) {
+        const std::size_t j = std::size_t(std::find(target.begin(), target.end(), x.i) - target.begin());
+        std::vector<double> v(rr.share.begin() + long(j * mc.paths), rr.share.begin() + long((j + 1) * mc.paths));
+        double m = 0, loss = 0;
+        for (std::size_t p = 0; p < mc.paths; ++p) m += v[p], loss += v[p] < 0;
+        x.gross = m / double(mc.paths), x.pLoss = loss / double(mc.paths);
+        x.p5 = strat::mcQuantile(v, 0.05), x.p95 = strat::mcQuantile(v, 0.95);
+      }
+      double m = 0, loss = 0;
+      for (double b : rr.book) m += b, loss += b < 0;
+      mcNext[0] = m / double(mc.paths), mcNext[1] = strat::mcQuantile(rr.book, 0.05), mcNext[2] = strat::mcQuantile(rr.book, 0.5),
+      mcNext[3] = strat::mcQuantile(rr.book, 0.95), mcNext[4] = loss / double(mc.paths);
+    }
+    // The list in order of expected return before costs, highest first.
+    std::stable_sort(orders.begin(), orders.end(), [](const Order& a, const Order& b) { return a.gross > b.gross; });
+    // Then, at the end, the broker's costs: off each order's expected return; an order they make a loss is dropped.
+    for (auto x : orders) {
+      x.cost = costs.roundTrip(x.value, d.tickers[x.i], x.close / unit);
+      // the trade's own expected result after its costs, its learnt buy and bracket on the share's replayed days (a day
+      // it would not have filled counting nothing: the chance it fills included): the rule the backtest buys by; its
+      // fill: the share of those days its buy filled; before costs: the round trip added back on the filled ones
+      x.pr = tradeProbs(L, x.i, x.cost);
+      x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
+      x.net = tradeLv(L, x.i)[2];
+      x.gross = x.net + (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
+      {
+        Row q;  // its chances calibrated on the strategy's earlier signals (refit on every order decided before)
+        q.pfB = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN, q.pgB = x.pr[1] > 0 ? x.pr[6] / x.pr[1] : kNaN;
+        q.sigPct = of > 1 ? double(x.rank) / double(of - 1) : 0.0;
+        q.sigZ = sigZof(L, x.i);
+        std::tie(q.sigRun, q.sigDist) = stretchOf(L, x.i);
+        calibrate(q);
+        x.cFill = q.pFill, x.cGain = q.pGain, x.cSig = q.pSig;
+      }
+      if (x.net > 0) final.push_back(x);
+    }
+    // The orders ranked by their expected return after costs (its chance to fill included): the backtests (Nov 2026)
+    // found the likeliest gains the smaller ones, so the chances are shown with each order but do not order them.
+    // recovery: an order's recovery period, the sessions of its expected gain that win back its stop-out; the orders
+    // shortest first (else by the expected return)
+    const auto recoveryOf = [&](const Order& x) {
+      const double st = stopOf(L, x.i), s0 = d.sigma[L * N + x.i], g = std::log1p(x.net) / double(std::max<std::size_t>(1, holdOf(L, x.i)));
+      if (!(st > 0 && x.limit > 0 && g > 0)) return 1e300;
+      return -std::log(st * (1 - stopSlip * (std::isfinite(s0) ? s0 : 0.0)) / x.limit) / g;
+    };
+    const auto byRank = [&](const Order& a, const Order& b) { return recovery ? recoveryOf(a) < recoveryOf(b) : a.net > b.net; };
+    std::stable_sort(final.begin(), final.end(), byRank);
+    std::vector<std::pair<double, std::size_t>> cand;
+    ranked(*strategy, P, L, cand);
+    const std::set<std::size_t> inTarget(target.begin(), target.end());
+    for (std::size_t r = 0; r < cand.size() && r < kWatchRanks; ++r) {
+      const std::size_t i = cand[r].second;
+      if (inTarget.count(i)) continue;
+      Order x{i, r, d.Cf[L * N + i], 0, 0, 0, 0, 0, 0};
+      x.limit = tradeLv(L, i)[3];
+      x.value = std::min(o.capital, o.advShare * d.value[L * N + i]);
+      if (!(x.value >= o.minOrder) || !(x.limit > 0) || (o.capital > 0 && x.limit / unit > o.capital)) continue;
+      x.cost = costs.roundTrip(x.value, d.tickers[i], x.close / unit);
+      x.pr = tradeProbs(L, i, x.cost);
+      x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
+      x.net = tradeLv(L, i)[2];
+      x.gross = x.net + (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
+      if (x.net > 0) watch.push_back(x);
+    }
+    std::stable_sort(watch.begin(), watch.end(), byRank);
+    return bk;
+  };
+  // The book written as the bridge's orders file (prices: the private store only).
+  const auto writeBook = [&](const Book& bk, std::size_t L, const std::string& path) {
+    std::ofstream f(path);
+    const double holdDays = double(mc.horizon);
+    f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << k << ",\"book\":\"hold\",\"days\":" << holdN << ",\"orders\":[";
+    const auto writeOrder = [&](std::size_t q, const Order& x) {
+      const double ifFilled = std::isfinite(x.fill) && x.fill > 0 ? x.net / x.fill : x.net;  // its return once bought
+      f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"close\":" << jnum(x.close) << ",\"entry\":\"open\",\"entryDay\":" << (tradeLv(L, x.i)[4] > 0 ? "true" : "false") << ",\"open\":true,\"limit\":" << jnum(x.limit)
+        << ",\"bracketTake\":" << (takeOf(L, x.i) > 0 ? jnum(takeOf(L, x.i)) : "null") << ",\"bracketStop\":" << (stopOf(L, x.i) > 0 ? jnum(stopOf(L, x.i)) : "null")
+        << ",\"exitAbove\":null,\"days\":" << holdOf(L, x.i) << ",\"holdDays\":" << jnum(holdDays) << ",\"expected\":" << jnum(x.net)
+        << ",\"ifFilled\":" << jnum(ifFilled) << ",\"gross\":" << jnum(x.gross) << ",\"fill\":" << jnum(std::isfinite(x.fill) ? x.fill : 0.0) << ",\"capital\":" << jnum(x.value, "%.2f")
+        << ",\"maxCapital\":" << jnum(o.advShare * d.value[L * N + x.i], "%.2f") << ",\"cost\":" << jnum(x.cost)
+        << ",\"costAmount\":" << jnum(x.cost * x.value, "%.4g") << ",\"stampFree\":" << (costs.stampFree.count(d.tickers[x.i]) ? "true" : "false") << ",\"rank\":" << x.rank + 1
+        << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << "}";
+    };
+    for (std::size_t q = 0; q < bk.final.size(); ++q) writeOrder(q, bk.final[q]);
+    // The watchlist: the ranked shares after the target, each with its own learnt trade (its buy limit, bracket and
+    // holding, as an order's), only those expected to gain after their round trip, best first. Not placed at the open:
+    // the bridge's 5-minute checks buy one once its price comes down to its limit while a slot of the book is free.
+    f << "],\"watch\":[";
+    {
+      for (std::size_t q = 0; q < bk.watch.size(); ++q) writeOrder(q, bk.watch[q]);
+    }
+    f << "],\"technical\":null";
+    // The day's top-ranked shares (the bridge's 5-minute bars and recordings follow them): the orders' rivals by score.
+    f << ",\"candidates\":[";
+    {
+      std::vector<std::pair<double, std::size_t>> cand;
+      ranked(*strategy, P, L, cand);
+      const std::size_t nc = std::min<std::size_t>(cand.size(), std::max(kWatchRanks, bk.final.size()));
+      for (std::size_t r = 0; r < nc; ++r) {
+        const std::size_t i = cand[r].second;
+        f << (r ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"rank\":" << r + 1 << ",\"score\":" << jnum(cand[r].first) << ",\"close\":" << jnum(d.Cf[L * N + i]) << "}";
+      }
+    }
+    f << "]}\n";
+  };
   if (rescan && !o.net.empty()) net.load(o.net);
+  if (!o.books.empty()) std::filesystem::create_directories(o.books);
   for (std::size_t t = start; t + 1 < T && !rescan; ++t) {
     decide(t);
+    // the evening's book as the bridge would have had it (the calibration's refits left to the backtest's own days)
+    if (!o.books.empty()) writeBook(bookAt(t, false), t, o.books + "/" + d.days[t] + ".json");
     const std::size_t u = t + 1;
     double day = 0, dayCost = 0;  // dayCost: the day's round trips (netrec: every trade's; else the buy-backs' only)
     std::vector<std::size_t> done;
@@ -1305,10 +1447,7 @@ int main(int argc, char** argv) {
       if (E > 0 && E < O) ++tradeDayEntries;
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
-        r.frac = fracOf(t, i);
-        // bought in the opening auction (at its price): at most what traded in the first 5 minutes, the auction with them
-        if (E == O && std::isfinite(d.V5[u * N + i]) && o.capital > 0) r.frac = std::min(r.frac, d.V5[u * N + i] / unit / o.capital);
-        r.trip = tripOf(t, i) * r.frac;
+        r.frac = fracOf(t, i), r.trip = tripOf(t, i) * r.frac;
         --free;
         {  // under its bracket, fixed from the decision's close when the order is made (the very prices the bridge places):
           // sold at the first level touched, else at the close of its last session. A day that touched both counts the stop
@@ -1447,80 +1586,11 @@ int main(int argc, char** argv) {
                                        std::sqrt(std::max(1e-30, (mcSxx / mcN - (mcSim / mcN) * (mcSim / mcN)) * (mcSyy / mcN - (mcReal / mcN) * (mcReal / mcN))))
                                  : kNaN;
 
-  // ------------------------------------------------------------------ the next session's orders
-  struct Order { std::size_t i, rank; double close, limit, value, gross, fill, cost = 0, net = 0; double p5 = kNaN, p95 = kNaN, pLoss = kNaN; std::array<double, 9> pr{}; double cFill = kNaN, cGain = kNaN, cSig = kNaN; };
   const std::size_t L = T - 1;
-  std::vector<Order> orders;
-  calibFit(L, rows);  // the signal's chances on every order decided before the last close
-  for (std::size_t rank = 0; rank < target.size(); ++rank) {
-    const std::size_t i = target[rank];
-    Order x{i, rank, d.Cf[L * N + i], 0, 0, learnt.expected(rank), 0, 0, 0};
-    x.limit = tradeLv(L, i)[3];
-    x.value = std::min(o.capital, o.advShare * d.value[L * N + i]);
-    if (!(x.value >= o.minOrder)) continue;
-    orders.push_back(x);
-  }
-  // The Monte Carlo from the last close (a reset on today's real market): each order's expected return over the
-  // horizon (its trade's mean over the paths, after its round trip), its 5% and 95%, its chance of a loss; and the
-  // book's.
-  double mcNext[5] = {kNaN, kNaN, kNaN, kNaN, kNaN};  // mean, 5%, 50%, 95%, chance of a loss
-  if (!target.empty()) {
-    std::vector<strat::McOrder> ords;
-    for (std::size_t i : target) ords.push_back(orderOf(L, i));
-    strat::McReset rr;
-    std::vector<double> mu, sc;
-    shapesFor(L, target, mu, sc);
-    strat::mcRun(d, L, target, ords, k, mc, L, *backend, rr, mu, sc);
-    for (auto& x : orders) {
-      const std::size_t j = std::size_t(std::find(target.begin(), target.end(), x.i) - target.begin());
-      std::vector<double> v(rr.share.begin() + long(j * mc.paths), rr.share.begin() + long((j + 1) * mc.paths));
-      double m = 0, loss = 0;
-      for (std::size_t p = 0; p < mc.paths; ++p) m += v[p], loss += v[p] < 0;
-      x.gross = m / double(mc.paths), x.pLoss = loss / double(mc.paths);
-      x.p5 = strat::mcQuantile(v, 0.05), x.p95 = strat::mcQuantile(v, 0.95);
-    }
-    double m = 0, loss = 0;
-    for (double b : rr.book) m += b, loss += b < 0;
-    mcNext[0] = m / double(mc.paths), mcNext[1] = strat::mcQuantile(rr.book, 0.05), mcNext[2] = strat::mcQuantile(rr.book, 0.5),
-    mcNext[3] = strat::mcQuantile(rr.book, 0.95), mcNext[4] = loss / double(mc.paths);
-  }
-  // The list in order of expected return before costs, highest first.
-  std::stable_sort(orders.begin(), orders.end(), [](const Order& a, const Order& b) { return a.gross > b.gross; });
-  // Then, at the end, the broker's costs: off each order's expected return; an order they make a loss is dropped.
-  std::vector<Order> final;
-  for (auto x : orders) {
-    x.cost = costs.roundTrip(x.value, d.tickers[x.i], x.close / unit);
-    // the trade's own expected result after its costs, its learnt buy and bracket on the share's replayed days (a day
-    // it would not have filled counting nothing: the chance it fills included): the rule the backtest buys by; its
-    // fill: the share of those days its buy filled; before costs: the round trip added back on the filled ones
-    x.pr = tradeProbs(L, x.i, x.cost);
-    x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
-    x.net = tradeLv(L, x.i)[2];
-    x.gross = x.net + (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
-    {
-      Row q;  // its chances calibrated on the strategy's earlier signals (refit on every order decided before)
-      q.pfB = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN, q.pgB = x.pr[1] > 0 ? x.pr[6] / x.pr[1] : kNaN;
-      q.sigPct = of > 1 ? double(x.rank) / double(of - 1) : 0.0;
-      q.sigZ = sigZof(L, x.i);
-      std::tie(q.sigRun, q.sigDist) = stretchOf(L, x.i);
-      calibrate(q);
-      x.cFill = q.pFill, x.cGain = q.pGain, x.cSig = q.pSig;
-    }
-    if (x.net > 0) final.push_back(x);
-  }
-  // The orders ranked by their expected return after costs (its chance to fill included): the backtests (Nov 2026)
-  // found the likeliest gains the smaller ones, so the chances are shown with each order but do not order them.
+  const Book B = bookAt(L, true);
   const auto finalP = [](const Order& x) { return std::isfinite(x.cFill) && std::isfinite(x.cGain) ? x.cFill * x.cGain : 0.0; };  // the report
-  // recovery: an order's recovery period, the sessions of its expected gain that win back its stop-out; the orders
-  // shortest first (else by the expected return)
-  const auto recoveryOf = [&](const Order& x) {
-    const double st = stopOf(L, x.i), s0 = d.sigma[L * N + x.i], g = std::log1p(x.net) / double(std::max<std::size_t>(1, holdOf(L, x.i)));
-    if (!(st > 0 && x.limit > 0 && g > 0)) return 1e300;
-    return -std::log(st * (1 - stopSlip * (std::isfinite(s0) ? s0 : 0.0)) / x.limit) / g;
-  };
-  const auto byRank = [&](const Order& a, const Order& b) { return recovery ? recoveryOf(a) < recoveryOf(b) : a.net > b.net; };
-  std::stable_sort(final.begin(), final.end(), byRank);
-
+  const auto &orders = B.orders, &final = B.final;
+  const double* mcNext = B.mcNext;
   prof.check = clock() - cCheck;
   if (std::getenv("X_PROFILE"))
     std::fprintf(stderr, "profile: the share actors' learning %.2fs, features %.2fs, network training %.2fs, samples %.2fs, selection %.2fs, the check and orders %.2fs\n",
@@ -1695,62 +1765,9 @@ int main(int argc, char** argv) {
     }
     std::printf("strategy: the per-trade learning: %zu read back from the learn cache, %zu learnt (%s)\n", lcHits, lcMiss, lcPath.c_str());
   }
-  // the ranked shares the bridge follows beyond the book: the candidates (its 5-minute bars) and the watchlist from them
-  const std::size_t kWatchRanks = std::max<std::size_t>(40, final.size());
-  if (!o.ordersOut.empty()) {  // the bridge's multi-day book (prices: the private store only)
-    std::ofstream f(o.ordersOut);
-    f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << k << ",\"book\":\"hold\",\"days\":" << holdN << ",\"orders\":[";
-    const auto writeOrder = [&](std::size_t q, const Order& x) {
-      const double ifFilled = std::isfinite(x.fill) && x.fill > 0 ? x.net / x.fill : x.net;  // its return once bought
-      f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"close\":" << jnum(x.close) << ",\"entry\":\"open\",\"entryDay\":" << (tradeLv(L, x.i)[4] > 0 ? "true" : "false") << ",\"open\":true,\"limit\":" << jnum(x.limit)
-        << ",\"bracketTake\":" << (takeOf(L, x.i) > 0 ? jnum(takeOf(L, x.i)) : "null") << ",\"bracketStop\":" << (stopOf(L, x.i) > 0 ? jnum(stopOf(L, x.i)) : "null")
-        << ",\"exitAbove\":null,\"days\":" << holdOf(L, x.i) << ",\"holdDays\":" << jnum(holdDays) << ",\"expected\":" << jnum(x.net)
-        << ",\"ifFilled\":" << jnum(ifFilled) << ",\"gross\":" << jnum(x.gross) << ",\"fill\":" << jnum(std::isfinite(x.fill) ? x.fill : 0.0) << ",\"capital\":" << jnum(x.value, "%.2f")
-        << ",\"maxCapital\":" << jnum(o.advShare * d.value[L * N + x.i], "%.2f") << ",\"cost\":" << jnum(x.cost)
-        << ",\"costAmount\":" << jnum(x.cost * x.value, "%.4g") << ",\"stampFree\":" << (costs.stampFree.count(d.tickers[x.i]) ? "true" : "false") << ",\"rank\":" << x.rank + 1
-        << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << "}";
-    };
-    for (std::size_t q = 0; q < final.size(); ++q) writeOrder(q, final[q]);
-    // The watchlist: the ranked shares after the target, each with its own learnt trade (its buy limit, bracket and
-    // holding, as an order's), only those expected to gain after their round trip, best first. Not placed at the open:
-    // the bridge's 5-minute checks buy one once its price comes down to its limit while a slot of the book is free.
-    f << "],\"watch\":[";
-    {
-      std::vector<std::pair<double, std::size_t>> cand;
-      ranked(*strategy, P, L, cand);
-      const std::set<std::size_t> inTarget(target.begin(), target.end());
-      std::vector<Order> watch;
-      for (std::size_t r = 0; r < cand.size() && r < kWatchRanks; ++r) {
-        const std::size_t i = cand[r].second;
-        if (inTarget.count(i)) continue;
-        Order x{i, r, d.Cf[L * N + i], 0, 0, 0, 0, 0, 0};
-        x.limit = tradeLv(L, i)[3];
-        x.value = std::min(o.capital, o.advShare * d.value[L * N + i]);
-        if (!(x.value >= o.minOrder) || !(x.limit > 0) || (o.capital > 0 && x.limit / unit > o.capital)) continue;
-        x.cost = costs.roundTrip(x.value, d.tickers[i], x.close / unit);
-        x.pr = tradeProbs(L, i, x.cost);
-        x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
-        x.net = tradeLv(L, i)[2];
-        x.gross = x.net + (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
-        if (x.net > 0) watch.push_back(x);
-      }
-      std::stable_sort(watch.begin(), watch.end(), byRank);
-      for (std::size_t q = 0; q < watch.size(); ++q) writeOrder(q, watch[q]);
-      std::printf("strategy: the watchlist: %zu shares after the target expected to gain after their costs\n", watch.size());
-    }
-    f << "],\"technical\":" << techJson;
-    // The day's top-ranked shares (the bridge's 5-minute bars and recordings follow them): the orders' rivals by score.
-    f << ",\"candidates\":[";
-    {
-      std::vector<std::pair<double, std::size_t>> cand;
-      ranked(*strategy, P, L, cand);
-      const std::size_t nc = std::min<std::size_t>(cand.size(), kWatchRanks);
-      for (std::size_t r = 0; r < nc; ++r) {
-        const std::size_t i = cand[r].second;
-        f << (r ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"rank\":" << r + 1 << ",\"score\":" << jnum(cand[r].first) << ",\"close\":" << jnum(d.Cf[L * N + i]) << "}";
-      }
-    }
-    f << "]}\n";
+  if (!o.ordersOut.empty()) {
+    writeBook(B, L, o.ordersOut);
+    std::printf("strategy: the watchlist: %zu shares after the target expected to gain after their costs\n", B.watch.size());
   }
   return 0;
 }

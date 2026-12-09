@@ -25,7 +25,6 @@ struct Data {
   std::vector<std::string> days, tickers;
   std::vector<double> O, H, L, C, V;  // the bars (NaN: no bar), row-major [day * N + share]
   std::vector<double> LF;             // the day's low before its high (1), after it (0), unknown (NaN): its real path
-  std::vector<double> V5;             // the value traded in the session's first 5 minutes, the opening auction with them (NaN: unknown)
   // a day whose high came before its low (its 5-minute bars say so): a stop and a take-profit both reached, the
   // take-profit first
   bool highFirst(std::size_t t, std::size_t i) const { return !LF.empty() && LF[t * N + i] == 0.0; }
