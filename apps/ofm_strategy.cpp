@@ -1636,6 +1636,9 @@ int main(int argc, char** argv) {
         // the bracket as fractions of the last close (the page publishes no prices)
         << ",\"takeRel\":" << (takeOf(L, x.i) > 0 ? jnum(takeOf(L, x.i) / d.Cf[L * N + x.i] - 1) : "null")
         << ",\"stopRel\":" << (stopOf(L, x.i) > 0 ? jnum(stopOf(L, x.i) / d.Cf[L * N + x.i] - 1) : "null")
+        // the bracket from the buy's limit: what the trade risks and aims for once bought
+        << ",\"takeBuy\":" << (takeOf(L, x.i) > 0 && x.limit > 0 ? jnum(takeOf(L, x.i) / x.limit - 1) : "null")
+        << ",\"stopBuy\":" << (stopOf(L, x.i) > 0 && x.limit > 0 ? jnum(stopOf(L, x.i) / x.limit - 1) : "null")
         << ",\"probs\":" << (x.pr[1] > 0 ? "{\"days\":" + jnum(x.pr[0]) + ",\"fill\":" + jnum(x.cFill) + ",\"auction\":" + jnum(x.pr[2] / x.pr[1]) + ",\"take\":" + jnum(x.pr[3] / x.pr[1]) + ",\"stop\":" + jnum(x.pr[4] / x.pr[1]) + ",\"gain\":" + jnum(x.pr[5] / x.pr[1]) + ",\"netGain\":" + jnum(x.cGain) + ",\"meanIfFilled\":" + jnum(x.pr[7] / x.pr[1]) + ",\"fillReplay\":" + jnum(x.pr[1] / x.pr[0]) + ",\"netGainReplay\":" + jnum(x.pr[6] / x.pr[1]) + ",\"signal\":" + jnum(x.cSig) + ",\"final\":" + jnum(x.cFill * x.cGain) + "}" : std::string("null"))
         << ",\"gross\":" << jnum(x.gross)
         << ",\"cost\":" << jnum(x.cost) << ",\"ifFilled\":" << jnum(ifFilled) << ",\"fill\":" << jnum(x.fill) << ",\"expected\":" << jnum(x.net)

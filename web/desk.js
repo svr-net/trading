@@ -156,10 +156,10 @@ function renderMarket() {
   $('next-note').textContent = nx ? `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.` : 'Loading…';
   renderHeld();
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
-  table($('next'), [['Share'], ['Buy', 'num'], ['Take-profit', 'num'], ['Stop-loss', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
+  table($('next'), [['Share'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
     (nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)],
-      [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'auction'}`, 'num'], [o.takeRel == null ? 'none' : pct(o.takeRel, 1), 'num pos'],
-      [o.stopRel == null ? 'none' : pct(o.stopRel, 1), 'num neg'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
+      [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'auction'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num pos'],
+      [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num neg'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     nx ? 'No trade for the next session: none expected to gain after its costs.' : 'Loading…');
 }
 
@@ -215,8 +215,8 @@ function renderParams(markets, ticker) {
     add('Rank', `${o.rank} of ${o.of}`);
     add('Buy limit from the close', `${pct(o.limit, 2)}${sd(L.limitSd)}`);
     add('Buy works', o.entryDay ? 'the opening auction, then all day' : 'the opening auction only');
-    add('Take-profit', o.takeRel == null ? 'none' : `${pct(o.takeRel, 2)}${sd(L.takeSd)}`);
-    add('Stop', o.stopRel == null ? 'none' : `${pct(o.stopRel, 2)}${L.stopSd == null ? '' : ` (${num(-L.stopSd, 2)} σ)`}`);
+    add('Take-profit (from the buy)', (o.takeBuy ?? o.takeRel) == null ? 'none' : `${pct(o.takeBuy ?? o.takeRel, 2)}${sd(L.takeSd)}`);
+    add('Stop (from the buy)', (o.stopBuy ?? o.stopRel) == null ? 'none' : `${pct(o.stopBuy ?? o.stopRel, 2)}${L.stopSd == null ? '' : ` (${num(-L.stopSd, 2)} σ)`}`);
     if (L.stopSlip != null) add('Stop sells under its level by', pct(L.stopSlip, 2));
     add('Held at most', o.days > 1 ? `${o.days} sessions` : 'the day');
     add('Daily volatility', pct(o.sigma, 2));
@@ -248,7 +248,7 @@ function renderParams(markets, ticker) {
   table($('params-model'), [['Parameter'], ['Value', 'num']],
     Object.keys(P).sort((a, b) => (PARAMS[a] ? 0 : 1) - (PARAMS[b] ? 0 : 1) || a.localeCompare(b)).map((k) => [[PARAMS[k] || k], [String(P[k]), 'num']]),
     'This market\'s data does not carry the model\'s parameters yet (the next scan writes them).');
-  $('params-note').textContent = `${m}${nx.asOf ? ` · decided after the close of ${nx.asOf}` : ''}: levels as moves from the last close, σ the share's daily volatility (no prices published)`;
+  $('params-note').textContent = `${m}${nx.asOf ? ` · decided after the close of ${nx.asOf}` : ''}: the buy as a move from the last close, its take-profit and stop from the buy, σ the share's daily volatility (no prices published)`;
 }
 async function openChart(markets, ticker, levels) {
   state.open = [markets, ticker, levels];
