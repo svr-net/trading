@@ -15,7 +15,8 @@
           "mcesl": 0.1,
           "minvalue": 100000,
           "hold": 2,
-          "openreset": 1
+          "openreset": 1,
+          "downside": 1
         }
       },
       "shadows": [],
@@ -43,7 +44,8 @@
           "minvalue": 100000,
           "hold": 2,
           "openreset": 1,
-          "halflife": 60
+          "halflife": 60,
+          "downside": 1
         }
       },
       "shadows": [],
@@ -70,7 +72,8 @@
           "mcesl": 0.1,
           "minvalue": 100000,
           "hold": 2,
-          "openreset": 1
+          "openreset": 1,
+          "downside": 1
         }
       },
       "shadows": [],
@@ -93,7 +96,8 @@
           "mcesl": 0.1,
           "minvalue": 100000,
           "hold": 2,
-          "openreset": 1
+          "openreset": 1,
+          "downside": 1
         }
       },
       "shadows": [],
@@ -120,7 +124,8 @@
           "mcesl": 0.1,
           "minvalue": 100000,
           "hold": 2,
-          "openreset": 1
+          "openreset": 1,
+          "downside": 1
         }
       },
       "shadows": [],
