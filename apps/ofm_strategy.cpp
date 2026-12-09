@@ -1281,7 +1281,8 @@ int main(int argc, char** argv) {
         double m = 0, loss = 0;
         for (std::size_t p = 0; p < mc.paths; ++p) m += v[p], loss += v[p] < 0;
         x.gross = m / double(mc.paths), x.pLoss = loss / double(mc.paths);
-        x.p5 = strat::mcQuantile(v, 0.05), x.p95 = strat::mcQuantile(v, 0.95);
+        std::sort(v.begin(), v.end());
+        x.p5 = strat::mcQuantileSorted(v, 0.05), x.p95 = strat::mcQuantileSorted(v, 0.95);
       }
       double m = 0, loss = 0;
       for (double b : rr.book) m += b, loss += b < 0;

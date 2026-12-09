@@ -261,12 +261,16 @@ inline std::vector<std::size_t> mcChoose(const McReset& r, std::size_t candidate
   return chosen;
 }
 
-inline double mcQuantile(std::vector<double> x, double q) {
+// The q-quantile of values sorted already (linear between the nearest two).
+inline double mcQuantileSorted(const std::vector<double>& x, double q) {
   if (x.empty()) return kNaN;
-  std::sort(x.begin(), x.end());
   const double at = q * double(x.size() - 1);
   const std::size_t lo = std::size_t(at);
   return lo + 1 < x.size() ? x[lo] + (at - double(lo)) * (x[lo + 1] - x[lo]) : x[lo];
+}
+inline double mcQuantile(std::vector<double> x, double q) {
+  std::sort(x.begin(), x.end());
+  return mcQuantileSorted(x, q);
 }
 
 }  // namespace strat
