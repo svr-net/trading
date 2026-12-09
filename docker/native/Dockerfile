@@ -11,7 +11,8 @@
 #   out        just the programs, exported with --output
 #
 #   docker buildx build -f docker/native/Dockerfile --target tools -t ofm-tools --load .
-ARG ALPINE=3.20
+# Alpine 3.22: libgit2 1.9 (3.20 has 1.7.2, which cannot push from a shallow clone; eod_git_check requires 1.9)
+ARG ALPINE=3.22
 FROM alpine:${ALPINE} AS toolchain
 # An extra certificate authority only where the build's network re-signs HTTPS (a proxy): the build secret "ca", if given.
 RUN --mount=type=secret,id=ca,required=false \
