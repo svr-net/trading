@@ -586,6 +586,8 @@ static std::string rescanCheck() {
         "the missed order bought at its rescanned limit with its new stop: " + acted);
   check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY"; }).empty(), "the watched share over its new limit: not bought: " + acted);
   check(!aStop.empty() && aStop[0]->order.aux == 340 && contains(acted, "the rescan's stop 330 -> 340"), "the held position's stop moved to the rescan's: " + acted);
+  const ojson rs = state(st)["rescan"];
+  check(rs.value("asked", 0) == 3 && rs.value("answered", false) && rs.value("chosen", 0) == 3 && !rs.value("at", std::string()).empty(), "the last rescan kept in the state: " + rs.dump());
   answer = ojson{{"orders", ojson::array({{{"ticker", "EEE"}, {"limit", 51.0}, {"bracketStop", 48.0}, {"days", 1}}})}};
   const std::string dropped = check5(9, 10);
   check(b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "MKT"; }).size() == 1 && contains(dropped, "no longer holds it: sold"),

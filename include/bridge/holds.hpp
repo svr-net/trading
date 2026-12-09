@@ -492,7 +492,10 @@ class Holds {
     }
     if (bars.empty()) return;
     const ojson out = rescan_(bars);
-    if (!out.is_object() || !out.contains("orders") || !out["orders"].is_array()) {
+    const bool answered = out.is_object() && out.contains("orders") && out["orders"].is_array();
+    // the last rescan, kept in the book's state (mirrored to the store): when, on how many shares, its answer
+    st_["rescan"] = {{"at", utcStamp(now)}, {"asked", bars.size()}, {"answered", answered}, {"chosen", answered ? out["orders"].size() : 0}};
+    if (!answered) {
       lines_.push_back("the 5-minute rescan did not answer: the book kept as it was");
       return;
     }
