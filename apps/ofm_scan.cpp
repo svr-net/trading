@@ -1341,11 +1341,12 @@ int cmdCharts(const std::vector<std::string>& a) {
 }
 
 
-// The daily bars' real paths (the engine's lowfirst column): for each day of STOCKS (date,ticker,open,high,low,close,
-// volume) whether its low came before its high, from the share's 5-minute bars in INTRADAY (<EXCHANGE>/<SYMBOL>/
-// <yyyy-mm>.json; the ticker's own exchange, else the market's): 1 low first, 0 high first, empty where not known (no
-// bars, or both in one 5-minute bar). The engine's learning, backtest and simulation then take a day that reached a
-// stop and a take-profit in its real order instead of the stop first. STOCKS rewritten in place.
+// The daily bars' real paths, from the share's 5-minute bars in INTRADAY (<EXCHANGE>/<SYMBOL>/<yyyy-mm>.json; the
+// ticker's own exchange, else the market's), two columns added to each day of STOCKS (date,ticker,open,high,low,close,
+// volume): lowfirst, whether its low came before its high (1 low first, 0 high first, empty where not known: no bars,
+// or both in one 5-minute bar), so the engine takes a day that reached a stop and a take-profit in their real order;
+// val5, the value traded in the session's first 5 minutes (the opening auction with them: volume times typical price,
+// empty where not known), the most an opening buy could have filled. STOCKS rewritten in place.
 //   lowfirst STOCKS INTRADAY MARKET
 int cmdLowFirst(const std::vector<std::string>& a) {
   if (a.size() < 4) die("lowfirst STOCKS INTRADAY MARKET");
@@ -1357,10 +1358,11 @@ int cmdLowFirst(const std::vector<std::string>& a) {
   std::string header;
   std::getline(in, header);
   if (!header.empty() && header.back() == '\r') header.pop_back();
-  const bool had = header.find(",lowfirst") != std::string::npos;  // lowfirst,open5 there already: made again
+  // the columns from lowfirst on there already (from an earlier run): dropped and made again
+  const std::size_t keep = header.find(",lowfirst") == std::string::npos ? std::string::npos : std::size_t(std::count(header.begin(), header.begin() + long(header.find(",lowfirst")), ',') + 1);
   // a share's months (its folder found once), each month's days: the bar index of its low and of its high
   std::map<std::string, fs::path> dirOf;
-  // (symbol, yyyy-mm) -> date -> {lowfirst (-1 unknown), the first 5-minute bar's typical price (0 unknown)}
+  // (symbol, yyyy-mm) -> date -> {lowfirst (-1 unknown), the first 5-minute bar's value traded (0 unknown)}
   std::map<std::pair<std::string, std::string>, std::map<std::string, std::pair<int, double>>> monthOf;
   const auto folder = [&](const std::string& ticker) -> fs::path {
     if (const auto it = dirOf.find(ticker); it != dirOf.end()) return it->second;
@@ -1377,15 +1379,19 @@ int cmdLowFirst(const std::vector<std::string>& a) {
       }
     return dirOf[ticker] = got;
   };
-  std::string out = (had ? header.substr(0, header.find(",lowfirst")) : header) + ",lowfirst,open5\n";
+  std::string out = (keep != std::string::npos ? header.substr(0, header.find(",lowfirst")) : header) + ",lowfirst,val5\n";
   std::size_t rows = 0, known = 0;
   for (std::string l; std::getline(in, l);) {
     if (!l.empty() && l.back() == '\r') l.pop_back();
     if (l.empty()) continue;
-    if (had) l = l.substr(0, l.rfind(',', l.rfind(',') - 1));
+    if (keep != std::string::npos) {  // the row's first `keep` fields
+      std::size_t at = 0;
+      for (std::size_t k = 0; k < keep && at != std::string::npos; ++k) at = l.find(',', at + (k ? 1 : 0));
+      if (at != std::string::npos) l.resize(at);
+    }
     ++rows;
     const auto c1 = l.find(','), c2 = l.find(',', c1 + 1);
-    std::string lf, o5;
+    std::string lf, v5;
     if (c1 != std::string::npos && c2 != std::string::npos) {
       const std::string date = l.substr(0, std::min<std::size_t>(10, c1)), ticker = l.substr(c1 + 1, c2 - c1 - 1);
       const fs::path dir = folder(ticker);
@@ -1399,29 +1405,27 @@ int cmdLowFirst(const std::vector<std::string>& a) {
               int lo = -1, hi = -1;
               double L = 1e300, H = -1e300;
               int k = 0;
-              std::vector<std::pair<std::string, std::array<double, 3>>> v;
+              std::vector<std::pair<std::string, std::array<double, 4>>> v;  // high, low, close, volume
               for (const auto& b : bars)
                 if (b.is_array() && b.size() >= 4 && b[1].is_number() && b[2].is_number() && b[3].is_number())
-                  v.push_back({b[0].get<std::string>(), {b[1].get<double>(), b[2].get<double>(), b[3].get<double>()}});
+                  v.push_back({b[0].get<std::string>(), {b[1].get<double>(), b[2].get<double>(), b[3].get<double>(), b.size() > 5 && b[5].is_number() ? b[5].get<double>() : 0.0}});
               std::sort(v.begin(), v.end());
               for (const auto& [tm, hlc] : v) {
                 if (hlc[0] > H) H = hlc[0], hi = k;
                 if (hlc[1] < L) L = hlc[1], lo = k;
                 ++k;
               }
-              // the open one could buy at: the first 5 minutes' typical price (the opening print of a thin share is
-              // often the day's extreme, not a price an order gets)
-              const double typ = v.empty() ? 0.0 : (v[0].second[0] + v[0].second[1] + v[0].second[2]) / 3;
-              m[day] = {lo < 0 || hi < 0 || lo == hi ? -1 : lo < hi ? 1 : 0, typ};
+              const double val = v.empty() ? 0.0 : v[0].second[3] * (v[0].second[0] + v[0].second[1] + v[0].second[2]) / 3;
+              m[day] = {lo < 0 || hi < 0 || lo == hi ? -1 : lo < hi ? 1 : 0, val};
             }
         }
         if (const auto it = m.find(date); it != m.end()) {
           if (it->second.first >= 0) lf = std::to_string(it->second.first), ++known;
-          if (it->second.second > 0) o5 = f("%.6g", it->second.second);
+          if (it->second.second > 0) v5 = f("%.6g", it->second.second);
         }
       }
     }
-    out += l + "," + lf + "," + o5 + "\n";
+    out += l + "," + lf + "," + v5 + "\n";
   }
   writeFile(path, out);
   std::printf("lowfirst %s: %zu of %zu days with their real order from the 5-minute bars (%.0f%%)\n", market.c_str(), known, rows, rows ? 100.0 * double(known) / double(rows) : 0.0);

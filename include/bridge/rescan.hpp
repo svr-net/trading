@@ -1,8 +1,8 @@
 // The engine's 5-minute rescan from the bridge: the evening scan's final run again (ofm_strategy --rescan), on the same
 // data and arguments (the store's learn-cache/<MARKET>/rescan, written by ofm_scan: args.json, the files it names,
 // net.bin), its learn cache (learn-cache/<MARKET>/*.bin), and its last day the session so far: each candidate's 5-minute
-// bars made one daily bar (the open, the high and low so far, the last close; which of the low and the high came first;
-// the first bar's typical price, the open an order gets).
+// bars made one daily bar (the open, the high and low so far, the last close; which of the low and the high came
+// first).
 #pragma once
 
 #include <fcntl.h>
@@ -85,7 +85,6 @@ inline std::string row(const std::vector<std::string>& cols, const std::string& 
     else if (c == "close") v = std::format("{}", b.back()[3]);
     else if (c == "volume") v = "0";
     else if (c == "lowfirst") v = loAt < hiAt ? "1" : hiAt < loAt ? "0" : "";
-    else if (c == "open5") v = std::format("{}", (b[0][1] + b[0][2] + b[0][3]) / 3);
     out += (k ? "," : "") + v;
   }
   return out + "\n";

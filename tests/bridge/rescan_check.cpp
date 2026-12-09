@@ -29,7 +29,7 @@ int main() {
   setenv("RESCAN_DIR", root.c_str(), 1), setenv("OFM_ENGINE", engine.c_str(), 1);
   std::ofstream(day / "ready") << "2026-12-09";
   std::ofstream(day / "args.json") << R"(["--csv","stocks.csv","--costs","UK","--capital","5000","--slots","3"])";
-  std::ofstream(day / "stocks.csv") << "date,ticker,open,high,low,close,volume,lowfirst,open5\n2026-12-08,AAA,99,101,98,100,5000,0,99.5\n";
+  std::ofstream(day / "stocks.csv") << "date,ticker,open,high,low,close,volume,lowfirst,val5\n2026-12-08,AAA,99,101,98,100,5000,0,9950\n";
   const auto stand = [&](const std::string& body) {
     std::ofstream(engine) << "#!/bin/sh\n" << body << "\n";
     ::chmod(engine.c_str(), 0755);
@@ -40,9 +40,9 @@ echo '{"asOf":"2026-12-09","orders":[{"ticker":"AAA","limit":100.5}]}' > now.jso
   const auto out = bridge::rescan::run("UK", "2026-12-09", bars);
   expect(out.is_object() && out["orders"].size() == 1 && out["orders"][0]["ticker"] == "AAA", "the engine's orders read back");
   const std::string seen = slurp(day / "seen.csv");
-  expect(seen.find("2026-12-08,AAA,99,101,98,100,5000,0,99.5\n") != std::string::npos &&
-             seen.find("2026-12-09,AAA,100,102,99,101.5,0,1,100") != std::string::npos,
-         "the session so far one row: its open, high and low so far, last close, the low first, the first bar's typical price: " + seen);
+  expect(seen.find("2026-12-08,AAA,99,101,98,100,5000,0,9950\n") != std::string::npos &&
+             seen.find("2026-12-09,AAA,100,102,99,101.5,0,1,\n") != std::string::npos,
+         "the session so far one row: its open, high and low so far, last close, the low first (its first 5 minutes' value not known): " + seen);
   const std::string args = slurp(day / "args.txt");
   expect(args.find("--csv now.csv --costs UK --capital 5000 --slots 3 --rescan now.txt --net net.bin --orders now.json") != std::string::npos &&
              slurp(day / "seen.txt") == "AAA\n" && slurp(day / "lc.txt") == (day / "lc").string() + "\n",

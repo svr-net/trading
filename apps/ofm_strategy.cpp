@@ -119,8 +119,8 @@ Options parse(int argc, char** argv) {
 // ---------------------------------------------------------------------------------------------------------
 // The data: date,ticker,open,high,low,close,volume (a header naming the columns, any order).
 
-// lf: the day's low before its high (1), after it (0), unknown (NaN); o5: the first 5 minutes' typical price (NaN unknown)
-struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf, o5; };
+// lf: the day's low before its high (1), after it (0), unknown (NaN); v5: the value traded in its first 5 minutes (NaN unknown)
+struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf, v5; };
 
 struct Raw {
   std::vector<std::string> days, tickers;
@@ -155,8 +155,8 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
       a = c + 1;
     }
     // lowfirst (optional): which of the day's low and high came first, from its 5-minute bars (the scan's)
-    // open5 (optional): the first 5 minutes' typical price, the open an order can get (the scan's)
-    const char* want[9] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst", "open5"};
+    // val5 (optional): the value traded in the session's first 5 minutes, the opening auction with them (the scan's)
+    const char* want[9] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst", "val5"};
     for (int k = 0; k < 9; ++k)
       for (std::size_t j = 0; j < names.size(); ++j)
         if (names[j] == want[k]) col[k] = int(j);
@@ -209,9 +209,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
         auto ti = tIx.emplace(tk, std::uint32_t(out.tickers.size()));
         if (ti.second) out.tickers.push_back(tk);
         const bool hasLf = col[7] >= 0 && col[7] < int(nf) && fe[col[7]] > f[col[7]];
-        const bool hasO5 = col[8] >= 0 && col[8] < int(nf) && fe[col[8]] > f[col[8]];
+        const bool hasV5 = col[8] >= 0 && col[8] < int(nf) && fe[col[8]] > f[col[8]];
         Bar bar{di.first->second, ti.first->second, num(f[col[2]], fe[col[2]]), num(f[col[3]], fe[col[3]]), num(f[col[4]], fe[col[4]]),
-                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN, hasO5 ? num(f[col[8]], fe[col[8]]) : kNaN};
+                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN, hasV5 ? num(f[col[8]], fe[col[8]]) : kNaN};
         if (bar.o > 0 && bar.h > 0 && bar.l > 0 && bar.c > 0 && bar.h >= bar.l) out.bars.push_back(bar);
       }
     }
@@ -252,12 +252,10 @@ void toPanel(const Raw& r, strat::Data& d) {
   for (std::uint32_t k = 0; k < tOrd.size(); ++k) tAt[tOrd[k]] = k, d.tickers.push_back(r.tickers[tOrd[k]]);
   d.T = d.days.size(), d.N = d.tickers.size();
   const std::size_t n = d.T * d.N;
-  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN);
+  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN), d.V5.assign(n, kNaN);
   for (const auto& b : r.bars) {
     const std::size_t k = std::size_t(dAt[b.d]) * d.N + tAt[b.i];
-    // the open an order gets: the first 5 minutes' typical price where known (within the day's range), else the print
-    const double o = b.o5 > 0 ? std::clamp(b.o5, b.l, b.h) : b.o;
-    d.O[k] = o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf;
+    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf, d.V5[k] = b.v5;
   }
 }
 
@@ -1307,7 +1305,10 @@ int main(int argc, char** argv) {
       if (E > 0 && E < O) ++tradeDayEntries;
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
-        r.frac = fracOf(t, i), r.trip = tripOf(t, i) * r.frac;
+        r.frac = fracOf(t, i);
+        // bought in the opening auction (at its price): at most what traded in the first 5 minutes, the auction with them
+        if (E == O && std::isfinite(d.V5[u * N + i]) && o.capital > 0) r.frac = std::min(r.frac, d.V5[u * N + i] / unit / o.capital);
+        r.trip = tripOf(t, i) * r.frac;
         --free;
         {  // under its bracket, fixed from the decision's close when the order is made (the very prices the bridge places):
           // sold at the first level touched, else at the close of its last session. A day that touched both counts the stop
