@@ -223,7 +223,9 @@ struct Learnt {
 
 // Walk-forward: each day's trades under the rule learnt on the trades of the `window` days before it. Every trade's
 // result under every rule is worked out once (a rule's result does not depend on when it is chosen).
-inline Learnt learn(std::vector<Trade>& all, double slip, std::size_t window = 250, std::size_t minTrades = 30, double minT = 2.0) {
+// recovery: the rule chosen by its recovery period (the mean loss of its losing trades over its mean result a trade,
+// after costs: the trades it takes to win back a loss), the shortest best, among the rules that gain; else by mean over sd
+inline Learnt learn(std::vector<Trade>& all, double slip, std::size_t window = 250, std::size_t minTrades = 30, double minT = 2.0, bool recovery = false) {
   all.erase(std::remove_if(all.begin(), all.end(), [&](const Trade& t) { return !std::isfinite(replay(t, Rule{}, slip)); }), all.end());
   std::sort(all.begin(), all.end(), [](const Trade& a, const Trade& b) { return a.day < b.day; });
   const auto rules = grid();
@@ -256,22 +258,30 @@ inline Learnt learn(std::vector<Trade>& all, double slip, std::size_t window = 2
   // the best rule on the trades [lo, hi): the highest mean over sd among the rules that beat the fixed bracket on the
   // same trades by a paired t of at least minT (one rule out of many always looks better on a few trades); else fixed
   const auto bestOn = [&](std::size_t lo, std::size_t hi) {
-    if (hi - lo < minTrades) return off;
-    std::size_t pick = off;
-    double top = -1e300;
+    if (hi - lo < minTrades && !recovery) return off;
+    std::size_t pick = off, bestMean = off;
+    double top = -1e300, topMean = -1e300;
     for (std::size_t q = 0; q < rules.size(); ++q) {
-      double s1 = 0, s2 = 0, d1 = 0, d2 = 0;
+      double s1 = 0, s2 = 0, d1 = 0, d2 = 0, lossSum = 0, losses = 0;
       for (std::size_t k = lo; k < hi; ++k) {
         const double v = res[k][q], dv = v - res[k][off];
         s1 += v, s2 += v * v, d1 += dv, d2 += dv * dv;
+        if (v < 0) lossSum -= v, losses += 1;
       }
       const double n = double(hi - lo), m = s1 / n, sd = std::sqrt(std::max(0.0, (s2 - n * m * m) / std::max(1.0, n - 1)));
       const double dm = d1 / n, dsd = std::sqrt(std::max(0.0, (d2 - n * dm * dm) / std::max(1.0, n - 1))), t = dsd > 0 ? dm / (dsd / std::sqrt(n)) : 0;
+      if (recovery) {  // the adjusting rules on their own recovery period: never the fixed bracket (only the comparison's)
+        if (q == off) continue;
+        if (m > topMean + 1e-12) topMean = m, bestMean = q;  // none gaining: the adjusting rule with the best mean
+        const double s = m > 0 ? -(losses > 0 ? lossSum / losses : 0.0) / m : -1e300;
+        if (s > top + 1e-12) top = s, pick = q;
+        continue;
+      }
       if (q != off && t < minT) continue;
       const double s = sd > 0 ? m / sd : 0;
       if (s > top + 1e-12 || (q == off && s >= top - 1e-12)) top = s, pick = q;
     }
-    return pick;
+    return recovery && pick == off ? bestMean : pick;
   };
   Learnt L;
   std::vector<std::string> days;

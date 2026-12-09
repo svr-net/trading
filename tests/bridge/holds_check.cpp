@@ -445,7 +445,7 @@ static std::string missedBuysCheck() {
 }
 
 // The watchlist: not placed at the open; a watched share bought at its limit once a 5-minute close comes down to it,
-// the best expected gain first, only into a free slot of the book; with its bracket.
+// in the engine's order, only into a free slot of the book; with its bracket.
 static std::string watchlistCheck() {
   at("Europe/London", 7, 45);
   FakeBroker b;
@@ -454,7 +454,7 @@ static std::string watchlistCheck() {
   ojson w1 = order("BBB", 120, 118, nullptr, 2, 1000, 20000), w2 = order("CCC", 80, 79, nullptr, 2, 1000, 20000), w3 = order("DDD", 100, 99, nullptr, 2, 1000, 20000);
   w1["expected"] = 0.001, w2["expected"] = 0.003, w3["expected"] = 0.002;
   w1["bracketStop"] = 110, w2["bracketStop"] = 74, w3["bracketStop"] = 92;
-  bk["watch"] = ojson::array({w1, w2, w3});
+  bk["watch"] = ojson::array({w2, w1, w3});  // the engine's order (CCC first: its ranking, not the expected gain)
   const std::string placed = run(b, "UK", "place", st, bk);
   const auto buys = [&](const std::string& s) { return b.where([&](const T& t) { return t.share.symbol == s && t.order.action == "BUY"; }).size(); };
   check(buys("AAA") == 1 && buys("BBB") + buys("CCC") + buys("DDD") == 0 && contains(placed, "3 more shares watched"), "the watchlist not placed at the open: " + placed);
@@ -468,7 +468,7 @@ static std::string watchlistCheck() {
   const auto ccc = b.where([](const T& t) { return t.share.symbol == "CCC" && t.order.action == "BUY"; });
   check(buys("CCC") == 1 && buys("BBB") + buys("DDD") == 0 && ccc[0]->order.limit == 79 && b.where([&](const T& t) { return t.order.parentId == ccc[0]->id; }).size() >= 1 &&
             contains(prot, "on the watchlist"),
-        "all three at their limits, one slot free: the best expected gain (CCC) bought at its limit with its stop: " + prot);
+        "all three at their limits, one slot free: the engine's first (CCC) bought at its limit with its stop: " + prot);
   const std::string again = run(b, "UK", "protect", st, ojson());
   check(buys("BBB") + buys("DDD") == 0 && buys("CCC") == 1, "the slots full: no more: " + again);
   return placed + prot;
@@ -529,6 +529,31 @@ static std::string legacyPositions() {
   std::sort(buys.begin(), buys.end());
   check(buys == std::vector<std::string>{"DDD", "XXX"} && contains(placed, "2 positions of an earlier book held"), placed);
   return placed;
+}
+
+// The 5-minute rule on a position held from an earlier day (its buy price and daily volatility in the book, its
+// bracket placed the day it was bought): its stop trailed as a position bought today would be.
+static std::string heldRule() {
+  at("Europe/London", 7, 45);
+  FakeBroker b;
+  b.fillList.push_back(bot("AAA", 10, 100.0, "ofm-UKH-2026-12-01", "xAAA"));
+  const fs::path st = dir / "holds-UK-held-rule.json";
+  ojson positions = ojson::object();
+  positions["AAA"] = {{"conId", 1}, {"qty", 10}, {"entry", 100.0}, {"since", "2026-12-01"}, {"closes", 1}, {"days", 2}, {"sigma", 0.01},
+                      {"bracketTake", 110.0}, {"bracketStop", 95.0}};
+  save(st, {{"positions", positions}, {"pending", ojson::object()}});
+  const bridge::Share aaa{bridge::test::conIds().at("AAA"), "AAA", "LSE", "LSE", "GBP"};
+  b.place(aaa, bridge::NewOrder::of("SELL", "LMT", 10, 110, 0, "ofm-UKST-2026-12-01", "GTC").oca("g"));
+  b.place(aaa, bridge::NewOrder::of("SELL", "STP", 10, 0, 95, "ofm-UKSL-2026-12-01", "GTC").oca("g"));
+  ojson bk = book("uk", 2, 5, ojson::array());
+  bk["intraday"] = ojson{{"cut", 0.0}, {"takeCap", 0.0}, {"be", 1.0}, {"trailAt", 1.5}, {"trail", 1.0}};
+  run(b, "UK", "place", st, bk);
+  b.bars5["AAA"] = {{100, 101, 100, 100.5}, {100.5, 102.2, 100.4, 102.0}};  // +2 sigma over its buy
+  at("Europe/London", 9, 0);
+  const std::string prot = run(b, "UK", "protect", st, ojson());
+  T* stop = b.where([](const T& t) { return t.order.ref == "ofm-UKSL-2026-12-01"; })[0];
+  check(stop->order.aux > 100 && contains(prot, "stop raised"), "a position held from an earlier day: its stop trailed by the 5-minute rule: " + prot);
+  return prot;
 }
 
 static std::string closeOrdersRefused() {
@@ -753,7 +778,8 @@ int main() {
   show(adaptiveChecks(), "the checks follow the volatility: every 2 minutes on 1-minute bars when it is 4 times its normal, every 15 when calm; OK");
   show(bracketHold(), "held over two sessions: its bracket good till cancelled, kept at the first close, placed again by the 5-minute protection when it stopped working, sold at the second close; OK");
   show(bracketIntraday(), "the 5-minute checks: the learnt rule kept at the placing; the stop trailed in place, a loser 2 sigma down sold (its bracket cancelled), nothing changed without a rule; OK");
-  show(watchlistCheck(), "the watchlist: not placed at the open; a watched share bought at its limit once a 5-minute close comes down to it, the best expected gain first, only into a free slot, with its stop; OK");
+  show(heldRule(), "the 5-minute rule on every active position: one held from an earlier day has its stop trailed; OK");
+  show(watchlistCheck(), "the watchlist: not placed at the open; a watched share bought at its limit once a 5-minute close comes down to it, in the engine's order, only into a free slot, with its stop; OK");
   show(missedBuysCheck(), "the buys missed at the open: watched through the session, bought at the limit with the bracket once a 5-minute close is back under it; once, not near the close, not a share bought today; OK");
   show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
   show(openResetCheck(), "the daily opening reset: kept under its bracket when the session opens within its range, sold at once (its bracket cancelled) outside it; the evening's range taken at the morning placing, nothing before the open; OK");

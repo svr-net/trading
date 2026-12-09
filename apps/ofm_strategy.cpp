@@ -112,7 +112,8 @@ Options parse(int argc, char** argv) {
 // ---------------------------------------------------------------------------------------------------------
 // The data: date,ticker,open,high,low,close,volume (a header naming the columns, any order).
 
-struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf; };  // lf: the day's low before its high (1), after it (0), unknown (NaN)
+// lf: the day's low before its high (1), after it (0), unknown (NaN); o5: the first 5 minutes' typical price (NaN unknown)
+struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf, o5; };
 
 struct Raw {
   std::vector<std::string> days, tickers;
@@ -133,7 +134,7 @@ std::string slurp(const std::string& path) {
 Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
   std::string text = slurp(path);
   text.push_back('\n');
-  int col[8] = {0, 1, 2, 3, 4, 5, 6, -1};
+  int col[9] = {0, 1, 2, 3, 4, 5, 6, -1, -1};
   std::size_t body = 0;
   {  // the header: which column is which
     const std::size_t e = text.find('\n');
@@ -147,8 +148,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
       a = c + 1;
     }
     // lowfirst (optional): which of the day's low and high came first, from its 5-minute bars (the scan's)
-    const char* want[8] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst"};
-    for (int k = 0; k < 8; ++k)
+    // open5 (optional): the first 5 minutes' typical price, the open an order can get (the scan's)
+    const char* want[9] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst", "open5"};
+    for (int k = 0; k < 9; ++k)
       for (std::size_t j = 0; j < names.size(); ++j)
         if (names[j] == want[k]) col[k] = int(j);
     body = e + 1;
@@ -200,8 +202,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
         auto ti = tIx.emplace(tk, std::uint32_t(out.tickers.size()));
         if (ti.second) out.tickers.push_back(tk);
         const bool hasLf = col[7] >= 0 && col[7] < int(nf) && fe[col[7]] > f[col[7]];
+        const bool hasO5 = col[8] >= 0 && col[8] < int(nf) && fe[col[8]] > f[col[8]];
         Bar bar{di.first->second, ti.first->second, num(f[col[2]], fe[col[2]]), num(f[col[3]], fe[col[3]]), num(f[col[4]], fe[col[4]]),
-                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN};
+                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN, hasO5 ? num(f[col[8]], fe[col[8]]) : kNaN};
         if (bar.o > 0 && bar.h > 0 && bar.l > 0 && bar.c > 0 && bar.h >= bar.l) out.bars.push_back(bar);
       }
     }
@@ -245,7 +248,9 @@ void toPanel(const Raw& r, strat::Data& d) {
   d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN);
   for (const auto& b : r.bars) {
     const std::size_t k = std::size_t(dAt[b.d]) * d.N + tAt[b.i];
-    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf;
+    // the open an order gets: the first 5 minutes' typical price where known (within the day's range), else the print
+    const double o = b.o5 > 0 ? std::clamp(b.o5, b.l, b.h) : b.o;
+    d.O[k] = o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf;
   }
 }
 
@@ -544,6 +549,10 @@ int main(int argc, char** argv) {
   // weighs as its square, so a wide stop is chosen only where the share's days pay for its worst losses); 0: by its
   // record alone
   P.emplace("downside", 0.0);
+  // recovery: 1 learns each trade's bracket and ranks the orders by its recovery period: the sessions of its own
+  // expected gain (its log return after costs less its error, a session held) that win back one stop-out (the stop's
+  // log loss under the buy, its slip included): among the brackets that gain, the shortest; the orders shortest first
+  P.emplace("recovery", 0.0);
   // staleopen: 1 leaves out a day whose open is exactly the previous close (no known open: not bought, nor learnt
   // from). tradewindow: the sessions each trade's buy and bracket are learnt on.
   P.emplace("staleopen", 0.0), P.emplace("tradewindow", 250.0);
@@ -748,7 +757,7 @@ int main(int argc, char** argv) {
   const double halfLife = P["halflife"];
   const bool staleOpenLv = P["staleopen"] > 0;
   const double stopMax = P["stopmax"];
-  const bool downside = P["downside"] > 0;
+  const bool downside = P["downside"] > 0, recovery = P["recovery"] > 0;
   const auto learnLv = [&](std::size_t t, std::size_t i, LvScratch& w) -> std::array<double, 9> {
     std::array<double, 9> out{0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
     const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
@@ -865,6 +874,13 @@ int main(int argc, char** argv) {
       const double per = nf > 0 ? std::max(1.0, sd[kq] / nf) : 1.0;
       const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m);
       double sc = (m - std::sqrt(v / nEff)) / per;
+      if (recovery) {  // the recovery period, shortest best (a bracket that gains only)
+        if (!(sc > 0)) continue;
+        const double loss = -std::log((1 - tB[bq] * s0) * (1 - stopSlip * s0) / (1 + tE[eq] * s0));
+        sc = -(loss / sc);
+        if (sc > best) best = sc, bk = kq;
+        continue;
+      }
       if (downside) {  // the record over the downside deviation (only a record that gains is a choice)
         if (!(sc > 0)) continue;
         sc /= std::sqrt(std::max(sn[kq] / n, 1e-12));
@@ -1516,7 +1532,15 @@ int main(int argc, char** argv) {
   // The orders ranked by their expected return after costs (its chance to fill included): the backtests (Nov 2026)
   // found the likeliest gains the smaller ones, so the chances are shown with each order but do not order them.
   const auto finalP = [](const Order& x) { return std::isfinite(x.cFill) && std::isfinite(x.cGain) ? x.cFill * x.cGain : 0.0; };  // the report
-  std::stable_sort(final.begin(), final.end(), [](const Order& a, const Order& b) { return a.net > b.net; });
+  // recovery: an order's recovery period, the sessions of its expected gain that win back its stop-out; the orders
+  // shortest first (else by the expected return)
+  const auto recoveryOf = [&](const Order& x) {
+    const double st = stopOf(L, x.i), s0 = d.sigma[L * N + x.i], g = std::log1p(x.net) / double(std::max<std::size_t>(1, holdOf(L, x.i)));
+    if (!(st > 0 && x.limit > 0 && g > 0)) return 1e300;
+    return -std::log(st * (1 - stopSlip * (std::isfinite(s0) ? s0 : 0.0)) / x.limit) / g;
+  };
+  const auto byRank = [&](const Order& a, const Order& b) { return recovery ? recoveryOf(a) < recoveryOf(b) : a.net > b.net; };
+  std::stable_sort(final.begin(), final.end(), byRank);
 
   prof.check = clock() - cCheck;
   if (std::getenv("X_PROFILE"))
@@ -1739,7 +1763,7 @@ int main(int argc, char** argv) {
         x.gross = x.net + (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
         if (x.net > 0) watch.push_back(x);
       }
-      std::stable_sort(watch.begin(), watch.end(), [](const Order& a, const Order& b) { return a.net > b.net; });
+      std::stable_sort(watch.begin(), watch.end(), byRank);
       for (std::size_t q = 0; q < watch.size(); ++q) writeOrder(q, watch[q]);
       std::printf("strategy: the watchlist: %zu shares after the target expected to gain after their costs\n", watch.size());
     }

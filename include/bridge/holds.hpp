@@ -356,6 +356,7 @@ class Holds {
     if (has(plan, "bracketStopAt") && num(plan, "bracketStopAt") > 0) pos["bracketStop"] = num(plan, "bracketStopAt");
     if (plan.contains("openKeep") && plan.at("openKeep").is_object()) pos["openKeep"] = plan.at("openKeep");
     if (has(plan, "scale") && num(plan, "scale") != 0) pos["scale"] = num(plan, "scale");
+    if (has(plan, "sigma") && num(plan, "sigma") > 0) pos["sigma"] = num(plan, "sigma");  // the 5-minute rule's scale on its later days
     return pos;
   }
 
@@ -584,13 +585,27 @@ class Holds {
       if (f.ref == ref_ && f.side == "BOT") v[0] += f.shares, v[1] += f.shares * f.price, shares[sym] = f.share;
       else if (f.ref.rfind("ofm-" + market_, 0) == 0 && f.side == "SLD") v[2] += f.shares;
     }
+    // every active position: today's buys (their fills) and the book's positions held from earlier days (their buy
+    // price and daily volatility in the book, held at IBKR now)
+    struct Active {
+      std::string sym;
+      double qty, entry, sigma;
+    };
+    std::vector<Active> act;
     for (const auto& sym : order) {
       const auto& v = got[sym];
-      const double qty = v[0] - v[2];
       const ojson plan = asMap(map("plans").value(sym, ojson()));
-      const double sigma = has(plan, "sigma") ? num(plan, "sigma") : 0;
-      if (v[0] <= 0 || qty <= 1e-9 || !(sigma > 0)) continue;
-      const double entry = v[1] / v[0];
+      if (v[0] > 0 && v[0] - v[2] > 1e-9 && has(plan, "sigma") && num(plan, "sigma") > 0) act.push_back({sym, v[0] - v[2], v[1] / v[0], num(plan, "sigma")});
+    }
+    for (const auto& sym : keys(map("positions"))) {
+      const ojson pos = asMap(map("positions").value(sym, ojson()));
+      if (!held_.count(sym) || str(pos, "since") == today_ || shares.count(sym) || str(pos, "exiting") == today_) continue;
+      const double entry = has(pos, "entry") && num(pos, "entry") > 0 ? num(pos, "entry") : held_[sym].avgCost, sigma = has(pos, "sigma") ? num(pos, "sigma") : 0;
+      if (!(entry > 0 && sigma > 0 && held_[sym].qty > 0)) continue;
+      shares[sym] = held_[sym].share;
+      act.push_back({sym, held_[sym].qty, entry, sigma});
+    }
+    for (const auto& [sym, qty, entry, sigma] : act) {
       const auto bars = ib_.todayBars(shares[sym], barMin);
       if (bars.empty()) continue;
       {  // its realised volatility over the last 30 minutes against its normal: the next check's interval
@@ -607,10 +622,10 @@ class Holds {
       }
       const double c = bars.back()[3], z = (c / entry - 1) / sigma;
       std::optional<Ord> take, stop;
-      for (const auto& o : stopsOf(sym)) {
+      for (const auto& o : stopsOf(sym)) {  // its bracket, whenever placed (today's, or the day it was bought)
         if (o.action != "SELL") continue;
-        if (o.ref == stopRef_ + "T-" + today_) take = o;
-        if (o.ref == stopRef_ + "L-" + today_) stop = o;
+        if (o.ref.rfind(stopRef_ + "T-", 0) == 0) take = o;
+        if (o.ref.rfind(stopRef_ + "L-", 0) == 0) stop = o;
       }
       const Share cx = ib_.exitShare(shares[sym]);
       const Share& where = cx.valid() ? cx : shares[sym];
@@ -768,14 +783,15 @@ class Holds {
     if (now >= localToday(mo.zone, mo.hour, mo.minute) + std::chrono::minutes(sessionMinutes(market_) - kLateCutoffMinutes)) return;
     std::set<std::string> working, bought;
     bool asked = false;
-    // the book's missed orders first, then the watchlist by its expected gain (best first)
+    // the book's missed orders first, then the watchlist in the engine's order
     std::vector<std::string> queue;
     for (const auto& sym : keys(map("plans")))
       if (!isTrue(map("plans")[sym], "watch")) queue.push_back(sym);
     std::vector<std::string> watchOrder;
     for (const auto& sym : keys(map("plans")))
       if (isTrue(map("plans")[sym], "watch")) watchOrder.push_back(sym);
-    std::stable_sort(watchOrder.begin(), watchOrder.end(), [&](const std::string& a, const std::string& b) { return num(map("plans")[a], "expected") > num(map("plans")[b], "expected"); });
+    // in the engine's order (its watchlist ranked: the shortest recovery first, or the best expected gain)
+    std::stable_sort(watchOrder.begin(), watchOrder.end(), [&](const std::string& a, const std::string& b) { return num(map("plans")[a], "rank") < num(map("plans")[b], "rank"); });
     queue.insert(queue.end(), watchOrder.begin(), watchOrder.end());
     long long used = -1;  // the book's slots taken: its positions, today's buys working and bought (counted when first needed)
     for (const auto& sym : queue) {
@@ -1003,7 +1019,7 @@ class Holds {
         ojson plan = {{"conId", (long long)c.conId}, {"ticker", ticker}, {"limit", order.limit}, {"qty", qty}, {"bracket", bracket},
                       {"bracketTake", std::isnan(takeAt) ? ojson() : ojson(takeAt)}, {"bracketStopAt", std::isnan(stopAt) ? ojson() : ojson(stopAt)},
                       {"scale", scale}, {"exit", has(o, "exit") ? o.at("exit") : ojson("up")}, {"exitAbove", has(o, "exitAbove") ? ojson(num(o, "exitAbove")) : ojson()},
-                      {"days", holdDays}, {"expected", has(o, "expected") ? num(o, "expected") : 0.0}, {"watch", true}, {"fallback", "watching"}, {"placed", today_}};
+                      {"days", holdDays}, {"expected", has(o, "expected") ? num(o, "expected") : 0.0}, {"rank", watched}, {"watch", true}, {"fallback", "watching"}, {"placed", today_}};
         if (o.contains("openKeep") && o.at("openKeep").is_object() && has(o.at("openKeep"), "lo") && has(o.at("openKeep"), "hi"))
           plan["openKeep"] = {{"lo", num(o.at("openKeep"), "lo") * scale}, {"hi", num(o.at("openKeep"), "hi") * scale}};
         if (has(o, "sigma") && num(o, "sigma") > 0) plan["sigma"] = num(o, "sigma");

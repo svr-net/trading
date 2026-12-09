@@ -256,7 +256,7 @@ std::map<std::string, double> fxRates(const std::string& path) {  // each curren
 // The intraday rule (include/scan/intraday.hpp): the budget run's trades (X_TRADELOG) replayed on their day's 5-minute
 // bars from the store (OFM_INTRADAY, data/intraday: the market's exchanges of svr-net/eod-intraday, <EXCHANGE>/<SYMBOL>/<yyyy-mm>.json), the rule learnt
 // walk-forward; its record out of sample beside the fixed bracket's. The bridge's 5-minute checks apply it.
-ojson intradayRule(const std::string& market, const std::string& tradeLog, const std::string& csvPath, std::vector<std::string>& lines) {
+ojson intradayRule(const std::string& market, const std::string& tradeLog, const std::string& csvPath, std::vector<std::string>& lines, bool recovery = false) {
   std::map<std::string, std::vector<std::string>> days;
   std::map<std::pair<std::string, std::string>, double> closeOf;
   {
@@ -323,7 +323,7 @@ ojson intradayRule(const std::string& market, const std::string& tradeLog, const
     }
     if (!t.bars.empty() && t.close > 0) all.push_back(std::move(t));
   }
-  const auto L = intraday::learn(all, 0.1);
+  const auto L = intraday::learn(all, 0.1, 250, 30, 2.0, recovery);
   const auto f = intraday::scoreOf(L.fixed), c = intraday::scoreOf(L.chosen);
   std::vector<double> d;
   for (std::size_t k = 0; k < L.fixed.size(); ++k) d.push_back(L.chosen[k] - L.fixed[k]);
@@ -1017,7 +1017,9 @@ int cmdRun(const std::vector<std::string>& args) {
   {  // the 5-minute rule learnt on this book's trades (the bridge's 5-minute checks apply it)
     std::vector<std::string> il;
     const auto cv = std::find(model.begin(), model.end(), "--csv");
-    const ojson rule = cv != model.end() && cv + 1 != model.end() ? intradayRule(market, "data/budget/trades-" + K + ".csv", *(cv + 1), il) : ojson();
+    // the market's recovery (config/markets.json): the 5-minute rule chosen by its recovery period as the brackets are
+    const bool recov = s.contains("params") && s["params"].value("recovery", 0.0) > 0;
+    const ojson rule = cv != model.end() && cv + 1 != model.end() ? intradayRule(market, "data/budget/trades-" + K + ".csv", *(cv + 1), il, recov) : ojson();
     book["intraday"] = rule.is_null() ? ojson(intraday::Rule{}.json()) : rule;
     // the daily bars' backtest assumes the day's path; the real 5-minute bars say what the trades made: a market whose
     // trades lose there after costs (50 or more replayed) places nothing
@@ -1625,10 +1627,11 @@ int cmdLowFirst(const std::vector<std::string>& a) {
   std::string header;
   std::getline(in, header);
   if (!header.empty() && header.back() == '\r') header.pop_back();
-  const bool had = header.find(",lowfirst") != std::string::npos;
+  const bool had = header.find(",lowfirst") != std::string::npos;  // lowfirst,open5 there already: made again
   // a share's months (its folder found once), each month's days: the bar index of its low and of its high
   std::map<std::string, fs::path> dirOf;
-  std::map<std::pair<std::string, std::string>, std::map<std::string, int>> monthOf;  // (symbol, yyyy-mm) -> date -> lowfirst
+  // (symbol, yyyy-mm) -> date -> {lowfirst (-1 unknown), the first 5-minute bar's typical price (0 unknown)}
+  std::map<std::pair<std::string, std::string>, std::map<std::string, std::pair<int, double>>> monthOf;
   const auto folder = [&](const std::string& ticker) -> fs::path {
     if (const auto it = dirOf.find(ticker); it != dirOf.end()) return it->second;
     std::string sym = ticker.substr(ticker.find(':') == std::string::npos ? 0 : ticker.find(':') + 1);
@@ -1644,47 +1647,66 @@ int cmdLowFirst(const std::vector<std::string>& a) {
       }
     return dirOf[ticker] = got;
   };
-  std::string out = (had ? header : header + ",lowfirst") + "\n";
+  std::string out = (had ? header.substr(0, header.find(",lowfirst")) : header) + ",lowfirst,open5\n";
   std::size_t rows = 0, known = 0;
   for (std::string l; std::getline(in, l);) {
     if (!l.empty() && l.back() == '\r') l.pop_back();
     if (l.empty()) continue;
-    if (had) l = l.substr(0, l.rfind(','));
+    if (had) l = l.substr(0, l.rfind(',', l.rfind(',') - 1));
     ++rows;
     const auto c1 = l.find(','), c2 = l.find(',', c1 + 1);
-    std::string lf;
+    std::string lf, o5;
     if (c1 != std::string::npos && c2 != std::string::npos) {
       const std::string date = l.substr(0, std::min<std::size_t>(10, c1)), ticker = l.substr(c1 + 1, c2 - c1 - 1);
       const fs::path dir = folder(ticker);
       if (!dir.empty() && date.size() >= 7) {
         auto& m = monthOf[{dir.string(), date.substr(0, 7)}];
         if (m.empty()) {
-          m[""] = -1;  // read once
+          m[""] = {-1, 0.0};  // read once
           ojson j;
           if (tryOJson((dir / (date.substr(0, 7) + ".json")).string(), j) && j.contains("days") && j["days"].is_object())
             for (auto& [day, bars] : j["days"].items()) {
               int lo = -1, hi = -1;
               double L = 1e300, H = -1e300;
               int k = 0;
-              std::vector<std::pair<std::string, std::pair<double, double>>> v;
+              std::vector<std::pair<std::string, std::array<double, 3>>> v;
               for (const auto& b : bars)
-                if (b.is_array() && b.size() >= 3 && b[1].is_number() && b[2].is_number()) v.push_back({b[0].get<std::string>(), {b[1].get<double>(), b[2].get<double>()}});
+                if (b.is_array() && b.size() >= 4 && b[1].is_number() && b[2].is_number() && b[3].is_number())
+                  v.push_back({b[0].get<std::string>(), {b[1].get<double>(), b[2].get<double>(), b[3].get<double>()}});
               std::sort(v.begin(), v.end());
-              for (const auto& [tm, hl] : v) {
-                if (hl.first > H) H = hl.first, hi = k;
-                if (hl.second < L) L = hl.second, lo = k;
+              for (const auto& [tm, hlc] : v) {
+                if (hlc[0] > H) H = hlc[0], hi = k;
+                if (hlc[1] < L) L = hlc[1], lo = k;
                 ++k;
               }
-              m[day] = lo < 0 || hi < 0 || lo == hi ? -1 : lo < hi ? 1 : 0;
+              // the open one could buy at: the first 5 minutes' typical price (the opening print of a thin share is
+              // often the day's extreme, not a price an order gets)
+              const double typ = v.empty() ? 0.0 : (v[0].second[0] + v[0].second[1] + v[0].second[2]) / 3;
+              m[day] = {lo < 0 || hi < 0 || lo == hi ? -1 : lo < hi ? 1 : 0, typ};
             }
         }
-        if (const auto it = m.find(date); it != m.end() && it->second >= 0) lf = std::to_string(it->second), ++known;
+        if (const auto it = m.find(date); it != m.end()) {
+          if (it->second.first >= 0) lf = std::to_string(it->second.first), ++known;
+          if (it->second.second > 0) o5 = f("%.6g", it->second.second);
+        }
       }
     }
-    out += l + "," + lf + "\n";
+    out += l + "," + lf + "," + o5 + "\n";
   }
   writeFile(path, out);
   std::printf("lowfirst %s: %zu of %zu days with their real order from the 5-minute bars (%.0f%%)\n", market.c_str(), known, rows, rows ? 100.0 * double(known) / double(rows) : 0.0);
+  return 0;
+}
+
+// The 5-minute rule's walk-forward backtest on a backtest's trades (the engine's X_TRADELOG) and their daily bars, as
+// the scan learns it for the book: each trade replayed on its real 5-minute bars, out of sample after costs.
+//   intraday MARKET TRADELOG STOCKS [--recovery]
+int cmdIntraday(const std::vector<std::string>& a) {
+  if (a.size() < 4) die("intraday MARKET TRADELOG STOCKS [--recovery]");
+  std::vector<std::string> lines;
+  const ojson r = intradayRule(a[1], a[2], a[3], lines, a.size() > 4 && a[4] == "--recovery");
+  for (const auto& l : lines) std::cout << l << "\n";
+  std::cout << "rule: " << r.dump() << "\n";
   return 0;
 }
 
@@ -1911,6 +1933,7 @@ int main(int argc, char** argv) {
     if (a[0] == "charts") return cmdCharts(a);
     if (a[0] == "dip") return cmdDip(a);
     if (a[0] == "lowfirst") return cmdLowFirst(a);
+    if (a[0] == "intraday") return cmdIntraday(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());
