@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <string>
 #include <cstdint>
 #include <vector>
 
@@ -200,6 +202,23 @@ class DiffNet {
   }
 
   std::size_t trained = 0;
+
+  // The weights to a file and back (the evening's network: the 5-minute rescans shape with it, not retrained).
+  bool save(const std::string& path) const {
+    std::ofstream f(path, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(&trained), sizeof trained);
+    f.write(reinterpret_cast<const char*>(W1), sizeof W1), f.write(reinterpret_cast<const char*>(b1), sizeof b1);
+    f.write(reinterpret_cast<const char*>(W2), sizeof W2), f.write(reinterpret_cast<const char*>(b2), sizeof b2);
+    return bool(f);
+  }
+  bool load(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    f.read(reinterpret_cast<char*>(&trained), sizeof trained);
+    f.read(reinterpret_cast<char*>(W1), sizeof W1), f.read(reinterpret_cast<char*>(b1), sizeof b1);
+    f.read(reinterpret_cast<char*>(W2), sizeof W2), f.read(reinterpret_cast<char*>(b2), sizeof b2);
+    if (!f) trained = 0;
+    return bool(f);
+  }
 
  private:
   static constexpr double kMu = 0.002, kS = 0.7, kLr = 0.003, kB1 = 0.9, kB2 = 0.999, kDecay = 1e-4;

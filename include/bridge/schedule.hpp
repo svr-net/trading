@@ -7,8 +7,8 @@
 //   leftovers   the model's shares from earlier days sold, from 30 minutes before the placing to 15 before the close
 //   place       the day's orders checked (a multi-day book: placed by hold-place), once the leftovers are settled
 //   hold-place  the multi-day book placed (once `place` is done)
-//   hold-protect  from the placing to the close (the brackets kept working, the learnt rule): every 5 minutes at the
-//               positions' normal volatility, 2 to 15 minutes as it rises or falls (the hold book's protectEvery)
+//   hold-protect  from the placing to the close: every 5 minutes (each 5-minute bar), the brackets kept working and the
+//               engine's rescan on the session so far
 //   close       at the close step's time (9 minutes' window): today's day orders sold in the closing auction
 //   hold-close  the multi-day book's close, in the same window; hold-record its catch-up within 6 hours after
 //   flat        30 minutes to 4 hours after the close: is any of the model's shares still held?
@@ -80,7 +80,6 @@ struct World {
   bool stepsPending = false;                  // a step of the day (any market) running or its report due
   bool buysOn = true;                         // automatic buying on (config/buys.json)
   bool holdBook = false;                      // the market's orders are a multi-day book
-  double protectEvery = 5;                    // the minutes between the hold book's checks (its volatility sets it)
   bool automatic = true;                      // the market is automatic (AUTO_MARKETS)
   bool weekends = false;                      // AUTO_WEEKENDS
   bool barsDaily = true, intradayOn = true;   // BARS_DAILY, INTRADAY
@@ -97,11 +96,10 @@ inline bool mayTry(const World& w, const std::string& step, double everyMin, int
 
 // A market's checks of the day (the desk's: their count, the last one's time and outcome, the interval) after one more:
 // a new day (or none yet) starts again from 0.
-inline void countCheck(ojson& c, const std::string& day, const std::string& at, bool ok, const std::string& acted, double every) {
+inline void countCheck(ojson& c, const std::string& day, const std::string& at, bool ok, const std::string& acted) {
   if (!c.is_object() || c.value("day", std::string()) != day) c = {{"day", day}, {"count", 0}};
   c["count"] = c.value("count", 0) + 1;
   c["last"] = at, c["ok"] = ok, c["acted"] = acted;
-  if (every > 0) c["every"] = every;
 }
 
 // The steps to start now in the market, in order.
@@ -143,7 +141,7 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
       !protect && mayTry(w, "hold-record", 10, 3))
     out.push_back("hold-record");
   if (hold && up && between(at(m, t.place, w.now), at(m, t.close, w.now)) && !running("hold-place") && !running("hold-close") && !protect &&
-      mayTry(w, "hold-protect", w.protectEvery, 0))
+      mayTry(w, "hold-protect", 5, 0))
     out.push_back("hold-protect");
   if (up && between(at(m, t.close, w.now, 30), at(m, t.close, w.now, 240)) && !isDone("flat") && mayTry(w, "flat", 10, 0)) out.push_back("flat");
   if (between(at(m, t.report, w.now), at(m, t.report, w.now, 180)) && !isDone("report") && mayTry(w, "report", 10, 0)) out.push_back("report");

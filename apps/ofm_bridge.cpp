@@ -34,6 +34,7 @@
 #include "bridge/holds.hpp"
 #include "bridge/http.hpp"
 #include "bridge/isolate.hpp"
+#include "bridge/rescan.hpp"
 #include "bridge/mirror.hpp"
 #include "bridge/recordings.hpp"
 #include "bridge/schedule.hpp"
@@ -149,7 +150,6 @@ class Bridge {
   std::set<std::string> finalReads;  // "trades-<MARKET>", "portfolio": the cached read was taken once the day was over
   std::set<std::string> reading;
   std::map<std::string, std::pair<std::string, bool>> liveHold;  // market -> (day, is a hold book)
-  std::map<std::string, double> protectEvery;                    // market -> the minutes to its hold book's next check
   struct Gateway {
     std::optional<bool> ok;
     int fails = 0, closed = 0, restarts = 0;
@@ -332,6 +332,7 @@ class Bridge {
       r = isolated(m + " " + action, kJobSeconds, [&] {
         auto ib = Ib::connect(rec::clientId(m) + 7);
         Holds h(*ib, m, action, statePath, 1000.0, day);
+        h.setRescan([&](const rescan::Bars& bars) { return rescan::run(m, day, bars); });
         const std::string summary = h.run(bk);
         ib->close();
         return ojson{{"lines", h.lines()}, {"last", summary}};
@@ -341,14 +342,6 @@ class Bridge {
       throw;
     }
     mirror.changed();
-    try {
-      const ojson st = ojson::parse(std::ifstream(statePath));
-      if (st.contains("protectEvery") && st["protectEvery"].is_number()) {
-        std::lock_guard<std::mutex> l(m_);
-        protectEvery[m] = st["protectEvery"].get<double>();
-      }
-    } catch (...) {
-    }
     return {0, r.value("lines", std::vector<std::string>{}), r.value("last", "")};
   }
 
@@ -387,7 +380,7 @@ class Bridge {
       std::string acted;
       for (const auto& x : r.lines)
         if (x.find("bought back") != std::string::npos || x.find("NO STOP") != std::string::npos || x.find("partly filled") != std::string::npos ||
-            x.find("sigma") != std::string::npos || x.find("checks every") != std::string::npos || x.find("in the auction") != std::string::npos ||
+            x.find("the rescan") != std::string::npos || x.find("in the auction") != std::string::npos ||
             x.find("without a stop") != std::string::npos || x.find("with a stop") != std::string::npos || x.find("bought later") != std::string::npos)
           acted += (acted.empty() ? "" : "; ") + x;
       return {r.code == 0, acted.empty() ? "" : acted};
@@ -404,8 +397,7 @@ class Bridge {
     if (!d.ok || !d.summary.empty() || failedBefore) log(m, "hold-protect", d.ok, d.ok && d.summary.empty() ? "checked again: OK" : d.summary, !d.summary.empty());
     {
       std::lock_guard<std::mutex> l(m_);
-      const auto it = protectEvery.find(m);
-      sch::countCheck(checksLog[m], today(m), std::format("{:%FT%TZ}", floor<seconds>(clockNow())), d.ok, d.summary, it == protectEvery.end() ? 0.0 : it->second);
+      sch::countCheck(checksLog[m], today(m), std::format("{:%FT%TZ}", floor<seconds>(clockNow())), d.ok, d.summary);
     }
     return d;
   }
@@ -802,7 +794,6 @@ class Bridge {
     w.holdBook = w.automatic && liveIsHold(m);
     {
       std::lock_guard<std::mutex> l(m_);
-      if (const auto it = protectEvery.find(m); it != protectEvery.end()) w.protectEvery = it->second;
     }
     w.weekends = !env("AUTO_WEEKENDS", "").empty();
     w.barsDaily = env("BARS_DAILY", "1") != "0", w.intradayOn = env("INTRADAY", "1") != "0", w.barsSaturday = env("AUTO_BARS", "06:00");

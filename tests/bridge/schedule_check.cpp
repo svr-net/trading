@@ -58,11 +58,11 @@ static Day walk(const std::string& m, const std::string& day, sch::World w0, con
 int main() {
   {  // the checks' count: the first of the day (no record yet), then on; a new day from 0
     bridge::ojson c;
-    sch::countCheck(c, "2026-12-07", "2026-12-07T17:00:00Z", true, "", 5);
-    sch::countCheck(c, "2026-12-07", "2026-12-07T17:05:00Z", false, "x", 0);
-    const bool same = c["count"] == 2 && c["last"] == "2026-12-07T17:05:00Z" && c["ok"] == false && c["every"] == 5.0;
-    sch::countCheck(c, "2026-12-08", "2026-12-08T09:00:00Z", true, "", 4);
-    expect(same && c["count"] == 1 && c["day"] == "2026-12-08" && c["every"] == 4.0, "the checks counted: the first of the day with no record yet, then on; a new day from 0");
+    sch::countCheck(c, "2026-12-07", "2026-12-07T17:00:00Z", true, "");
+    sch::countCheck(c, "2026-12-07", "2026-12-07T17:05:00Z", false, "x");
+    const bool same = c["count"] == 2 && c["last"] == "2026-12-07T17:05:00Z" && c["ok"] == false;
+    sch::countCheck(c, "2026-12-08", "2026-12-08T09:00:00Z", true, "");
+    expect(same && c["count"] == 1 && c["day"] == "2026-12-08", "the checks counted: the first of the day with no record yet, then on; a new day from 0");
   }
   sch::World auto0;
   auto0.holdBook = true;

@@ -55,26 +55,28 @@ RUN set -e; mkdir -p /tmp/tw /opt/twsapi-lib; cd /opt/twsapi-client; \
 
 FROM cppdeps AS cppbridge
 WORKDIR /src
-# only the bridge's own sources (the C++ it includes), so a change elsewhere (the engine, the scan, the desk) reuses
-# this stage from the cache
+# the bridge's own sources and the engine its 5-minute rescans run (include/bridge/rescan.hpp), so a change elsewhere
+# (the engine, the scan, the desk) reuses this stage from the cache
 COPY CMakeLists.txt ./
 COPY include/eod/ include/eod/
 COPY include/bridge/ include/bridge/
+COPY include/strategy/ include/strategy/
+COPY backends/ backends/
 COPY src/ src/
-COPY apps/ofm_bridge.cpp apps/eod_git.cpp apps/
+COPY apps/ofm_bridge.cpp apps/eod_git.cpp apps/ofm_strategy.cpp apps/
 COPY tests/eod/ tests/eod/
 COPY tests/bridge/ tests/bridge/
 # Built dynamically, glibc from the gateway's own system (a static glibc would not resolve github.com there); every
 # other library beside them in /out/lib (their rpath), checked in the gateway's slim system below.
 RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOFM_BRIDGE_ONLY=ON -DTWSAPI_DIR=/opt/twsapi-client \
       -DTWSAPI_LIB=/opt/twsapi-lib/libtwsapi.a -DPROTOBUF_DIR=/opt/pb -DBID_LIB=/opt/bid/libbid.a -DBRIDGE_BUNDLE=ON > /dev/null \
- && cmake --build build --target ofm_bridge eod_git eod_git_check bridge_ib_check bridge_holds_check bridge_steps_check bridge_schedule_check \
-      bridge_recordings_check bridge_isolate_check bridge_store_check bridge_mirror_check \
+ && cmake --build build --target ofm_bridge eod_git ofm_strategy eod_git_check bridge_ib_check bridge_holds_check bridge_steps_check bridge_schedule_check \
+      bridge_recordings_check bridge_isolate_check bridge_rescan_check bridge_store_check bridge_mirror_check \
  && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check \
- && build/bridge_recordings_check && build/bridge_isolate_check && build/bridge_store_check && build/bridge_mirror_check && build/eod_git_check build/eod_git \
+ && build/bridge_recordings_check && build/bridge_isolate_check && build/bridge_rescan_check && build/bridge_store_check && build/bridge_mirror_check && build/eod_git_check build/eod_git \
  && sh tests/bridge/e2e.sh build \
- && mkdir -p /out/lib /out/zoneinfo && cp build/ofm_bridge build/eod_git /out/ && cp /usr/share/zoneinfo/tzdata.zi /out/zoneinfo/ \
- && for b in /out/ofm_bridge /out/eod_git; do ldd "$b" | awk '/=> \//{print $3}'; done | sort -u \
+ && mkdir -p /out/lib /out/zoneinfo && cp build/ofm_bridge build/eod_git build/ofm_strategy /out/ && cp /usr/share/zoneinfo/tzdata.zi /out/zoneinfo/ \
+ && for b in /out/ofm_bridge /out/eod_git /out/ofm_strategy; do ldd "$b" | awk '/=> \//{print $3}'; done | sort -u \
       | grep -vE '/(libc|libm|libpthread|libdl|librt|libresolv)\.so|ld-linux' | xargs -I{} cp -L {} /out/lib/
 
 # --- The container --------------------------------------------------------------------------------------------
@@ -112,7 +114,7 @@ RUN set -e; bash /tmp/slim-rootfs.sh /rootfs; \
     chroot /rootfs /bin/bash -c 'set -e; xkbcomp -version; envsubst --version | head -1; setpriv --version; openssl version; curl --version | head -1; pgrep --version; busybox true; command -v Xvfb'; \
     # the bridge's libraries resolve in the slim image (through the loader: the chroot has no /proc for $ORIGIN)
     mkdir -p /rootfs/app && cp -a /app/bridge /rootfs/app/bridge \
- && chroot /rootfs /bin/bash -c 'set -e; for b in ofm_bridge eod_git; do l=$(/lib64/ld-linux-x86-64.so.2 --list /app/bridge/$b 2>&1) || { echo "$l"; exit 1; }; if echo "$l" | grep -q "not found"; then echo "$l"; exit 1; fi; done; /lib64/ld-linux-x86-64.so.2 /app/bridge/eod_git 2>&1 | grep -q usage' \
+ && chroot /rootfs /bin/bash -c 'set -e; for b in ofm_bridge eod_git ofm_strategy; do l=$(/lib64/ld-linux-x86-64.so.2 --list /app/bridge/$b 2>&1) || { echo "$l"; exit 1; }; if echo "$l" | grep -q "not found"; then echo "$l"; exit 1; fi; done; /lib64/ld-linux-x86-64.so.2 /app/bridge/eod_git 2>&1 | grep -q usage' \
  && rm -rf /rootfs/app/bridge
 
 FROM scratch
