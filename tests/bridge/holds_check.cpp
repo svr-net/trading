@@ -584,19 +584,28 @@ static std::string rescanCheck() {
   const auto aStop = b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "STP"; });
   check(eee.size() == 1 && eee[0]->order.limit == 51 && b.where([&](const T& t) { return t.order.parentId == eee[0]->id && t.order.type == "STP" && t.order.aux == 48; }).size() == 1,
         "the missed order bought at its rescanned limit with its new stop: " + acted);
-  check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY"; }).empty(), "the watched share over its new limit: not bought: " + acted);
+  const auto ddd = b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; });
+  check(ddd.size() == 1 && ddd[0]->order.limit == 99 && ddd[0]->order.type == "LMT" && ddd[0]->order.tif == "DAY",
+        "the watched share over its new limit: a buy working at it, a day order: " + acted);
   check(!aStop.empty() && aStop[0]->order.aux == 340 && contains(acted, "the rescan's stop 330 -> 340"), "the held position's stop moved to the rescan's: " + acted);
   const ojson rs = state(st)["rescan"];
   check(rs.value("asked", 0) == 3 && rs.value("answered", false) && rs.value("chosen", 0) == 3 && !rs.value("at", std::string()).empty(), "the last rescan kept in the state: " + rs.dump());
-  answer = ojson{{"orders", ojson::array({{{"ticker", "EEE"}, {"limit", 51.0}, {"bracketStop", 48.0}, {"days", 1}}})}};
+  answer = ojson{{"orders", ojson::array({{{"ticker", "EEE"}, {"limit", 51.0}, {"bracketStop", 48.0}, {"days", 1}}, {{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
   const std::string dropped = check5(9, 10);
   check(b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "MKT"; }).size() == 1 && contains(dropped, "no longer holds it: sold"),
         "the held position the rescan dropped: sold: " + dropped);
-  b.bars5["DDD"].push_back({100.5, 100.5, 98.0, 98.5});
+  answer = ojson{{"orders", ojson::array({{{"ticker", "EEE"}, {"limit", 51.0}, {"bracketStop", 48.0}, {"days", 1}}, {{"ticker", "DDD"}, {"limit", 98.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
+  const std::string moved = check5(9, 15);
+  const auto ddd2 = b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; });
+  check(ddd2.size() == 1 && ddd2[0]->order.limit == 98 && contains(moved, "the rescan moved its buy 99 -> 98"), "its limit moved: the buy placed again at the new one: " + moved);
+  answer = ojson{{"orders", ojson::array({{{"ticker", "EEE"}, {"limit", 51.0}, {"bracketStop", 48.0}, {"days", 1}}})}};
+  const std::string droppedBuy = check5(9, 20);
+  check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; }).empty() && contains(droppedBuy, "the rescan no longer buys it"),
+        "a share the rescan no longer holds: its buy cancelled: " + droppedBuy);
   answer = ojson{{"orders", ojson::array({{{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
   const std::string late = check5(16, 10);
-  check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY"; }).empty(), "30 minutes before the close: no buy: " + late);
-  return placed + none + acted + dropped + late;
+  check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; }).empty(), "30 minutes before the close: no buy: " + late);
+  return placed + none + acted + dropped + moved + droppedBuy + late;
 }
 
 int main() {
@@ -619,7 +628,10 @@ int main() {
   show(euBook(), "Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
   show(bracketBook(), "intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");
   show(bracketHold(), "held over two sessions: its bracket good till cancelled, kept at the first close, placed again by the 5-minute protection when it stopped working, sold at the second close; OK");
-  show(rescanCheck(), "the 5-minute rescan: its book is the book now: a held position's new bracket, a dropped one sold, a missed order bought at its new limit with its stop; nothing without an answer or near the close; OK");
+  check(bridge::tickerOf({7, "WKL", "SMART", "AEB", "EUR"}, "EU") == "AMS:WKL" && bridge::tickerOf({8, "IFX", "IBIS", "IBIS", "EUR"}, "INDEX") == "FRA:IFX" &&
+            bridge::tickerOf({9, "BRK B", "SMART", "NYSE", "USD"}, "US") == "BRK.B" && bridge::tickerOf({10, "VTU", "LSE", "LSE", "GBP"}, "UK") == "VTU",
+        "tickerOf: the engine's name of an IBKR share");
+  show(rescanCheck(), "the 5-minute rescan: its book is the book now: a held position's new bracket, a dropped one sold; a buy working at each new limit with its stop, moved with it, cancelled when dropped; nothing without an answer or near the close; OK");
   show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");
   show(usBook(), "US: BRK.B as BRK B, routed SMART, good only through New York's opening auction; OK");

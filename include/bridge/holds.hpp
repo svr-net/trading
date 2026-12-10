@@ -88,6 +88,21 @@ inline std::string ibSymbol(std::string ticker, const std::string& market) {
   return ticker;
 }
 
+// The engine's ticker of an IBKR share (shareOf's reverse): EXCHANGE:SYMBOL by its primary exchange, the bare symbol
+// in the UK and the US; empty when its exchange is not one traded.
+inline std::string tickerOf(const Share& s, const std::string& market) {
+  if (market == "UK") return s.symbol;
+  if (market == "US") {
+    std::string t = s.symbol;
+    std::replace(t.begin(), t.end(), ' ', '.');
+    return t;
+  }
+  for (const std::string& ex : {s.primaryExchange, s.exchange})
+    for (const auto& [code, v] : exchangeVenue())
+      if (!ex.empty() && v.exchange == ex && v.currency == s.currency) return code + ":" + s.symbol;
+  return "";
+}
+
 // The share of an order's ticker (EXCHANGE:SYMBOL, or the market's venue); invalid for an exchange not traded.
 inline Share shareOf(const std::string& ticker, const std::string& market) {
   const auto k = ticker.find(':');
@@ -468,8 +483,14 @@ class Holds {
     const auto scaleOf = [](const ojson& m) { return has(m, "scale") && num(m, "scale") != 0 ? num(m, "scale") : 1.0; };
     std::map<std::string, Cand> cands;  // by the engine's ticker
     for (const auto& sym : keys(map("positions"))) {  // held from an earlier day
-      const ojson pos = asMap(map("positions")[sym]);
-      if (held_.count(sym) && has(pos, "ticker") && str(pos, "exiting") != today_) cands[str(pos, "ticker")] = {sym, held_[sym].share, scaleOf(pos), true, "positions"};
+      ojson& pos = map("positions")[sym];
+      if (!held_.count(sym) || str(asMap(pos), "exiting") == today_) continue;
+      if (!has(pos, "ticker")) {  // recorded before positions kept it: the engine's name from IBKR's contract
+        const std::string tk = tickerOf(ib_.qualify(held_[sym].share), market_);
+        if (tk.empty()) continue;
+        pos["ticker"] = tk;
+      }
+      cands[str(pos, "ticker")] = {sym, held_[sym].share, scaleOf(pos), true, "positions"};
     }
     for (const auto& sym : keys(map("plans"))) {  // today's orders and watchlist: bought (held) or not
       const ojson p = asMap(map("plans")[sym]);
@@ -527,43 +548,66 @@ class Holds {
         lines_.push_back(cd.sym + ": the rescan's " + (isTake ? "take-profit " : "stop ") + g(was) + " -> " + g(lv));
       }
     }
-    // the buys: the rescan's book in its order, into the free slots
-    if (now >= open + std::chrono::minutes(sessionMinutes(market_) - kLateCutoffMinutes)) return;
-    std::set<std::string> taken;
+    // the buys: the rescan's book as working orders. Each share it holds that is not bought yet has a day buy at its
+    // newly learnt limit with its bracket (a limit is learnt from the price now: it works until the price comes to
+    // it, as the engine learns it); a buy whose limit moved is placed again at the new one, a buy for a share it no
+    // longer holds is cancelled. Into the free slots, in its order; none in the session's last kLateCutoffMinutes.
+    const bool late = now >= open + std::chrono::minutes(sessionMinutes(market_) - kLateCutoffMinutes);
+    std::map<std::string, Ord> working;  // symbol -> its buy of today working
+    std::set<std::string> bought;
     for (const auto& t : ib_.openOrders())
-      if (t.ref == ref_ && t.action == "BUY" && !t.dead()) taken.insert(t.share.symbol);
+      if (t.ref == ref_ && t.action == "BUY" && !t.dead()) working[t.share.symbol] = t;
     for (const auto& f : ib_.fills())
-      if (f.ref == ref_ && f.side == "BOT") taken.insert(f.share.symbol);
+      if (f.ref == ref_ && f.side == "BOT") bought.insert(f.share.symbol);
+    std::set<std::string> keep;  // the symbols the rescan buys
+    for (const auto& o : out["orders"])
+      if (const auto cd = cands.find(str(o, "ticker")); cd != cands.end()) keep.insert(cd->second.sym);
+    for (const auto& [sym, t] : working)  // a buy the rescan no longer holds (or too late in the session): cancelled
+      if ((!keep.count(sym) || late) && t.filled <= 0) {
+        ib_.cancel(t.orderId);
+        lines_.push_back(sym + (late ? ": the session nearly over: its buy cancelled" : ": the rescan no longer buys it: its buy cancelled"));
+      }
+    if (late) return;
+    long long taken = (long long)bought.size();
     for (const auto& [k, v] : map("positions").items())
-      if (v.is_object() && v.contains("days") && str(v, "exiting") != today_) taken.insert(k);
+      if (v.is_object() && v.contains("days") && str(v, "exiting") != today_ && !bought.count(k)) ++taken;
+    for (const auto& [sym, t] : working)
+      if (keep.count(sym) && !bought.count(sym)) ++taken;
     const long long slots = st_.contains("slots") && st_["slots"].is_number() ? st_["slots"].get<long long>() : 10;
-    long long free = slots - (long long)taken.size();
+    long long free = slots - taken;
     for (const auto& o : out["orders"]) {
       const std::string tk = str(o, "ticker");
       const auto cd = cands.find(tk);
-      if (free <= 0 || cd == cands.end() || cd->second.held || taken.count(cd->second.sym) || !bars.count(tk) || !(num(o, "limit") > 0)) continue;
+      if (cd == cands.end() || cd->second.held || bought.count(cd->second.sym) || !bars.count(tk) || !(num(o, "limit") > 0)) continue;
       const Cand& c = cd->second;
       const Share cx = ib_.exitShare(c.share);
       const Ticks t = !c.share.exchange.empty() && cx.valid() && c.share.exchange != cx.exchange ? ib_.ticks(c.share) : ib_.ticks(cx.valid() ? cx : c.share);
-      const double lim = roundTo(num(o, "limit") * c.scale, t.at(num(o, "limit") * c.scale), "down"), last = bars[tk].back()[3] * c.scale;
-      if (!(last <= lim)) continue;  // not at its limit now: the next check
+      const double lim = roundTo(num(o, "limit") * c.scale, t.at(num(o, "limit") * c.scale), "down");
+      const auto w = working.find(c.sym);
+      if (w != working.end()) {
+        if (std::fabs(w->second.limit - lim) < t.at(lim) / 2 || w->second.filled > 0) continue;  // working at it already
+        ib_.cancel(w->second.orderId);  // its limit moved: placed again at the new one (its slot kept)
+      } else if (free <= 0) {
+        continue;
+      } else {
+        --free;
+      }
       ojson withPx = o;
       withPx["limit"] = num(o, "limit");
       const double qty = sharesFor(o, capitalOf(o, capital_), perShare(withPx, market_));
-      if (qty < 1) continue;
       const double takeAt = has(o, "bracketTake") && num(o, "bracketTake") > 0 ? num(o, "bracketTake") * c.scale : NAN;
       const double stopAt = has(o, "bracketStop") && num(o, "bracketStop") > 0 ? num(o, "bracketStop") * c.scale : NAN;
-      if (std::isnan(stopAt)) continue;  // never without a stop
+      if (qty < 1 || std::isnan(stopAt)) continue;  // never without a stop
       const long long holdDays = has(o, "days") && num(o, "days") > 0 ? (long long)num(o, "days") : 1LL;
       std::string how = "at its rescanned limit (a day order)";
       const Fate f = ib_.fate(placeBuy(c.share, NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY"), qty, true, takeAt, stopAt, holdDays, how), 20);
       ojson& p = map("plans")[c.sym];
       p["limit"] = lim, p["qty"] = qty, p["bracket"] = true, p["bracketTake"] = std::isnan(takeAt) ? ojson() : ojson(takeAt), p["bracketStopAt"] = stopAt;
-      p["days"] = holdDays, p["late"] = {{"at", utcStamp(now)}, {"close", last}};
+      p["days"] = holdDays, p["late"] = {{"at", utcStamp(now)}, {"close", bars[tk].back()[3] * c.scale}};
       if (has(o, "sigma")) p["sigma"] = num(o, "sigma");
-      if (!map("pending").contains(c.sym)) map("pending")[c.sym] = p;
-      taken.insert(c.sym), --free;
-      lines_.push_back(c.sym + ": the rescan buys it (last " + g(last) + ", its limit " + g(lim) + "): bought later " + how + ": " + f.fate + said(f.messages));
+      map("pending")[c.sym] = p;
+      lines_.push_back(c.sym + (w != working.end() ? ": the rescan moved its buy " + g(w->second.limit) + " -> " + g(lim) : ": the rescan buys it at " + g(lim)) + ", " + how + ": " +
+                       f.fate + said(f.messages));
     }
   }
 
