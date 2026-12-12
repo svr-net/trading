@@ -156,9 +156,9 @@ std::map<std::string, double> allocate(const std::map<std::string, Record>& reco
     }
   }
   const std::size_t n = dates.size();
-  std::map<std::string, double> mu, mean, w;
+  std::map<std::string, double> mu, own, mean, w;
   for (const auto& m : names) {
-    mu[m] = shrunk(x[m], halfLife);
+    own[m] = mu[m] = shrunk(x[m], halfLife);
     if (forward && forward->count(m)) mu[m] = (1 - blend) * mu[m] + blend * forward->at(m);
   }
   const auto ew = ewWeights(n, halfLife);
@@ -179,7 +179,9 @@ std::map<std::string, double> allocate(const std::map<std::string, Record>& reco
   std::vector<std::string> active;
   for (const auto& m : names) {
     w[m] = 0.0;
-    if (mu[m] > 0 && cov(m, m) > 0) active.push_back(m);
+    // only a market whose own record gains beyond its error (its shrunk mean over 0: the mean more than one standard
+    // error over 0); the outlook weighs among those, it never lets in a market its record does not
+    if (mu[m] > 0 && own[m] > 0 && cov(m, m) > 0) active.push_back(m);
   }
   while (!active.empty()) {  // the positive solution: a market given a negative weight dropped, solved again
     std::vector<std::vector<double>> a(active.size(), std::vector<double>(active.size()));
@@ -1529,6 +1531,13 @@ int cmdTest() {
   auto w0 = allocate({{"UK", rec["US"]}, {"EU", rec["US"]}}, 1.0, 0, nullptr, 0.5, 60, 250);
   auto w1 = allocate({{"UK", rec["US"]}, {"EU", rec["US"]}}, 1.0, 0, &fw, 0.5, 60, 250);
   check(std::fabs(w0["UK"] - w0["EU"]) < 1e-9 && w1["UK"] > w1["EU"], "the outlook does not shift the split");
+  {  // a record within its error (a mean under one standard error) gets nothing, however good its outlook
+    Record noise;
+    for (std::size_t k = 0; k < days.size(); ++k) noise[days[k]] = (k % 2 ? 0.01 : -0.0098);  // a mean of 0.0001, its error 0.0006
+    const std::map<std::string, double> hope{{"US", 0.01}, {"UK", 0.0}};
+    auto wn = allocate({{"UK", rec["US"]}, {"US", noise}}, 1.0, 0, &hope, 0.5, 60, 250);
+    check(wn["US"] == 0.0 && wn["UK"] > 0.99, "a market whose record is within its error: nothing, its outlook notwithstanding");
+  }
   // the outlook's arithmetic (forwardOf)
   const fs::path d = fs::temp_directory_path() / "ofm_scan_test";
   fs::create_directories(d);
