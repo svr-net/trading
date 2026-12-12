@@ -12,6 +12,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -91,15 +92,16 @@ inline Outcome outcomeOf(const std::vector<const Session*>& ss, std::size_t j0, 
 
 // The features at the close of bar j, each in the share's own daily volatility (so every share and market reads
 // alike): the move since the open, over the last 1, 3, 6 and 12 bars, the place in the day's range so far, the
-// opening gap, the time of day, the bar's volume against the share's usual at that time, the day before's move and
-// the market's own move since the open (all its shares).
-constexpr std::size_t kFeatures = 12;
+// opening gap, the time of day, the bar's volume against the share's usual at that time, the day before's move, the
+// market's own move since the open (all its shares) and the share's last 5 and 20 sessions.
+constexpr std::size_t kFeatures = 14;
 using X = std::array<double, kFeatures>;
 
 struct Context {  // what a share's day knows besides its bars
   double sigma = 0;      // its daily volatility, from the sessions before
   double prevClose = 0;  // the session before's close
   double prevMove = 0;   // the session before's move, in sigma
+  double move5 = 0, move20 = 0;  // the last 5 and 20 sessions' moves, in sigma
   const std::vector<double>* volAt = nullptr;  // its usual volume at each bar of the day (by index), the sessions before
 };
 
@@ -121,7 +123,9 @@ inline X features(const Session& s, std::size_t j, const Context& c, double mark
           double(j) / double(std::max<std::size_t>(1, s.size() - 1)) - 0.5,
           vu > 0 && s[j].v > 0 ? clip(std::log(s[j].v / vu)) : 0.0,
           clip(c.prevMove),
-          clip(marketMove)};
+          clip(marketMove),
+          clip(c.move5),
+          clip(c.move20)};
 }
 
 // One learner (recursive least squares, its prior a ridge): the weights and their inverse covariance, updated a
@@ -148,6 +152,84 @@ struct Rls {
     for (std::size_t i = 0; i < kFeatures; ++i) w[i] += Px[i] / den * err;
     for (std::size_t i = 0; i < kFeatures; ++i)
       for (std::size_t k = 0; k < kFeatures; ++k) P[i * kFeatures + k] = (P[i * kFeatures + k] - Px[i] * Px[k] / den) / forget;
+  }
+};
+
+// One network for every share and market (a multilayer perceptron, two hidden layers): the features and the
+// market (one input each) in, every bracket's expected result (in sigma) and its take-profit's chance (a logit) out,
+// learnt a sample at a time (Adam), each bracket only once its outcome is known (the others masked out). It learns
+// what the linear learner cannot: how the features act together (a fall that matters only after a gap, or late
+// in the day).
+struct Mlp {
+  std::size_t nIn = 0, nH = 0, nOut = 0;
+  std::vector<double> w, m, v;  // the weights (W1 b1 W2 b2 W3 b3), Adam's moments
+  double lr = 1e-3;
+  std::size_t t = 0;
+  Mlp(std::size_t in, std::size_t h, std::size_t out, unsigned seed = 1) : nIn(in), nH(h), nOut(out) {
+    w.resize(nH * nIn + nH + nH * nH + nH + nOut * nH + nOut), m.assign(w.size(), 0.0), v.assign(w.size(), 0.0);
+    std::uint64_t z = seed * 0x9E3779B97F4A7C15ull + 1;
+    const auto rnd = [&] {  // a uniform in [-1, 1) (splitmix64)
+      z += 0x9E3779B97F4A7C15ull;
+      std::uint64_t x = z;
+      x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull, x = (x ^ (x >> 27)) * 0x94D049BB133111EBull, x ^= x >> 31;
+      return double(x >> 11) / double(1ull << 52) - 1.0;
+    };
+    std::size_t o = 0;
+    for (std::size_t k = 0; k < nH * nIn; ++k) w[o++] = rnd() * std::sqrt(3.0 / double(nIn));
+    o += nH;
+    for (std::size_t k = 0; k < nH * nH; ++k) w[o++] = rnd() * std::sqrt(3.0 / double(nH));
+    o += nH;
+    for (std::size_t k = 0; k < nOut * nH; ++k) w[o++] = rnd() * std::sqrt(3.0 / double(nH)) * 0.1;
+  }
+  // forward: the hidden layers' activations (tanh) and the outputs
+  void forward(const std::vector<double>& x, std::vector<double>& h1, std::vector<double>& h2, std::vector<double>& y) const {
+    const double* W1 = w.data();
+    const double *b1 = W1 + nH * nIn, *W2 = b1 + nH, *b2 = W2 + nH * nH, *W3 = b2 + nH, *b3 = W3 + nOut * nH;
+    h1.assign(nH, 0.0), h2.assign(nH, 0.0), y.assign(nOut, 0.0);
+    for (std::size_t i = 0; i < nH; ++i) {
+      double s = b1[i];
+      for (std::size_t k = 0; k < nIn; ++k) s += W1[i * nIn + k] * x[k];
+      h1[i] = std::tanh(s);
+    }
+    for (std::size_t i = 0; i < nH; ++i) {
+      double s = b2[i];
+      for (std::size_t k = 0; k < nH; ++k) s += W2[i * nH + k] * h1[k];
+      h2[i] = std::tanh(s);
+    }
+    for (std::size_t i = 0; i < nOut; ++i) {
+      double s = b3[i];
+      for (std::size_t k = 0; k < nH; ++k) s += W3[i * nH + k] * h2[k];
+      y[i] = s;
+    }
+  }
+  // one step on a sample: dy, the loss's gradient at each output (0 where masked)
+  void step(const std::vector<double>& x, const std::vector<double>& h1, const std::vector<double>& h2, const std::vector<double>& dy) {
+    std::vector<double> g(w.size(), 0.0), d2(nH, 0.0), d1(nH, 0.0);
+    double* G1 = g.data();
+    double *gb1 = G1 + nH * nIn, *G2 = gb1 + nH, *gb2 = G2 + nH * nH, *G3 = gb2 + nH, *gb3 = G3 + nOut * nH;
+    const double* W2 = w.data() + nH * nIn + nH;
+    const double* W3 = W2 + nH * nH + nH;
+    for (std::size_t i = 0; i < nOut; ++i) {
+      if (dy[i] == 0) continue;
+      gb3[i] = dy[i];
+      for (std::size_t k = 0; k < nH; ++k) G3[i * nH + k] = dy[i] * h2[k], d2[k] += dy[i] * W3[i * nH + k];
+    }
+    for (std::size_t i = 0; i < nH; ++i) {
+      d2[i] *= 1 - h2[i] * h2[i];
+      gb2[i] = d2[i];
+      for (std::size_t k = 0; k < nH; ++k) G2[i * nH + k] = d2[i] * h1[k], d1[k] += d2[i] * W2[i * nH + k];
+    }
+    for (std::size_t i = 0; i < nH; ++i) {
+      d1[i] *= 1 - h1[i] * h1[i];
+      gb1[i] = d1[i];
+      for (std::size_t k = 0; k < nIn; ++k) G1[i * nIn + k] = d1[i] * x[k];
+    }
+    ++t;
+    const double b1c = 1 - std::pow(0.9, double(t)), b2c = 1 - std::pow(0.999, double(t));
+    for (std::size_t k = 0; k < w.size(); ++k) {
+      m[k] = 0.9 * m[k] + 0.1 * g[k], v[k] = 0.999 * v[k] + 0.001 * g[k] * g[k];
+      w[k] -= lr * (m[k] / b1c) / (std::sqrt(v[k] / b2c) + 1e-8);
+    }
   }
 };
 
