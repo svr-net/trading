@@ -30,7 +30,7 @@ namespace wgsl {
 
 // the parameters every kernel reads (16-byte aligned: a uniform buffer)
 constexpr const char* kParams = R"(
-struct Params { n: u32, nIn: u32, nH: u32, nOut: u32, t: u32, p0: u32, p1: u32, p2: u32, lr: f32, b1c: f32, b2c: f32, invn: f32 };
+struct Params { n: u32, nIn: u32, nH: u32, nOut: u32, t: u32, p0: u32, p1: u32, p2: u32, lr: f32, b1c: f32, b2c: f32, invn: f32, decay: f32, q0: f32, q1: f32, q2: f32 };
 @group(0) @binding(0) var<uniform> P: Params;
 )";
 
@@ -131,7 +131,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = p - oB3();
     for (var r = 0u; r < P.n; r++) { g += DY[r * P.nOut + i]; }
   }
-  g *= P.invn;
+  g = g * P.invn + P.decay * W[p];
   let m = 0.9 * MV[2u * p] + 0.1 * g;
   let v = 0.999 * MV[2u * p + 1u] + 0.001 * g * g;
   MV[2u * p] = m;
@@ -146,8 +146,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 class GpuMlp {
  public:
   std::size_t nIn, nH, nOut;
-  float lr;
-  explicit GpuMlp(const Mlp& init) : nIn(init.nIn), nH(init.nH), nOut(init.nOut), lr(init.lr), nWeights_(init.w.size()) {
+  float lr, decay;
+  explicit GpuMlp(const Mlp& init) : nIn(init.nIn), nH(init.nH), nOut(init.nOut), lr(init.lr), decay(init.decay), nWeights_(init.w.size()) {
     instance_ = wgpuCreateInstance(nullptr);
     if (!instance_) throw std::runtime_error("WebGPU: no instance");
     WGPURequestAdapterOptions ao{};
@@ -256,9 +256,9 @@ class GpuMlp {
   void setParams(std::size_t n) {
     struct {
       std::uint32_t n, nIn, nH, nOut, t, p0, p1, p2;
-      float lr, b1c, b2c, invn;
+      float lr, b1c, b2c, invn, decay, q0, q1, q2;
     } p{std::uint32_t(n), std::uint32_t(nIn), std::uint32_t(nH), std::uint32_t(nOut), std::uint32_t(t_), 0, 0, 0, lr,
-        1.0f - std::pow(0.9f, float(std::max<std::size_t>(1, t_))), 1.0f - std::pow(0.999f, float(std::max<std::size_t>(1, t_))), 1.0f / float(n)};
+        1.0f - std::pow(0.9f, float(std::max<std::size_t>(1, t_))), 1.0f - std::pow(0.999f, float(std::max<std::size_t>(1, t_))), 1.0f / float(n), decay, 0, 0, 0};
     wgpuQueueWriteBuffer(queue_, params_, 0, &p, sizeof p);
   }
   void upload(WGPUBuffer b, const float* data, std::size_t count) { wgpuQueueWriteBuffer(queue_, b, 0, data, 4 * count); }

@@ -168,7 +168,7 @@ struct Rls {
 struct Mlp {
   std::size_t nIn = 0, nH = 0, nOut = 0;
   std::vector<float> w, m, v;  // the weights (W1 b1 W2 b2 W3 b3), Adam's moments
-  float lr = 1e-3f;
+  float lr = 1e-3f, decay = 0.0f;  // the step, and each weight's pull toward 0 (L2: the smaller weights generalise)
   std::size_t t = 0;
   Mlp(std::size_t in, std::size_t h, std::size_t out, unsigned seed = 1) : nIn(in), nH(h), nOut(out) {
     w.resize(nH * nIn + nH + nH * nH + nH + nOut * nH + nOut), m.assign(w.size(), 0.0f), v.assign(w.size(), 0.0f);
@@ -256,7 +256,7 @@ struct Mlp {
       float g = 0;
       for (const auto& p : parts)
         if (!p.empty()) g += p[k];
-      g *= inv;
+      g = g * inv + decay * w[k];
       m[k] = 0.9f * m[k] + 0.1f * g, v[k] = 0.999f * v[k] + 0.001f * g * g;
       w[k] -= lr * (m[k] / b1c) / (std::sqrt(v[k] / b2c) + 1e-8f);
     }

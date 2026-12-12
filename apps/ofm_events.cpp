@@ -185,39 +185,81 @@ int main(int argc, char** argv) {
   for (const auto& m : markets) mR[m] = std::vector<Rls>(kActions, Rls(pool ? 1.0 : 10.0, forget)), mP[m] = mR[m];
   std::vector<std::array<Baseline, kActions>> base(shares.size());
   constexpr double kBase = 200;
-  // --model nn: the network in place of the linear learners (the features and the market in)
-  const bool nn = arg("model", "linear") == "nn";
+  // The model is a pool of learners, each weighted by how well it predicted the outcomes it has seen (out of sample:
+  // each prediction made before its outcome was known): the linear learners (above) and networks of each size,
+  // learning rate and weight decay (--model linear: the linear only; nn: the networks only; pool: all, the default).
+  // A learner's weight is its evidence: exp(-(its squared errors - the best's) / 2 s^2), the errors' sums over the
+  // decisions known, the recent ones counting most (each session's sums kept at half-life --halflife sessions), s^2
+  // the best learner's mean squared error. So the pool learns which learner, and which of the network's settings, the
+  // data bear out; a learner the data do not bear out weighs nothing.
+  const std::string model = arg("model", "pool");
+  const bool useLinear = model != "nn", useNets = model != "linear";
   std::map<std::string, std::size_t> marketIx;
   for (const auto& m : markets) marketIx.emplace(m, marketIx.size());
-  Mlp net(kFeatures + markets.size(), std::size_t(std::atoi(arg("hidden", "32").c_str())), 2 * kActions);
-  net.lr = float(std::atof(arg("lr", "0.001").c_str()));
   const std::size_t batch = std::max(1, std::atoi(arg("batch", "256").c_str()));
-  // the network's kernels run on a back end (--backend: "threads", every CPU thread; "serial", one)
+  const double poolHalfLife = std::atof(arg("halflife", "250").c_str());
+  // the networks' kernels run on a back end (--backend: "threads", every CPU thread; "serial", one)
   const auto& reg = strat::backends();
   const auto bf = reg.find(arg("backend", "threads"));
   if (bf == reg.end()) die("no back end " + arg("backend", "threads"));
   const std::unique_ptr<strat::Backend> be = bf->second();
   const auto par = [&](std::size_t n, const std::function<void(std::size_t, std::size_t)>& f) { be->parallelFor(n, f); };
   const std::size_t chunks = std::max(1u, std::thread::hardware_concurrency());
-  // --gpu: the network's kernels on the GPU (WebGPU; a build with OFM_WEBGPU), the same start and the same steps
+  // --gpu: the networks' kernels on the GPU (WebGPU; a build with OFM_WEBGPU), the same start and the same steps
   const bool useGpu = std::find(a.begin(), a.end(), "--gpu") != a.end();
-#ifdef OFM_WEBGPU
-  std::unique_ptr<GpuMlp> gpu;
-  if (nn && useGpu) gpu = std::make_unique<GpuMlp>(net);
-#else
+#ifndef OFM_WEBGPU
   if (useGpu) die("--gpu: this build has no WebGPU (CMake -DOFM_WEBGPU=ON)");
 #endif
-  const auto fwd = [&](const float* in, std::size_t n, float* Y) {
+  struct Net {
+    std::string name;
+    Mlp mlp;
 #ifdef OFM_WEBGPU
-    if (gpu) return gpu->forward(in, n, Y, par);
+    std::unique_ptr<GpuMlp> gpu;
 #endif
-    net.forward(in, n, Y, par);
   };
-  const auto trn = [&](const float* in, std::size_t n, const auto& lossGrad) {
+  std::vector<Net> nets;
+  if (useNets)
+    for (std::size_t h : {std::size_t(8), std::size_t(32)})
+      for (float lr : {3e-4f, 1e-3f})
+        for (float dc : {0.0f, 1e-3f}) {
+          Net n{"network " + std::to_string(h) + " lr " + std::to_string(lr).substr(0, 6) + " decay " + std::to_string(dc).substr(0, 5),
+                Mlp(kFeatures + markets.size(), h, 2 * kActions, unsigned(nets.size() + 1))
 #ifdef OFM_WEBGPU
-    if (gpu) return gpu->train(in, n, lossGrad, par, chunks);
+                    ,
+                {}
 #endif
-    net.train(in, n, lossGrad, par, chunks);
+          };
+          n.mlp.lr = lr, n.mlp.decay = dc;
+#ifdef OFM_WEBGPU
+          if (useGpu) n.gpu = std::make_unique<GpuMlp>(n.mlp);
+#endif
+          nets.push_back(std::move(n));
+        }
+  const auto fwd = [&](Net& n, const float* in, std::size_t rows, float* Y) {
+#ifdef OFM_WEBGPU
+    if (n.gpu) return n.gpu->forward(in, rows, Y, par);
+#endif
+    n.mlp.forward(in, rows, Y, par);
+  };
+  const auto trn = [&](Net& n, const float* in, std::size_t rows, const auto& lossGrad) {
+#ifdef OFM_WEBGPU
+    if (n.gpu) return n.gpu->train(in, rows, lossGrad, par, chunks);
+#endif
+    n.mlp.train(in, rows, lossGrad, par, chunks);
+  };
+  const std::size_t nLearners = (useLinear ? 1 : 0) + nets.size(), firstNet = useLinear ? 1 : 0;
+  std::vector<std::string> learnerName;
+  if (useLinear) learnerName.push_back("linear");
+  for (const auto& n : nets) learnerName.push_back(n.name);
+  std::vector<double> sse(nLearners, 0.0), weightSum(nLearners, 0.0);  // each learner's discounted squared errors; its weight over the days
+  double nKnown = 0, weightDays = 0;
+  std::vector<double> poolW(nLearners, 1.0 / double(nLearners));
+  const auto reweigh = [&] {  // the learners' weights from their evidence so far
+    if (nKnown < 1000) return;  // too little known yet: equal weights
+    const double best = *std::min_element(sse.begin(), sse.end()), s2 = std::max(1e-12, best / nKnown);
+    double z = 0;
+    for (std::size_t j = 0; j < nLearners; ++j) z += poolW[j] = std::exp(-(sse[j] - best) / (2 * s2));
+    for (double& x : poolW) x /= z;
   };
   // a decision's row: its features and its market
   const auto rowOf = [&](const X& x, const std::string& m, float* out) {
@@ -263,6 +305,7 @@ int main(int argc, char** argv) {
     std::size_t best = 0;  // its best bracket after costs, as predicted, and that prediction
     double pred = 0, cost = 0;
     std::array<double, kActions> pp;  // each bracket's take-profit chance, as predicted
+    std::vector<std::array<float, kActions>> lp;  // each learner's expected result for each bracket (in sigma), as predicted
   };
   std::map<std::string, std::array<Calib, kHolds.size()>> calib;
   std::vector<Sample> pending;
@@ -326,7 +369,7 @@ int main(int argc, char** argv) {
       const Session& s = *L.s;
       for (std::size_t j = step - 1; j + 2 < s.size(); j += step) {
         const auto& mm = mkt[shares[L.i].market][s[j].minute];
-        Sample q{L.i, j, s[j].minute, features(s, j, L.c, mm.second > 0 ? mm.first / mm.second : 0.0), {}, {}, L.c.sigma, 0, 0, 0, {}};
+        Sample q{L.i, j, s[j].minute, features(s, j, L.c, mm.second > 0 ? mm.first / mm.second : 0.0), {}, {}, L.c.sigma, 0, 0, 0, {}, {}};
         for (std::size_t k = 0; k < kActions; ++k) {
           q.out[k] = outcomeOf(L.ahead, j + 1, L.c.sigma, k);
           q.ready[k] = holdOf(k) < L.ahead.size() ? L.gs[std::min(holdOf(k), L.ahead.size() - 1)] : dayList.size();  // not over within the data: never learnt
@@ -337,26 +380,33 @@ int main(int argc, char** argv) {
         smp.push_back(q);
       }
     }
-    {  // the day's predictions: the network's forward kernel over all its decisions at once, or the linear learners
-      std::vector<float> Xb, Yb;
-      if (nn) {
-        Xb.resize(smp.size() * net.nIn), Yb.resize(smp.size() * net.nOut);
-        for (std::size_t r = 0; r < smp.size(); ++r) rowOf(smp[r].x, shares[smp[r].i].market, Xb.data() + r * net.nIn);
-        fwd(Xb.data(), smp.size(), Yb.data());
-      }
+    {  // the day's predictions: each network's forward kernel over all the day's decisions at once, the linear
+       // learners', and the pool's: each learner's weighted
+      std::vector<float> Xb(smp.size() * (kFeatures + markets.size()));
+      for (std::size_t r = 0; r < smp.size(); ++r) rowOf(smp[r].x, shares[smp[r].i].market, Xb.data() + r * (kFeatures + markets.size()));
+      std::vector<std::vector<float>> Yn(nets.size());
+      for (std::size_t j = 0; j < nets.size(); ++j) Yn[j].resize(smp.size() * 2 * kActions), fwd(nets[j], Xb.data(), smp.size(), Yn[j].data());
       for (std::size_t r = 0; r < smp.size(); ++r) {
         Sample& q = smp[r];
-        std::array<double, kActions> pr, pp;
-        if (nn)
-          for (std::size_t k = 0; k < kActions; ++k)
-            pr[k] = Yb[r * net.nOut + k] + base[q.i][k].value(kBase), pp[k] = 1 / (1 + std::exp(-double(Yb[r * net.nOut + kActions + k])));
-        else
-          predictAll(q.x, q.i, pr, pp);
+        q.lp.assign(nLearners, {});
+        std::array<double, kActions> pr{}, pp{};
+        if (useLinear) {
+          std::array<double, kActions> lr, lq;
+          predictAll(q.x, q.i, lr, lq);
+          for (std::size_t k = 0; k < kActions; ++k) q.lp[0][k] = float(lr[k]), pr[k] += poolW[0] * lr[k], pp[k] += poolW[0] * lq[k];
+        }
+        for (std::size_t j = 0; j < nets.size(); ++j)
+          for (std::size_t k = 0; k < kActions; ++k) {
+            const float y = Yn[j][r * 2 * kActions + k], t = Yn[j][r * 2 * kActions + kActions + k];
+            q.lp[firstNet + j][k] = y, pr[k] += poolW[firstNet + j] * y, pp[k] += poolW[firstNet + j] / (1 + std::exp(-double(t)));
+          }
         q.pred = -1e9;
         for (std::size_t k = 0; k < kActions; ++k)
           if (pr[k] * q.sigma - q.cost > q.pred) q.pred = pr[k] * q.sigma - q.cost, q.best = k;
         q.pp = pp;
       }
+      for (std::size_t j = 0; j < nLearners; ++j) weightSum[j] += poolW[j];
+      weightDays += 1;
     }
     // the day traded: each market's free slots, the best bracket after costs first, decision by decision in time
     if (eval) {
@@ -405,16 +455,15 @@ int main(int argc, char** argv) {
       const std::string& m = shares[q.i].market;
       bool left = false;
       if (q.ready[q.best] == g) calib[m][q.best / kBrackets].add(q.pred, std::expm1(q.out[q.best].r) - q.cost);
-      if (nn) {  // the network learns below, all of today's at once
-        for (std::size_t k = 0; k < kActions; ++k) left = left || q.ready[k] > g;
-        if (left) keep.push_back(q);
-        continue;
-      }
       for (std::size_t k = 0; k < kActions; ++k) {
         if (q.ready[k] != g) {
           left = left || q.ready[k] > g;
           continue;
         }
+        const double yk = std::clamp(q.out[k].r / q.sigma, -5.0, 5.0);  // each learner's error on it, as it predicted it then
+        for (std::size_t j = 0; j < nLearners; ++j) sse[j] += (q.lp[j][k] - yk) * (q.lp[j][k] - yk);
+        nKnown += 1;
+        if (!useLinear) continue;
         const double y = q.out[k].r / q.sigma, t = q.out[k].take ? 1.0 : 0.0;  // in sigma, like the features
         double gr = 0, gp = 0;
         if (pool) gr = gR[k].predict(q.x), gp = gP[k].predict(q.x), gR[k].update(q.x, y), gP[k].update(q.x, t);
@@ -422,21 +471,17 @@ int main(int argc, char** argv) {
         mR[m][k].update(q.x, y - gr), mP[m][k].update(q.x, t - gp);
         base[q.i][k].add(y - gr - mr);
       }
-      if (left) keep.push_back(std::move(q));
+      if (left) keep.push_back(q);
     }
-    if (nn) {  // the network: the brackets known today, in mini-batches (the others masked), the baselines on what it missed
+    for (Net& net : nets) {  // the network: the brackets known today, in mini-batches (the others masked), the baselines on what it missed
       std::vector<const Sample*> due;
       for (const auto& q : pending)
         if (std::any_of(q.ready.begin(), q.ready.end(), [&](std::size_t r) { return r == g; })) due.push_back(&q);
       for (std::size_t b0 = 0; b0 < due.size(); b0 += batch) {
         const std::size_t n = std::min(batch, due.size() - b0);
-        std::vector<float> Xb(n * net.nIn), Yb(n * net.nOut);
-        for (std::size_t r = 0; r < n; ++r) rowOf(due[b0 + r]->x, shares[due[b0 + r]->i].market, Xb.data() + r * net.nIn);
-        fwd(Xb.data(), n, Yb.data());
-        for (std::size_t r = 0; r < n; ++r)  // each share's baseline on what the network missed, before it learns
-          for (std::size_t k = 0; k < kActions; ++k)
-            if (due[b0 + r]->ready[k] == g) base[due[b0 + r]->i][k].add(std::clamp(due[b0 + r]->out[k].r / due[b0 + r]->sigma, -5.0, 5.0) - Yb[r * net.nOut + k]);
-        trn(Xb.data(), n,
+        std::vector<float> Xb(n * net.mlp.nIn);
+        for (std::size_t r = 0; r < n; ++r) rowOf(due[b0 + r]->x, shares[due[b0 + r]->i].market, Xb.data() + r * net.mlp.nIn);
+        trn(net, Xb.data(), n,
                   [&](std::size_t r, const float* y, float* dy) {
                     const Sample& q = *due[b0 + r];
                     for (std::size_t k = 0; k < kActions; ++k) {
@@ -452,6 +497,12 @@ int main(int argc, char** argv) {
       }
     }
     pending = std::move(keep);
+    {  // the evidence's sums, the older sessions fading, and the weights for tomorrow
+      const double keepFrac = poolHalfLife > 0 ? std::exp(-0.6931471805599453 / poolHalfLife) : 1.0;
+      for (double& x : sse) x *= keepFrac;
+      nKnown *= keepFrac;
+      reweigh();
+    }
     for (std::size_t i = 0; i < shares.size(); ++i)  // every share's history, its session's close and volumes
       if (const auto it = shares[i].days.find(day); it != shares[i].days.end()) {
         closes[i].push_back(it->second.back().c);
@@ -461,7 +512,7 @@ int main(int argc, char** argv) {
       }
   }
   std::printf("ofm_events: %s; %s, every %zu bars, %zu slots of %.0f a market, brackets %zu (take-profit and stop of 0.25, 0.5, 1 daily volatility; held to the close or 1, 2, 4 sessions more), %s, from %s (learning from %s)\n",
-              nn ? ("a network, two hidden layers of " + std::to_string(net.nH)).c_str() : "linear", pool ? "pooled across the markets" : "each market on its own", step, slots, capital, kActions, forget < 1 ? "the recent days most" : "every day alike", from.c_str(),
+              model == "pool" ? "a pool of the linear learners and 8 networks, weighted by their evidence" : model.c_str(), pool ? "pooled across the markets" : "each market on its own", step, slots, capital, kActions, forget < 1 ? "the recent days most" : "every day alike", from.c_str(),
               trainFrom.c_str());
   for (const auto& m : markets)
     std::printf("ofm_events: %s: %s | halves %s | %s; %zu trades, %+.3f%% a trade after costs\n", m.c_str(), acct[m].str().c_str(), half1[m].str().c_str(), half2[m].str().c_str(),
@@ -470,6 +521,12 @@ int main(int argc, char** argv) {
     std::string h;
     for (const auto& [k, n] : heldFor) h += (h.empty() ? "" : ", ") + std::to_string(k) + (k == 0 ? " (the day)" : "") + ": " + std::to_string(n);
     std::printf("ofm_events: the trades by the sessions held after the one bought in: %s\n", h.c_str());
+  }
+  {  // the pool's learners: each one's weight on average over the sessions and at the end
+    std::printf("ofm_events: the learners' weights (on average over the sessions | at the end):");
+    for (std::size_t j = 0; j < nLearners; ++j)
+      std::printf(" %s %.2f|%.2f;", learnerName[j].c_str(), weightDays > 0 ? weightSum[j] / weightDays : 0.0, poolW[j]);
+    std::printf("\n");
   }
   // calibration: the predicted net result in tenths against the realised; the take-profit's chance in tenths
   const auto tenths = [](std::vector<std::pair<double, double>> v, const char* what, double scale) {
