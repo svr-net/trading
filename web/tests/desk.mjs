@@ -121,6 +121,10 @@ await step('positions first, before the market tiles, each with its market, sess
     return heads.includes('Status') && heads.includes('Market') && heads.includes('Session') && (pos.compareDocumentPosition(mk) & Node.DOCUMENT_POSITION_FOLLOWING);
   }, null, { timeout: 10000 });
 });
+await step('the market section as wide as the tiles above it', async () => {
+  const w = await page.evaluate(() => [document.getElementById('mkt-title').closest('section').getBoundingClientRect().width, document.getElementById('markets').getBoundingClientRect().width]);
+  if (Math.abs(w[0] - w[1]) > 2) throw new Error(`market ${w[0]} vs tiles ${w[1]}`);
+});
 await step('the 5-minute checks: their count today and the last one', async () => {
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /checks: 42 today, the last /.test(document.getElementById('mkt-note').textContent), null, { timeout: 10000 });

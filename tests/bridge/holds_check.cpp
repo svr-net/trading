@@ -341,8 +341,30 @@ static std::string closeOrdersRefused() {
   save(st, s);
   const std::string last = run(b, "UK", "close", st, ojson());
   auto s2 = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type != "STP"; });
-  check(s2.size() == 4 && s2[2]->order.type == "MOC" && s2[3]->order.type == "LMT" && contains(last, "limit at the 20-day low instead: live"), last);
+  check(s2.size() == 4 && s2[2]->order.type == "MOC" && s2[3]->order.type == "MKT" && contains(last, "at market instead: live"), last);
   return closed + last;
+}
+
+// 11 Dec, SXR8: a day's trade on its last day whose sale IBKR refused (no closing auction, no price for a limit) was
+// left over the weekend with no stop, its bracket cancelled for the sale. Now its stop and take-profit go back on at
+// once, good till cancelled, and the next session's checks keep them working.
+static std::string unsoldProtected() {
+  at("Europe/London", 16, 20);
+  FakeBroker b;
+  b.noCloseOrders = {"XXX"}, b.noSales = {"XXX"};
+  const fs::path st = dir / "holds-UK-unsold.json";
+  ojson pos = {{"conId", 6}, {"qty", 990}, {"entry", 100.0}, {"since", "2000-01-01"}, {"closes", 0}, {"days", 1}, {"bracketStop", 98.0}, {"bracketTake", 102.0}};
+  save(st, {{"positions", {{"XXX", pos}}}});
+  b.fillList.push_back(bot("XXX", 990, 100.0, "ofm-UKH-2000-01-01", "x0"));
+  const std::string closed = run(b, "UK", "close", st, ojson());
+  auto stops = b.where([](const T& t) { return t.order.type == "STP" && t.status != "Cancelled"; });
+  check(contains(closed, "NOT SOLD") && stops.size() == 1 && stops[0]->order.aux == 98.0 && stops[0]->order.tif == "GTC", closed);
+  check(!state(st)["positions"]["XXX"].contains("offered"), closed);
+  at("Europe/London", 8, 10);
+  b.cancel(stops[0]->id);  // gone over the night: the next check puts it back
+  const std::string next = run(b, "UK", "protect", st, ojson());
+  check(b.where([](const T& t) { return t.order.type == "STP" && t.status != "Cancelled"; }).size() == 1, next);
+  return closed + next;
 }
 
 // 8 Dec, MOON: a day's trade bought without a stop, already 15% under its price paid: the guard gives it one, the
@@ -638,7 +660,8 @@ int main() {
   show(apacBook(), "Asia-Pacific: ASX until 10:12 Sydney, SGX until 09:02 Singapore in round lots; OK");
   show(indexBook(), "INDEX: a Xetra ETF on IBIS, good only through Frankfurt's opening auction; OK");
   show(legacyPositions(), "hold book: an earlier book's positions do not take the live book's slots; OK");
-  show(closeOrdersRefused(), "hold book: where the exchange takes no LOC or MOC, a day limit at the exit level (the last day: at the 20-day low); OK");
+  show(unsoldProtected(), "hold book: a last-day sale IBKR refuses leaves the position under its stop and take-profit (good till cancelled), kept by the next checks; OK");
+  show(closeOrdersRefused(), "hold book: where the exchange takes no LOC or MOC, a day limit at the exit level (the last day: at market); OK");
   show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
   show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);

@@ -233,6 +233,10 @@ inline std::pair<bool, std::string> sellOut(Broker& ib, const Share& share, doub
   const Fate f = ib.fate(ib.place(c, NewOrder::of("SELL", atClose ? "MOC" : "MKT", qty, 0, 0, ref, "DAY")), 20);
   const std::string s1 = said(f.messages);
   if (f.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " " + kind + ": " + f.fate + s1};
+  if (atClose) {  // no closing auction for this share here (IBKR 387, e.g. FRA ETFs, 11 Dec SXR8): at market, still open
+    const Fate fm = ib.fate(ib.place(c, NewOrder::of("SELL", "MKT", qty, 0, 0, ref, "DAY")), 20);
+    if (fm.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " at the close did not survive" + s1 + "; at market instead: " + fm.fate + said(fm.messages)};
+  }
   const double lim = ib.floorPrice(c);
   if (std::isnan(lim)) return {false, c.symbol + ": sell " + kind + " did not survive" + s1 + "; no price for a limit: NOT SOLD"};
   const Fate f2 = ib.fate(ib.place(c, NewOrder::of("SELL", "LMT", qty, lim, 0, ref, "DAY")), 20);
@@ -636,7 +640,8 @@ class Holds {
         added = " (it had no stop: one " + g(100 * pct) + "% under " + (sl < entry * (1 - pct) - 1e-9 ? "the price now" : "the price paid") + ")";
       }
       if (tk <= 0 && sl <= 0) continue;
-      if (days <= 1 && added.empty()) continue;  // a day's trade with its own stop: its bracket is the buy's children
+      const bool boughtToday = str(pos, "since") == today_;
+      if (days <= 1 && boughtToday && added.empty()) continue;  // a day's trade on its day: its bracket is the buy's children
       const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : p.qty, p.qty);
       if (qty <= 0) continue;
       bool hasTake = tk <= 0, hasStop = sl <= 0;
@@ -652,7 +657,7 @@ class Holds {
       for (const auto& q : ib_.positions()) still = still || (q.share.symbol == sym && q.qty > 0);
       if (!still) continue;
       cancelStops(sym);
-      const std::string tif = days <= 1 ? "DAY" : "GTC";
+      const std::string tif = days <= 1 && boughtToday ? "DAY" : "GTC";
       const Share c = ib_.exitShare(p.share);
       if (!c.valid()) {
         lines_.push_back(sym + ": its bracket is not working and IBKR does not find the share: NOT PROTECTED");
@@ -990,6 +995,7 @@ class Holds {
 
   void close() {
     protect();
+    bool unsold = false;
     std::vector<std::string> order;
     std::map<std::string, std::pair<double, double>> got;
     std::map<std::string, Share> gotShare;
@@ -1041,8 +1047,8 @@ class Holds {
       if (closes >= last) {
         cancelStops(sym);
         const auto [ok, msg] = sellOut(ib_, c, qty, ref_ + "-close", true);
-        (void)ok;
         lines_.push_back(sym + ": its last day (" + std::to_string(last) + "): " + msg);
+        if (!ok) pos.erase("offered"), unsold = true;  // still held: its stop and take-profit go back on below
         continue;
       }
       if (pos.contains("exitAbove") && pos.at("exitAbove").is_null()) {
@@ -1068,6 +1074,7 @@ class Holds {
       }
       lines_.push_back(sym + ": sell " + g(qty) + " " + how + ": " + fate + said(msgs));
     }
+    if (unsold) guard();  // never left over the night without a stop
   }
 };
 

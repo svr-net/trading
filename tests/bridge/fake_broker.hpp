@@ -39,6 +39,7 @@ class FakeBroker : public Broker {
   std::vector<std::unique_ptr<T>> trades;
   std::vector<Fill> fillList;
   std::set<std::string> noCloseOrders;
+  std::set<std::string> noSales;  // every sale refused but its stop (and no price for a limit)
   int delay = 0;  // the market data's delay (minutes) the stand-in says
   int dataDelayMinutes(const Share&) override { return delay; }
 
@@ -60,7 +61,7 @@ class FakeBroker : public Broker {
   }
   Ticks ticks(const Share&) override { return {{}, 0.5, 1.0}; }
   double referenceClose(const Share& s) override { return closes().at(s.symbol); }
-  double floorPrice(const Share& s) override { return roundTo(closes().at(s.symbol) * 0.97, 0.5, "down"); }
+  double floorPrice(const Share& s) override { if (noSales.count(s.symbol)) return std::nan(""); return roundTo(closes().at(s.symbol) * 0.97, 0.5, "down"); }
 
   std::vector<Position> positions() override {
     std::vector<int> order;
@@ -103,6 +104,10 @@ class FakeBroker : public Broker {
   int place(const Share& s, const NewOrder& o) override {
     auto t = std::make_unique<T>();
     t->share = s, t->order = o, t->id = ++nextId_;
+    if (o.action == "SELL" && o.type != "STP" && noSales.count(s.symbol)) {  // nothing sells it but a stop
+      t->status = "Cancelled";
+      t->log.push_back("201: Order rejected");
+    }
     if ((o.type == "LOC" || o.type == "MOC") && noCloseOrders.count(s.symbol)) {
       t->status = "Cancelled";
       t->log.push_back("387: Unsupported order type for this exchange and security type.");
