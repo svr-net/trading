@@ -80,6 +80,8 @@ int main() {
     const auto mgd = rec::mergeSpreads(held, {{{"2026-12-04", "AAA"}, d}, {{"2026-12-04", "BBB"}, d}});
     expect(mgd.rfind("date,ticker,open,day,bars\n2026-12-03,AAA,0.01,0.005,100\n2026-12-04,AAA,0.0106667,0.002,5\n2026-12-04,BBB,", 0) == 0,
            "the spreads' month: a share's day measured again replaces the kept one, the others kept, by date then ticker");
+    expect(rec::spreadTickers(mgd) == std::set<std::string>{"AAA", "BBB"} && rec::spreadTickers(std::nullopt).empty(),
+           "the shares a month's spreads hold (not asked again: a long fetch goes on where the last left off)");
   }
   // the workers
   {
