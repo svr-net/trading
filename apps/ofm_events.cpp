@@ -28,6 +28,9 @@
 
 #include "events/events.hpp"
 #include "strategy/backend.hpp"
+#ifdef OFM_WEBGPU
+#include "events/gpu.hpp"
+#endif
 
 namespace fs = std::filesystem;
 using namespace events;
@@ -196,6 +199,26 @@ int main(int argc, char** argv) {
   const std::unique_ptr<strat::Backend> be = bf->second();
   const auto par = [&](std::size_t n, const std::function<void(std::size_t, std::size_t)>& f) { be->parallelFor(n, f); };
   const std::size_t chunks = std::max(1u, std::thread::hardware_concurrency());
+  // --gpu: the network's kernels on the GPU (WebGPU; a build with OFM_WEBGPU), the same start and the same steps
+  const bool useGpu = std::find(a.begin(), a.end(), "--gpu") != a.end();
+#ifdef OFM_WEBGPU
+  std::unique_ptr<GpuMlp> gpu;
+  if (nn && useGpu) gpu = std::make_unique<GpuMlp>(net);
+#else
+  if (useGpu) die("--gpu: this build has no WebGPU (CMake -DOFM_WEBGPU=ON)");
+#endif
+  const auto fwd = [&](const float* in, std::size_t n, float* Y) {
+#ifdef OFM_WEBGPU
+    if (gpu) return gpu->forward(in, n, Y, par);
+#endif
+    net.forward(in, n, Y, par);
+  };
+  const auto trn = [&](const float* in, std::size_t n, const auto& lossGrad) {
+#ifdef OFM_WEBGPU
+    if (gpu) return gpu->train(in, n, lossGrad, par, chunks);
+#endif
+    net.train(in, n, lossGrad, par, chunks);
+  };
   // a decision's row: its features and its market
   const auto rowOf = [&](const X& x, const std::string& m, float* out) {
     for (std::size_t k = 0; k < kFeatures; ++k) out[k] = float(x[k]);
@@ -319,7 +342,7 @@ int main(int argc, char** argv) {
       if (nn) {
         Xb.resize(smp.size() * net.nIn), Yb.resize(smp.size() * net.nOut);
         for (std::size_t r = 0; r < smp.size(); ++r) rowOf(smp[r].x, shares[smp[r].i].market, Xb.data() + r * net.nIn);
-        net.forward(Xb.data(), smp.size(), Yb.data(), par);
+        fwd(Xb.data(), smp.size(), Yb.data());
       }
       for (std::size_t r = 0; r < smp.size(); ++r) {
         Sample& q = smp[r];
@@ -409,11 +432,11 @@ int main(int argc, char** argv) {
         const std::size_t n = std::min(batch, due.size() - b0);
         std::vector<float> Xb(n * net.nIn), Yb(n * net.nOut);
         for (std::size_t r = 0; r < n; ++r) rowOf(due[b0 + r]->x, shares[due[b0 + r]->i].market, Xb.data() + r * net.nIn);
-        net.forward(Xb.data(), n, Yb.data(), par);
+        fwd(Xb.data(), n, Yb.data());
         for (std::size_t r = 0; r < n; ++r)  // each share's baseline on what the network missed, before it learns
           for (std::size_t k = 0; k < kActions; ++k)
             if (due[b0 + r]->ready[k] == g) base[due[b0 + r]->i][k].add(std::clamp(due[b0 + r]->out[k].r / due[b0 + r]->sigma, -5.0, 5.0) - Yb[r * net.nOut + k]);
-        net.train(Xb.data(), n,
+        trn(Xb.data(), n,
                   [&](std::size_t r, const float* y, float* dy) {
                     const Sample& q = *due[b0 + r];
                     for (std::size_t k = 0; k < kActions; ++k) {
@@ -425,8 +448,7 @@ int main(int argc, char** argv) {
                       dy[k] = std::clamp(y[k] - t, -1.0f, 1.0f);  // Huber: a far outcome pulls no harder than one sigma
                       dy[kActions + k] = 1 / (1 + std::exp(-y[kActions + k])) - (q.out[k].take ? 1.0f : 0.0f);
                     }
-                  },
-                  par, chunks);
+                  });
       }
     }
     pending = std::move(keep);
