@@ -3,8 +3,11 @@
 // by that session's 5-minute bars, from the book the engine would have published the evening before (ofm_strategy
 // --books). The account's result after costs, day by day, by halves.
 //
-//   ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from yyyy-mm-dd] [--capital 1000]
+//   ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from yyyy-mm-dd] [--capital 1000] [--slots 10]
 //              [--out days.csv] [--fills fills.csv] [--rescan ARGS.json --learn-cache DIR [--every MINUTES]]
+//
+// --out: date,ret,bars: each session's result on the book's money (--slots of --capital) and how many of its orders
+// had 5-minute bars that session (0: the replay could not trade it; the scan takes the engine's own day instead).
 //
 // --rescan: the 5-minute checks run the engine's rescan as the bridge does (include/bridge/rescan.hpp, the same code):
 // each session's folder holds the evening's data (the CSV to the session before), the engine's arguments (ARGS.json,
@@ -305,7 +308,8 @@ int main(int argc, char** argv) {
   const std::vector<std::string> a(argv + 1, argv + argc);
   const std::string market = arg(a, "market"), booksDir = arg(a, "books"), ix = arg(a, "intraday"), csv = arg(a, "csv"), from = arg(a, "from"), out = arg(a, "out");
   const double capital = std::atof(arg(a, "capital", "1000").c_str());
-  if (market.empty() || booksDir.empty() || ix.empty() || csv.empty()) die("usage: ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from day] [--capital N] [--out days.csv]");
+  const int slots = std::max(1, std::atoi(arg(a, "slots", "10").c_str()));
+  if (market.empty() || booksDir.empty() || ix.empty() || csv.empty()) die("usage: ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from day] [--capital N] [--slots K] [--out days.csv]");
   if (!bridge::marketOpen().count(market)) die("no market " + market);
   // the sessions (the daily bars' dates), each traded from the book of the session before
   std::vector<std::string> days;
@@ -346,9 +350,10 @@ int main(int argc, char** argv) {
   const int open = mo.hour * 60 + mo.minute, len = bridge::sessionMinutes(market);
   const fs::path state = fs::temp_directory_path() / ("ofm-replay-" + market + "-" + std::to_string(::getpid()) + ".json");
   fs::remove(state);
-  const double total = capital * 10;  // the book's money: its slots' amounts
+  const double total = capital * slots;  // the book's money: its slots' amounts
   double value = total;
   std::vector<std::pair<std::string, double>> daily;
+  std::vector<std::size_t> withBars;  // each session's orders with bars
   std::size_t buys = 0, sells = 0, sessions = 0, noBars = 0;
   // the rescan's sessions: the CSV's rows by date (each session's folder gets those before it)
   const std::string rescanArgs = arg(a, "rescan"), lc = arg(a, "learn-cache");
@@ -398,12 +403,13 @@ int main(int argc, char** argv) {
     const auto bk = books.find(days[x - 1]);
     if (bk == books.end()) continue;
     sim.startSession(d);
+    std::size_t covered = 0;
     for (const auto& o : bk->second.value("orders", ojson::array())) {
       const std::string sym = bridge::ibSymbol(o.value("ticker", "").substr(o.value("ticker", "").find(':') == std::string::npos ? 0 : o.value("ticker", "").find(':') + 1), market);
       sim.closeOf[sym] = o.value("close", NAN), sim.costOf[sym] = o.value("cost", 0.0);
       bool has = false;
       if (const auto s = sim.bars.find(sym); s != sim.bars.end()) has = s->second.count(d) > 0;
-      noBars += !has;
+      noBars += !has, covered += has;
     }
     if (!rescanArgs.empty()) prepare(d, days[x - 1]);
     std::size_t before = sim.fillList.size();
@@ -417,7 +423,7 @@ int main(int argc, char** argv) {
     double held = 0;
     for (const auto& p : sim.positions()) held += p.qty * sim.last(p.share.symbol) / (market == "UK" ? 100.0 : 1.0);
     const double now = total + sim.cash / (market == "UK" ? 100.0 : 1.0) + held;
-    daily.push_back({d, now / value - 1}), value = now, ++sessions;
+    daily.push_back({d, now / value - 1}), withBars.push_back(covered), value = now, ++sessions;
   }
   if (std::getenv("OFM_REPLAY_LOG"))
     for (const auto& t : sim.trades)
@@ -445,8 +451,8 @@ int main(int argc, char** argv) {
   }
   if (!out.empty()) {
     std::ofstream f(out);
-    f << "date,ret\n";
-    for (const auto& [d, r] : daily) f << d << "," << r << "\n";
+    f << "date,ret,bars\n";
+    for (std::size_t k = 0; k < daily.size(); ++k) f << daily[k].first << "," << daily[k].second << "," << withBars[k] << "\n";
   }
   return 0;
 }
