@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "events/events.hpp"
+#include "strategy/backend.hpp"
 
 namespace fs = std::filesystem;
 using namespace events;
@@ -186,20 +187,24 @@ int main(int argc, char** argv) {
   std::map<std::string, std::size_t> marketIx;
   for (const auto& m : markets) marketIx.emplace(m, marketIx.size());
   Mlp net(kFeatures + markets.size(), std::size_t(std::atoi(arg("hidden", "32").c_str())), 2 * kActions);
-  net.lr = std::atof(arg("lr", "0.001").c_str());
-  std::vector<double> nx, h1, h2, ny;
-  const auto netIn = [&](const X& x, const std::string& m) {
-    nx.assign(x.begin(), x.end());
-    for (std::size_t k = 0; k < markets.size(); ++k) nx.push_back(marketIx.at(m) == k ? 1.0 : 0.0);
+  net.lr = float(std::atof(arg("lr", "0.001").c_str()));
+  const std::size_t batch = std::max(1, std::atoi(arg("batch", "256").c_str()));
+  // the network's kernels run on a back end (--backend: "threads", every CPU thread; "serial", one)
+  const auto& reg = strat::backends();
+  const auto bf = reg.find(arg("backend", "threads"));
+  if (bf == reg.end()) die("no back end " + arg("backend", "threads"));
+  const std::unique_ptr<strat::Backend> be = bf->second();
+  const auto par = [&](std::size_t n, const std::function<void(std::size_t, std::size_t)>& f) { be->parallelFor(n, f); };
+  const std::size_t chunks = std::max(1u, std::thread::hardware_concurrency());
+  // a decision's row: its features and its market
+  const auto rowOf = [&](const X& x, const std::string& m, float* out) {
+    for (std::size_t k = 0; k < kFeatures; ++k) out[k] = float(x[k]);
+    for (std::size_t k = 0; k < markets.size(); ++k) out[kFeatures + k] = marketIx.at(m) == k ? 1.0f : 0.0f;
   };
-  // every bracket's prediction for a decision: its expected result (in sigma) and its take-profit's chance
+  // every bracket's prediction for a decision (the linear learners'): its expected result (in sigma) and its
+  // take-profit's chance
   const auto predictAll = [&](const X& x, std::size_t i, std::array<double, kActions>& pr, std::array<double, kActions>& pp) {
     const std::string& m = shares[i].market;
-    if (nn) {
-      netIn(x, m), net.forward(nx, h1, h2, ny);
-      for (std::size_t k = 0; k < kActions; ++k) pr[k] = ny[k] + base[i][k].value(kBase), pp[k] = 1 / (1 + std::exp(-ny[kActions + k]));
-      return;
-    }
     for (std::size_t k = 0; k < kActions; ++k) {
       pr[k] = (pool ? gR[k].predict(x) : 0.0) + mR[m][k].predict(x) + base[i][k].value(kBase);
       pp[k] = std::clamp((pool ? gP[k].predict(x) : 0.0) + mP[m][k].predict(x), 0.0, 1.0);
@@ -306,13 +311,28 @@ int main(int argc, char** argv) {
         }
         const Share& sh = shares[L.i];
         q.cost = roundTrip(sh, capital, spreadOther.count(sh.market) ? spreadOther[sh.market] : 0.002);
-        q.pred = -1e9;
-        std::array<double, kActions> pr, pp;
-        predictAll(q.x, L.i, pr, pp);
-        for (std::size_t k = 0; k < kActions; ++k)
-          if (pr[k] * L.c.sigma - q.cost > q.pred) q.pred = pr[k] * L.c.sigma - q.cost, q.best = k;
-        q.pp = pp;
         smp.push_back(q);
+      }
+    }
+    {  // the day's predictions: the network's forward kernel over all its decisions at once, or the linear learners
+      std::vector<float> Xb, Yb;
+      if (nn) {
+        Xb.resize(smp.size() * net.nIn), Yb.resize(smp.size() * net.nOut);
+        for (std::size_t r = 0; r < smp.size(); ++r) rowOf(smp[r].x, shares[smp[r].i].market, Xb.data() + r * net.nIn);
+        net.forward(Xb.data(), smp.size(), Yb.data(), par);
+      }
+      for (std::size_t r = 0; r < smp.size(); ++r) {
+        Sample& q = smp[r];
+        std::array<double, kActions> pr, pp;
+        if (nn)
+          for (std::size_t k = 0; k < kActions; ++k)
+            pr[k] = Yb[r * net.nOut + k] + base[q.i][k].value(kBase), pp[k] = 1 / (1 + std::exp(-double(Yb[r * net.nOut + kActions + k])));
+        else
+          predictAll(q.x, q.i, pr, pp);
+        q.pred = -1e9;
+        for (std::size_t k = 0; k < kActions; ++k)
+          if (pr[k] * q.sigma - q.cost > q.pred) q.pred = pr[k] * q.sigma - q.cost, q.best = k;
+        q.pp = pp;
       }
     }
     // the day traded: each market's free slots, the best bracket after costs first, decision by decision in time
@@ -362,23 +382,9 @@ int main(int argc, char** argv) {
       const std::string& m = shares[q.i].market;
       bool left = false;
       if (q.ready[q.best] == g) calib[m][q.best / kBrackets].add(q.pred, std::expm1(q.out[q.best].r) - q.cost);
-      if (nn) {  // the network: one step on the brackets known today (the others masked), the baselines on what it missed
-        std::vector<double> dy(2 * kActions, 0.0);
-        bool any = false;
-        netIn(q.x, m), net.forward(nx, h1, h2, ny);
-        for (std::size_t k = 0; k < kActions; ++k) {
-          if (q.ready[k] != g) {
-            left = left || q.ready[k] > g;
-            continue;
-          }
-          const double y = std::clamp(q.out[k].r / q.sigma, -5.0, 5.0), e = ny[k] - y;
-          dy[k] = std::clamp(e, -1.0, 1.0);  // Huber: a far outcome pulls no harder than one sigma
-          dy[kActions + k] = 1 / (1 + std::exp(-ny[kActions + k])) - (q.out[k].take ? 1.0 : 0.0);
-          base[q.i][k].add(-e);
-          any = true;
-        }
-        if (any) net.step(nx, h1, h2, dy);
-        if (left) keep.push_back(std::move(q));
+      if (nn) {  // the network learns below, all of today's at once
+        for (std::size_t k = 0; k < kActions; ++k) left = left || q.ready[k] > g;
+        if (left) keep.push_back(q);
         continue;
       }
       for (std::size_t k = 0; k < kActions; ++k) {
@@ -394,6 +400,34 @@ int main(int argc, char** argv) {
         base[q.i][k].add(y - gr - mr);
       }
       if (left) keep.push_back(std::move(q));
+    }
+    if (nn) {  // the network: the brackets known today, in mini-batches (the others masked), the baselines on what it missed
+      std::vector<const Sample*> due;
+      for (const auto& q : pending)
+        if (std::any_of(q.ready.begin(), q.ready.end(), [&](std::size_t r) { return r == g; })) due.push_back(&q);
+      for (std::size_t b0 = 0; b0 < due.size(); b0 += batch) {
+        const std::size_t n = std::min(batch, due.size() - b0);
+        std::vector<float> Xb(n * net.nIn), Yb(n * net.nOut);
+        for (std::size_t r = 0; r < n; ++r) rowOf(due[b0 + r]->x, shares[due[b0 + r]->i].market, Xb.data() + r * net.nIn);
+        net.forward(Xb.data(), n, Yb.data(), par);
+        for (std::size_t r = 0; r < n; ++r)  // each share's baseline on what the network missed, before it learns
+          for (std::size_t k = 0; k < kActions; ++k)
+            if (due[b0 + r]->ready[k] == g) base[due[b0 + r]->i][k].add(std::clamp(due[b0 + r]->out[k].r / due[b0 + r]->sigma, -5.0, 5.0) - Yb[r * net.nOut + k]);
+        net.train(Xb.data(), n,
+                  [&](std::size_t r, const float* y, float* dy) {
+                    const Sample& q = *due[b0 + r];
+                    for (std::size_t k = 0; k < kActions; ++k) {
+                      if (q.ready[k] != g) {
+                        dy[k] = dy[kActions + k] = 0.0f;
+                        continue;
+                      }
+                      const float t = float(std::clamp(q.out[k].r / q.sigma, -5.0, 5.0));
+                      dy[k] = std::clamp(y[k] - t, -1.0f, 1.0f);  // Huber: a far outcome pulls no harder than one sigma
+                      dy[kActions + k] = 1 / (1 + std::exp(-y[kActions + k])) - (q.out[k].take ? 1.0f : 0.0f);
+                    }
+                  },
+                  par, chunks);
+      }
     }
     pending = std::move(keep);
     for (std::size_t i = 0; i < shares.size(); ++i)  // every share's history, its session's close and volumes

@@ -155,80 +155,110 @@ struct Rls {
   }
 };
 
-// One network for every share and market (a multilayer perceptron, two hidden layers): the features and the
-// market (one input each) in, every bracket's expected result (in sigma) and its take-profit's chance (a logit) out,
-// learnt a sample at a time (Adam), each bracket only once its outcome is known (the others masked out). It learns
-// what the linear learner cannot: how the features act together (a fall that matters only after a gap, or late
-// in the day).
+// One network for every share and market (a multilayer perceptron, two hidden layers of tanh): the features and the
+// market (one input each) in, every bracket's expected result (in sigma) and its take-profit's chance (a logit) out.
+// It learns what the linear learner cannot: how the features act together (a fall that matters only after a gap, or
+// late in the day).
+//
+// Its work is two fused kernels over a batch of rows, each row's whole pass in one go (no layer written out for the
+// next kernel to read back): `forward` (the three layers) and `train` (the three layers, the loss's gradient at the
+// outputs and the way back, each chunk of rows summing its own gradient, the chunks then added). A back end runs the
+// chunks (strat::Backend::parallelFor: every CPU thread natively); the same two kernels are what a GPU back end
+// (WebGPU) implements, a workgroup per chunk. Weights in float; Adam on each mini-batch's mean gradient.
 struct Mlp {
   std::size_t nIn = 0, nH = 0, nOut = 0;
-  std::vector<double> w, m, v;  // the weights (W1 b1 W2 b2 W3 b3), Adam's moments
-  double lr = 1e-3;
+  std::vector<float> w, m, v;  // the weights (W1 b1 W2 b2 W3 b3), Adam's moments
+  float lr = 1e-3f;
   std::size_t t = 0;
   Mlp(std::size_t in, std::size_t h, std::size_t out, unsigned seed = 1) : nIn(in), nH(h), nOut(out) {
-    w.resize(nH * nIn + nH + nH * nH + nH + nOut * nH + nOut), m.assign(w.size(), 0.0), v.assign(w.size(), 0.0);
+    w.resize(nH * nIn + nH + nH * nH + nH + nOut * nH + nOut), m.assign(w.size(), 0.0f), v.assign(w.size(), 0.0f);
     std::uint64_t z = seed * 0x9E3779B97F4A7C15ull + 1;
     const auto rnd = [&] {  // a uniform in [-1, 1) (splitmix64)
       z += 0x9E3779B97F4A7C15ull;
       std::uint64_t x = z;
       x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull, x = (x ^ (x >> 27)) * 0x94D049BB133111EBull, x ^= x >> 31;
-      return double(x >> 11) / double(1ull << 52) - 1.0;
+      return float(double(x >> 11) / double(1ull << 52) - 1.0);
     };
     std::size_t o = 0;
-    for (std::size_t k = 0; k < nH * nIn; ++k) w[o++] = rnd() * std::sqrt(3.0 / double(nIn));
+    for (std::size_t k = 0; k < nH * nIn; ++k) w[o++] = rnd() * std::sqrt(3.0f / float(nIn));
     o += nH;
-    for (std::size_t k = 0; k < nH * nH; ++k) w[o++] = rnd() * std::sqrt(3.0 / double(nH));
+    for (std::size_t k = 0; k < nH * nH; ++k) w[o++] = rnd() * std::sqrt(3.0f / float(nH));
     o += nH;
-    for (std::size_t k = 0; k < nOut * nH; ++k) w[o++] = rnd() * std::sqrt(3.0 / double(nH)) * 0.1;
+    for (std::size_t k = 0; k < nOut * nH; ++k) w[o++] = rnd() * std::sqrt(3.0f / float(nH)) * 0.1f;
   }
-  // forward: the hidden layers' activations (tanh) and the outputs
-  void forward(const std::vector<double>& x, std::vector<double>& h1, std::vector<double>& h2, std::vector<double>& y) const {
-    const double* W1 = w.data();
-    const double *b1 = W1 + nH * nIn, *W2 = b1 + nH, *b2 = W2 + nH * nH, *W3 = b2 + nH, *b3 = W3 + nOut * nH;
-    h1.assign(nH, 0.0), h2.assign(nH, 0.0), y.assign(nOut, 0.0);
+  // one row through the layers (h1, h2: its hidden activations; y: its outputs)
+  void row(const float* x, float* h1, float* h2, float* y) const {
+    const float *W1 = w.data(), *b1 = W1 + nH * nIn, *W2 = b1 + nH, *b2 = W2 + nH * nH, *W3 = b2 + nH, *b3 = W3 + nOut * nH;
     for (std::size_t i = 0; i < nH; ++i) {
-      double s = b1[i];
+      float s = b1[i];
       for (std::size_t k = 0; k < nIn; ++k) s += W1[i * nIn + k] * x[k];
       h1[i] = std::tanh(s);
     }
     for (std::size_t i = 0; i < nH; ++i) {
-      double s = b2[i];
+      float s = b2[i];
       for (std::size_t k = 0; k < nH; ++k) s += W2[i * nH + k] * h1[k];
       h2[i] = std::tanh(s);
     }
     for (std::size_t i = 0; i < nOut; ++i) {
-      double s = b3[i];
+      float s = b3[i];
       for (std::size_t k = 0; k < nH; ++k) s += W3[i * nH + k] * h2[k];
       y[i] = s;
     }
   }
-  // one step on a sample: dy, the loss's gradient at each output (0 where masked)
-  void step(const std::vector<double>& x, const std::vector<double>& h1, const std::vector<double>& h2, const std::vector<double>& dy) {
-    std::vector<double> g(w.size(), 0.0), d2(nH, 0.0), d1(nH, 0.0);
-    double* G1 = g.data();
-    double *gb1 = G1 + nH * nIn, *G2 = gb1 + nH, *gb2 = G2 + nH * nH, *G3 = gb2 + nH, *gb3 = G3 + nOut * nH;
-    const double* W2 = w.data() + nH * nIn + nH;
-    const double* W3 = W2 + nH * nH + nH;
-    for (std::size_t i = 0; i < nOut; ++i) {
-      if (dy[i] == 0) continue;
-      gb3[i] = dy[i];
-      for (std::size_t k = 0; k < nH; ++k) G3[i * nH + k] = dy[i] * h2[k], d2[k] += dy[i] * W3[i * nH + k];
-    }
-    for (std::size_t i = 0; i < nH; ++i) {
-      d2[i] *= 1 - h2[i] * h2[i];
-      gb2[i] = d2[i];
-      for (std::size_t k = 0; k < nH; ++k) G2[i * nH + k] = d2[i] * h1[k], d1[k] += d2[i] * W2[i * nH + k];
-    }
-    for (std::size_t i = 0; i < nH; ++i) {
-      d1[i] *= 1 - h1[i] * h1[i];
-      gb1[i] = d1[i];
-      for (std::size_t k = 0; k < nIn; ++k) G1[i * nIn + k] = d1[i] * x[k];
-    }
+  // the forward kernel: n rows of in (n x nIn) into Y (n x nOut)
+  template <class Par>
+  void forward(const float* in, std::size_t n, float* Y, const Par& par) const {
+    par(n, [&](std::size_t a, std::size_t b) {
+      std::vector<float> h1(nH), h2(nH);
+      for (std::size_t r = a; r < b; ++r) row(in + r * nIn, h1.data(), h2.data(), Y + r * nOut);
+    });
+  }
+  // the training kernel and step: n rows, lossGrad(r, y, dy) the loss's gradient at row r's outputs (0: masked);
+  // the rows' mean gradient, one Adam step
+  template <class Par, class LossGrad>
+  void train(const float* in, std::size_t n, const LossGrad& lossGrad, const Par& par, std::size_t chunks) {
+    if (!n) return;
+    std::vector<std::vector<float>> parts(chunks);
+    const std::size_t per = (n + chunks - 1) / chunks;
+    par(chunks, [&](std::size_t c0, std::size_t c1) {
+      std::vector<float> h1(nH), h2(nH), y(nOut), dy(nOut), d1(nH), d2(nH);
+      for (std::size_t c = c0; c < c1; ++c) {
+        auto& g = parts[c];
+        g.assign(w.size(), 0.0f);
+        float *G1 = g.data(), *gb1 = G1 + nH * nIn, *G2 = gb1 + nH, *gb2 = G2 + nH * nH, *G3 = gb2 + nH, *gb3 = G3 + nOut * nH;
+        const float *W2 = w.data() + nH * nIn + nH, *W3 = W2 + nH * nH + nH;
+        for (std::size_t r = c * per; r < std::min(n, (c + 1) * per); ++r) {
+          const float* x = in + r * nIn;
+          row(x, h1.data(), h2.data(), y.data());
+          lossGrad(r, y.data(), dy.data());
+          std::fill(d2.begin(), d2.end(), 0.0f), std::fill(d1.begin(), d1.end(), 0.0f);
+          for (std::size_t i = 0; i < nOut; ++i) {
+            if (dy[i] == 0) continue;
+            gb3[i] += dy[i];
+            for (std::size_t k = 0; k < nH; ++k) G3[i * nH + k] += dy[i] * h2[k], d2[k] += dy[i] * W3[i * nH + k];
+          }
+          for (std::size_t i = 0; i < nH; ++i) {
+            const float di = d2[i] * (1 - h2[i] * h2[i]);
+            gb2[i] += di;
+            for (std::size_t k = 0; k < nH; ++k) G2[i * nH + k] += di * h1[k], d1[k] += di * W2[i * nH + k];
+          }
+          for (std::size_t i = 0; i < nH; ++i) {
+            const float di = d1[i] * (1 - h1[i] * h1[i]);
+            gb1[i] += di;
+            for (std::size_t k = 0; k < nIn; ++k) G1[i * nIn + k] += di * x[k];
+          }
+        }
+      }
+    });
     ++t;
-    const double b1c = 1 - std::pow(0.9, double(t)), b2c = 1 - std::pow(0.999, double(t));
+    const float b1c = 1 - std::pow(0.9f, float(t)), b2c = 1 - std::pow(0.999f, float(t)), inv = 1.0f / float(n);
     for (std::size_t k = 0; k < w.size(); ++k) {
-      m[k] = 0.9 * m[k] + 0.1 * g[k], v[k] = 0.999 * v[k] + 0.001 * g[k] * g[k];
-      w[k] -= lr * (m[k] / b1c) / (std::sqrt(v[k] / b2c) + 1e-8);
+      float g = 0;
+      for (const auto& p : parts)
+        if (!p.empty()) g += p[k];
+      g *= inv;
+      m[k] = 0.9f * m[k] + 0.1f * g, v[k] = 0.999f * v[k] + 0.001f * g * g;
+      w[k] -= lr * (m[k] / b1c) / (std::sqrt(v[k] / b2c) + 1e-8f);
     }
   }
 };
