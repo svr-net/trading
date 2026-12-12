@@ -578,21 +578,60 @@ inline std::string mergeSpreads(const std::optional<std::string>& old, const std
   for (const auto& [k, l] : all) out += l + "\n";
   return out;
 }
-// The shares' quoted spreads over their last `sessions` sessions into the store (one request a share; the months
-// merged with the store's and written in one commit).
+// The shares a month's spreads file holds (the store's, or none).
+inline std::set<std::string> spreadTickers(const std::optional<std::string>& csv) {
+  std::set<std::string> out;
+  if (!csv) return out;
+  std::istringstream in(*csv);
+  std::string l;
+  std::getline(in, l);
+  while (std::getline(in, l)) {
+    const auto a = l.find(','), b = a == std::string::npos ? a : l.find(',', a + 1);
+    if (b != std::string::npos) out.insert(l.substr(a + 1, b - a - 1));
+  }
+  return out;
+}
+// The shares' quoted spreads over their last `sessions` sessions into the store (one request a share, IBKR's pacing:
+// a market's whole pool takes hours). A share the store already holds for this month or the last is not asked again,
+// and the measured ones go into the store every 25 shares (the months merged with the store's, one commit each time):
+// a run that ends early keeps what it measured, and the next request goes on from there.
 inline Result spreads(const std::string& market, const std::vector<std::string>& tickers, int sessions, const std::function<void(const std::string&)>& progress = {}) {
   Pause& p = pause();
   while (p.on()) p.ack(true), sleepFor(2);
   p.ack(false);
+  std::vector<std::string> todo;
+  std::size_t kept = 0;
+  {
+    const auto now = std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now());
+    std::set<std::string> have;
+    for (const auto day : {now, now - std::chrono::days(31)})
+      for (const auto& t : spreadTickers(store::get("spreads/" + market + "/" + std::format("{:%Y-%m}", day) + ".csv"))) have.insert(t);
+    for (const auto& t : tickers)
+      if (have.count(t)) ++kept;
+      else todo.push_back(t);
+  }
   std::atomic<int> got{0}, none{0}, done{0};
   std::mutex m;
   std::map<std::string, int> why;
-  std::map<std::pair<std::string, std::string>, DaySpread> rows;
+  std::map<std::pair<std::string, std::string>, DaySpread> rows;  // measured, not yet in the store
+  std::size_t rowsAll = 0, files = 0;
+  const auto flush = [&] {  // the rows so far into the store (under m)
+    std::map<std::string, std::map<std::pair<std::string, std::string>, DaySpread>> byMonth;
+    for (const auto& [k, sp] : rows) byMonth[k.first.substr(0, 7)][k] = sp;
+    std::vector<std::pair<std::string, std::optional<std::string>>> out;
+    for (const auto& [mo, rs] : byMonth) {
+      const std::string path = "spreads/" + market + "/" + mo + ".csv";
+      out.emplace_back(path, mergeSpreads(store::get(path), rs));
+    }
+    if (out.empty()) return;
+    store::putAll(out, market + " quoted spreads from IBKR (" + std::to_string(got.load()) + " shares so far)");
+    rowsAll += rows.size(), files = std::max(files, out.size()), rows.clear();
+  };
   const int span = std::max(1, std::min(60, sessions));
   try {
     auto ib = Ib::connect(clientId(market) + 1);  // a market's connections stay within its ten (+10 is the next market's own)
-    parallel(tickers.size(), p, [&](std::size_t k) {
-      const std::string& t = tickers[k];
+    parallel(todo.size(), p, [&](std::size_t k) {
+      const std::string& t = todo[k];
       const Share q = ib->qualify(shareOf(t, market));
       std::string reason;
       std::map<std::string, DaySpread> days;
@@ -605,27 +644,21 @@ inline Result spreads(const std::string& market, const std::vector<std::string>&
       if (days.empty()) ++none, ++why[reason];
       else ++got;
       for (const auto& [d, sp] : days) rows[{d, t}] = sp;
-      if (progress && ++done % 25 == 0) progress(market + " spreads: " + std::to_string(done.load()) + " of " + std::to_string(tickers.size()) + " shares");
+      if (++done % 25 == 0) {
+        flush();
+        if (progress) progress(market + " spreads: " + std::to_string(done.load()) + " of " + std::to_string(todo.size()) + " shares, saved");
+      }
     });
+    std::lock_guard<std::mutex> l(m);
+    flush();
   } catch (const std::exception& e) {
-    return {1, market + " spreads: " + e.what()};
-  }
-  std::map<std::string, std::map<std::pair<std::string, std::string>, DaySpread>> byMonth;
-  for (const auto& [k, sp] : rows) byMonth[k.first.substr(0, 7)][k] = sp;
-  std::vector<std::pair<std::string, std::optional<std::string>>> out;
-  for (const auto& [mo, rs] : byMonth) {
-    const std::string path = "spreads/" + market + "/" + mo + ".csv";
-    out.emplace_back(path, mergeSpreads(store::get(path), rs));
-  }
-  try {
-    if (!out.empty()) store::putAll(out, market + " quoted spreads from IBKR (" + std::to_string(got.load()) + " shares)");
-  } catch (const std::exception& e) {
-    return {1, market + " spreads: the store: " + std::string(e.what())};
+    return {1, market + " spreads: " + e.what() + " (" + std::to_string(got.load()) + " shares saved before)"};
   }
   std::string w;
   for (const auto& [k, v] : why) w += (w.empty() ? "" : ", ") + k + "=" + std::to_string(v);
-  return {got > 0 || tickers.empty() ? 0 : 1, market + " spreads: " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares (" + std::to_string(span) +
-                                                 " sessions), " + std::to_string(rows.size()) + " share-days, " + std::to_string(out.size()) + " month files" +
+  return {got > 0 || todo.empty() ? 0 : 1, market + " spreads: " + std::to_string(got) + " of " + std::to_string(todo.size()) + " shares (" + std::to_string(span) +
+                                                 " sessions; " + std::to_string(kept) + " already in the store this month or the last, not asked again), " + std::to_string(rowsAll) +
+                                                 " share-days, " + std::to_string(files) + " month files" +
                                                  (none > 0 ? "; none for " + std::to_string(none) + (w.empty() ? "" : " {" + w + "}") : "")};
 }
 
