@@ -58,6 +58,7 @@
 
 #include "strategy/backend.hpp"
 #include "strategy/kernels.hpp"
+#include "strategy/groups.hpp"
 #include "strategy/montecarlo.hpp"
 #include "strategy/neural.hpp"
 #include "strategy/strategy.hpp"
@@ -578,6 +579,10 @@ int main(int argc, char** argv) {
   // it sells; the bridge checks it every 5 minutes), sold at the close of its last session if neither level was
   // reached. 1: sold the day it is bought.
   P.emplace("hold", 1.0);
+  // groups: 1 groups each decision's candidates by how their returns move together (k-medoids on 1 - their
+  // correlation over the volatility's window, as many groups as the book has slots) and places one order per group,
+  // its representative: the Monte Carlo's choice within it; the rest of each group goes to the watchlist
+  P.emplace("groups", 0.0);
   for (const auto& [k, v] : o.params) {
     if (!P.count(k)) usage(("the strategy has no parameter " + k).c_str());
     P[k] = v;
@@ -1206,7 +1211,15 @@ int main(int argc, char** argv) {
       prof.select += clock() - cs;
       std::vector<std::size_t> simBook;
       {
-        const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"]);  // greedy: the first k are the book
+        std::vector<int> group;
+        if (P["groups"] > 0) {  // the candidates' returns over the volatility's window, aligned by day
+          const std::size_t w = ps.volWindow, t0 = t + 1 > w ? t + 1 - w : 0;
+          std::vector<std::vector<double>> rets(cand.size());
+          for (std::size_t q = 0; q < cand.size(); ++q)
+            for (std::size_t u = t0; u <= t; ++u) rets[q].push_back(d.ret[u * N + cand[q]]);
+          group = strat::groupsOf(rets, std::min(k, cand.size()));
+        }
+        const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"], group);  // greedy: the first k are the book
         for (std::size_t q : ch) simBook.push_back(cand[q]);
       }
       for (std::size_t i : simBook) {

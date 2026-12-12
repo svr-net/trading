@@ -241,21 +241,24 @@ inline double mcBookValue(const std::vector<double>& sum, const double* add, std
   return v;
 }
 
-inline std::vector<std::size_t> mcChoose(const McReset& r, std::size_t candidates, std::size_t paths, std::size_t k, double esl) {
+// group (optional): each candidate's group; the book takes at most one candidate of a group (its representative).
+inline std::vector<std::size_t> mcChoose(const McReset& r, std::size_t candidates, std::size_t paths, std::size_t k, double esl,
+                                         const std::vector<int>& group = {}) {
   std::vector<std::size_t> chosen;
-  std::vector<char> used(candidates, 0);
+  std::vector<char> used(candidates, 0), groupUsed(group.empty() ? 0 : std::size_t(*std::max_element(group.begin(), group.end()) + 1), 0);
   std::vector<double> sum(paths, 0.0), tmp;
   const double kk = double(std::max<std::size_t>(1, k));
   for (std::size_t step = 0; step < std::min(k, candidates); ++step) {
     std::size_t best = candidates;
     double bestV = -1e300;
     for (std::size_t j = 0; j < candidates; ++j) {
-      if (used[j]) continue;
+      if (used[j] || (!group.empty() && groupUsed[std::size_t(group[j])])) continue;
       const double v = mcBookValue(sum, &r.share[j * paths], paths, kk, esl, tmp);
       if (v > bestV + 1e-12) bestV = v, best = j;
     }
     if (best == candidates) break;
     used[best] = 1, chosen.push_back(best);
+    if (!group.empty()) groupUsed[std::size_t(group[best])] = 1;
     for (std::size_t p = 0; p < paths; ++p) sum[p] += r.share[best * paths + p];
   }
   return chosen;

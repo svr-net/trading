@@ -372,11 +372,22 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
       if (!h) continue;  // sold (the book forgets it at its next step): not held
       const double entry = val(p, "entry"), px = h ? h->marketPrice : 0, take = val(p, "bracketTake"), stop = val(p, "bracketStop");
       const long long days = std::max(1LL, (long long)val(p, "days")), closes = (long long)val(p, "closes");
+      // its protection as IBKR has it now: a stop and a take-profit working for it, or being sold
+      bool stopOn = false, takeOn = false;
+      for (const auto& [id, o] : orders) {
+        std::string s = o.share.symbol;
+        std::replace(s.begin(), s.end(), ' ', '.');
+        if (s != t || o.action != "SELL" || o.dead() || o.status == "Filled") continue;
+        stopOn = stopOn || o.type == "STP" || o.type == "TRAIL", takeOn = takeOn || o.type == "LMT";
+      }
+      const bool exiting = p.value("exiting", std::string()) == today;
+      const std::string status = exiting ? "being sold" : stopOn && takeOn ? "stop and take-profit working" : stopOn ? "stop working" : "NO STOP WORKING";
       held.push_back({{"ticker", t}, {"qty", val(p, "qty")}, {"since", p.value("since", "")}, {"entry", fin(entry)}, {"price", px > 0 ? fin(px) : ojson()},
                       {"take", take > 0 ? fin(take) : ojson()}, {"stop", stop > 0 ? fin(stop) : ojson()},
                       {"takeRel", px > 0 && take > 0 ? fin(take / px - 1) : ojson()}, {"stopRel", px > 0 && stop > 0 ? fin(stop / px - 1) : ojson()},
                       {"session", std::to_string(std::min(closes + 1, days)) + " of " + std::to_string(days)},
-                      {"open", h ? fin(h->unrealizedPnl) : ojson()}, {"ret", px > 0 && entry > 0 ? fin(px / entry - 1) : ojson()}});
+                      {"open", h ? fin(h->unrealizedPnl) : ojson()}, {"ret", px > 0 && entry > 0 ? fin(px / entry - 1) : ojson()},
+                      {"status", status}, {"protected", exiting || stopOn}, {"value", px > 0 ? fin(px * h->qty) : ojson()}});
     }
   return {{"market", market}, {"date", today}, {"at", isoNow()}, {"shares", shares},
           {"day", {{"pnl", dayPnl}, {"currency", cur}, {"bought", bought}, {"held", heldN}}}, {"held", held}};

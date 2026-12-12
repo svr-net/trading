@@ -129,6 +129,10 @@ static std::string state() {
   check(h.size() == 1 && h[0]["ticker"] == "AAA" && h[0]["session"] == "2 of 2" && std::fabs(h[0]["takeRel"].get<double>() - (380 / px - 1)) < 1e-12 &&
             std::fabs(h[0]["stopRel"].get<double>() - (320 / px - 1)) < 1e-12 && std::fabs(h[0]["ret"].get<double>() - (px / 350 - 1)) < 1e-12,
         "the held rows (one sold since: not shown): " + h.dump());
+  check(h[0]["status"] == "stop working" && h[0]["protected"] == true, "its protection as IBKR has it: its stop working, no take-profit: " + h[0].dump());
+  b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19" && x.status != "Cancelled"; })[0]->id);
+  const ojson s2 = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
+  check(s2["held"][0]["status"] == "NO STOP WORKING" && s2["held"][0]["protected"] == false, "its stop cancelled: not protected, said so: " + s2["held"][0].dump());
   return s.dump() + "\n";
 }
 
