@@ -101,14 +101,25 @@ function renderAccount() {
     return t;
   }));
 }
+// a position's row in its market's hold book (the bridge's: since, session, bracket, protection), and its market
+function heldOfPosition(r) {
+  for (const m of marketOfPosition(r)) {
+    const h = (heldOf(m) || []).find((x) => code(x.ticker) === code(r.symbol));
+    if (h) return [m, h];
+  }
+  return [marketOfPosition(r)[0], null];
+}
 function renderPositions() {
   const p = state.portfolio;
   const rows = (p?.positions || []).slice().sort((a, b) => (b.unrealized || 0) - (a.unrealized || 0));
-  table($('positions'), [['Share'], ['Exch.'], ['Shares', 'num'], ['Avg cost', 'num'], ['Price', 'num'], ['Value', 'num'], ['Open P&L', 'num']],
+  const level = (v, rel) => (v ? `${num(v, 3)} (${pct(rel, 1)})` : '–');
+  table($('positions'), [['Share'], ['Market'], ['Shares', 'num'], ['Since'], ['Session', 'num'], ['Paid', 'num'], ['Price', 'num'], ['Stop', 'num'], ['Take-profit', 'num'], ['Status'], ['Open P&L', 'num']],
     rows.map((r) => {
+      const [m, h] = heldOfPosition(r);
       const cost = r.avgCost * r.qty, ret = cost ? r.unrealized / Math.abs(cost) : null;
-      return [[r.symbol, '', () => openChart(marketOfPosition(r), r.symbol, null)], [r.exchange || ''], [num(r.qty, 0), 'num'], [num(r.avgCost, 3), 'num'], [num(r.price, 3), 'num'],
-        [`${num(r.value)} ${r.currency}`, 'num'], [`${signed(r.unrealized)} (${pct(ret)})`, `num ${tone(r.unrealized)}`]];
+      return [[r.symbol, '', () => openChart([m], r.symbol, h ? { takeRel: h.takeRel, stopRel: h.stopRel } : null)], [m], [num(r.qty, 0), 'num'], [h?.since || '–'], [h?.session || '–', 'num'],
+        [num(r.avgCost, 3), 'num'], [num(r.price, 3), 'num'], [level(h?.stop, h?.stopRel), 'num neg'], [level(h?.take, h?.takeRel), 'num pos'],
+        [h ? h.status : 'not in a book', h && !h.protected ? 'neg' : ''], [`${signed(r.unrealized)} ${r.currency} (${pct(ret)})`, `num ${tone(r.unrealized)}`]];
     }), p ? 'No positions: everything is in cash.' : 'Reading the account…');
   $('pos-note').textContent = p ? `${rows.length} position${rows.length === 1 ? '' : 's'} in all markets${p.age != null && !Number.isNaN(p.age) ? ` · read ${p.age < 120 ? `${p.age} s` : `${Math.round(p.age / 60)} min`} ago` : ''}` : '';
 }
@@ -417,7 +428,7 @@ async function refreshTrades(m) {
     const ck = state.trades[m].checks;
     if (was && ck?.last && ck.last > was && (ck.acted || ck.ok === false)) log(`${new Date(ck.last).toLocaleString('en-GB')} · 5-minute check ${m}: ${ck.ok === false ? 'FAILED' : ck.acted || 'OK'} (${ck.count} today)`, ck.ok !== false);
   } catch (e) { state.trades[m] = { error: e.message, shares: [] }; }
-  renderMarkets(); renderConn(); if (m === state.market) renderMarket();
+  renderMarkets(); renderPositions(); renderConn(); if (m === state.market) renderMarket();
 }
 async function refreshNext() {
   await Promise.all(MARKETS.map(async (m) => {

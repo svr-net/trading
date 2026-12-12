@@ -92,3 +92,4 @@ button.ghost { font: 600 13px var(--body); padding: 7px 12px; border-radius: 8px
 /* the parameters beside the chart: the trade's and the model's, side by side where there is room */
 .params { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
 .params h4 { margin: 4px 0 6px; font-size: 13px; }
+.card.positions { margin: 14px 0; }

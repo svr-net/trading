@@ -114,6 +114,13 @@ await step('another market (EU): nothing held there, and back', async () => {
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /AAA/.test(document.getElementById('held').textContent), null, { timeout: 10000 });
 });
+await step('positions first, before the market tiles, each with its market, session, bracket and protection status', async () => {
+  await page.waitForFunction(() => {
+    const pos = document.getElementById('positions'), mk = document.getElementById('markets');
+    const heads = [...pos.querySelectorAll('th')].map((x) => x.textContent);
+    return heads.includes('Status') && heads.includes('Market') && heads.includes('Session') && (pos.compareDocumentPosition(mk) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }, null, { timeout: 10000 });
+});
 await step('the 5-minute checks: their count today and the last one', async () => {
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /checks: 42 today, the last /.test(document.getElementById('mkt-note').textContent), null, { timeout: 10000 });
