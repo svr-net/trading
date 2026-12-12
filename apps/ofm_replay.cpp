@@ -309,7 +309,7 @@ int main(int argc, char** argv) {
   const std::string market = arg(a, "market"), booksDir = arg(a, "books"), ix = arg(a, "intraday"), csv = arg(a, "csv"), from = arg(a, "from"), out = arg(a, "out");
   const double capital = std::atof(arg(a, "capital", "1000").c_str());
   const int slots = std::max(1, std::atoi(arg(a, "slots", "10").c_str()));
-  if (market.empty() || booksDir.empty() || ix.empty() || csv.empty()) die("usage: ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from day] [--capital N] [--out days.csv]");
+  if (market.empty() || booksDir.empty() || ix.empty() || csv.empty()) die("usage: ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from day] [--capital N] [--slots K] [--out days.csv]");
   if (!bridge::marketOpen().count(market)) die("no market " + market);
   // the sessions (the daily bars' dates), each traded from the book of the session before
   std::vector<std::string> days;
