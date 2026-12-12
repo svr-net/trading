@@ -74,6 +74,20 @@ std::map<std::string, double> spreadsOf(const fs::path& dir) {
   return out;
 }
 
+// The second stage: what a decision's best bracket then did (after costs) against what was predicted for it, a
+// line through its known pairs (each market and holding period its own): the choice of the best of many brackets
+// favours the ones predicted too high, and this says by how much.
+struct Calib {
+  double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+  void add(double x, double y) { n += 1, sx += x, sy += y, sxx += x * x, sxy += x * y; }
+  double at(double x) const {
+    if (n < 200) return -1;  // too few pairs yet: no trade
+    const double mx = sx / n, my = sy / n, vx = sxx / n - mx * mx;
+    const double b = vx > 0 ? (sxy / n - mx * my) / vx : 0.0;
+    return my + b * (x - mx);
+  }
+};
+
 struct Stats {
   double s = 0, s2 = 0, lg = 0, n = 0;
   void add(double x) { s += x, s2 += x * x, lg += std::log1p(x), n += 1; }
@@ -173,16 +187,41 @@ int main(int argc, char** argv) {
   std::map<std::string, Stats> acct, half1, half2;
   std::map<std::string, std::size_t> trades;
   std::map<std::string, double> sumNet;
+  std::map<std::size_t, std::size_t> heldFor;  // the trades by their bracket's holding period
   // calibration: the predicted net result (deciles, from the evaluation) against the realised; the take-profit's chance
   std::vector<std::pair<double, double>> calR;
-  std::vector<std::pair<double, double>> calP;
+  std::vector<std::pair<double, double>> calP, calC;
   const std::string mid = [&] {
     std::vector<std::string> ev;
     for (const auto& d : allDays)
       if (d >= from) ev.push_back(d);
     return ev.empty() ? from : ev[ev.size() / 2];
   }();
-  for (const auto& day : allDays) {
+  const std::vector<std::string> dayList(allDays.begin(), allDays.end());
+  std::map<std::string, std::size_t> gOf;
+  for (std::size_t g = 0; g < dayList.size(); ++g) gOf[dayList[g]] = g;
+  // a decision's samples, kept until every bracket's holding period is over (its outcome then learnt: no later data)
+  struct Sample {
+    std::size_t i, j;
+    int minute;
+    X x;
+    std::array<Outcome, kActions> out;
+    std::array<std::size_t, kActions> ready;  // the session after whose close the bracket's outcome is known
+    double sigma;
+    std::size_t best = 0;  // its best bracket after costs, as predicted, and that prediction
+    double pred = 0, cost = 0;
+  };
+  std::map<std::string, std::array<Calib, kHolds.size()>> calib;
+  std::vector<Sample> pending;
+  struct Position {
+    std::size_t g;  // the session it is sold in, its minute
+    int minute;
+    std::size_t i;
+  };
+  std::map<std::string, std::vector<Position>> open;
+  std::map<std::size_t, std::map<std::string, double>> pnlAt;  // each session's results sold in it, a market's slots
+  for (std::size_t g = 0; g < dayList.size(); ++g) {
+    const std::string& day = dayList[g];
     const bool eval = day >= from;
     // the day's contexts and the market's move at each minute
     struct Live {
@@ -190,6 +229,8 @@ int main(int argc, char** argv) {
       const Session* s;
       Context c;
       std::vector<double> volAt;
+      std::vector<const Session*> ahead;  // its session today and the ones after it (the longest holding period)
+      std::vector<std::size_t> gs;        // their places among the sessions
     };
     std::vector<Live> live;
     std::map<std::string, std::map<int, std::pair<double, double>>> mkt;  // market -> minute -> (sum, n) of the move since the open in sigma
@@ -197,114 +238,118 @@ int main(int argc, char** argv) {
       const auto it = shares[i].days.find(day);
       if (it == shares[i].days.end()) continue;
       auto& cl = closes[i];
-      if (cl.size() >= 21) {
-        double s = 0, s2 = 0;
-        for (std::size_t k = cl.size() - 20; k < cl.size(); ++k) {
-          const double r = std::log(cl[k] / cl[k - 1]);
-          s += r, s2 += r * r;
-        }
-        const double sigma = std::sqrt(std::max(0.0, s2 / 20 - (s / 20) * (s / 20)));
-        if (sigma > 0.002) {
-          Live L{i, &it->second, {}, {}};
-          L.c.sigma = sigma, L.c.prevClose = cl.back(), L.c.prevMove = std::log(cl.back() / cl[cl.size() - 2]) / sigma;
-          const auto& vh = vols[i];
-          const std::size_t nb = it->second.size();
-          L.volAt.assign(nb, 0.0);
-          for (std::size_t j = 0; j < nb; ++j) {
-            double v = 0, n = 0;
-            for (std::size_t k = vh.size() > 20 ? vh.size() - 20 : 0; k < vh.size(); ++k)
-              if (j < vh[k].size()) v += vh[k][j], n += 1;
-            L.volAt[j] = n ? v / n : 0.0;
-          }
-          live.push_back(std::move(L));
-        }
+      if (cl.size() < 21) continue;
+      double s1 = 0, s2 = 0;
+      for (std::size_t k = cl.size() - 20; k < cl.size(); ++k) {
+        const double r = std::log(cl[k] / cl[k - 1]);
+        s1 += r, s2 += r * r;
       }
+      const double sigma = std::sqrt(std::max(0.0, s2 / 20 - (s1 / 20) * (s1 / 20)));
+      if (!(sigma > 0.002)) continue;
+      Live L{i, &it->second, {}, {}, {}, {}};
+      L.c.sigma = sigma, L.c.prevClose = cl.back(), L.c.prevMove = std::log(cl.back() / cl[cl.size() - 2]) / sigma;
+      const auto& vh = vols[i];
+      L.volAt.assign(it->second.size(), 0.0);
+      for (std::size_t j = 0; j < it->second.size(); ++j) {
+        double v = 0, n = 0;
+        for (std::size_t k = vh.size() > 20 ? vh.size() - 20 : 0; k < vh.size(); ++k)
+          if (j < vh[k].size()) v += vh[k][j], n += 1;
+        L.volAt[j] = n ? v / n : 0.0;
+      }
+      for (auto n = it; n != shares[i].days.end() && L.ahead.size() <= kHolds.back(); ++n) L.ahead.push_back(&n->second), L.gs.push_back(gOf[n->first]);
+      live.push_back(std::move(L));
     }
     for (auto& L : live) {
       L.c.volAt = &L.volAt;
-      const Session& s = *L.s;
-      for (const auto& b : s) {
+      for (const auto& b : *L.s) {
         auto& x = mkt[shares[L.i].market][b.minute];
-        x.first += std::log(b.c / s[0].o) / L.c.sigma, x.second += 1;
+        x.first += std::log(b.c / (*L.s)[0].o) / L.c.sigma, x.second += 1;
       }
     }
-    // the day's samples: every share, every step-th bar with a next bar to buy at
-    struct Sample {
-      std::size_t li, j;
-      X x;
-      std::array<double, kActions> pr, pp;
-      std::array<Outcome, kActions> out;
-    };
+    // the day's decisions: every share, every step-th bar with a next bar to buy at
     std::vector<Sample> smp;
-    for (std::size_t li = 0; li < live.size(); ++li) {
-      const Session& s = *live[li].s;
-      const std::size_t i = live[li].i;
+    for (const auto& L : live) {
+      const Session& s = *L.s;
       for (std::size_t j = step - 1; j + 2 < s.size(); j += step) {
-        const auto& mm = mkt[shares[i].market][s[j].minute];
-        Sample q{li, j, features(s, j, live[li].c, mm.second > 0 ? mm.first / mm.second : 0.0), {}, {}, {}};
+        const auto& mm = mkt[shares[L.i].market][s[j].minute];
+        Sample q{L.i, j, s[j].minute, features(s, j, L.c, mm.second > 0 ? mm.first / mm.second : 0.0), {}, {}, L.c.sigma};
         for (std::size_t k = 0; k < kActions; ++k) {
-          const double g = gR[k].predict(q.x), gp = gP[k].predict(q.x);
-          q.pr[k] = (pool ? g : 0.0) + mR[shares[i].market][k].predict(q.x) + base[i][k].value(kBase);
-          q.pp[k] = std::clamp((pool ? gp : 0.0) + mP[shares[i].market][k].predict(q.x), 0.0, 1.0);
-          q.out[k] = outcomeOf(s, j + 1, live[li].c.sigma, k);
-          q.out[k].r /= live[li].c.sigma;  // learnt in sigma, like the features
+          q.out[k] = outcomeOf(L.ahead, j + 1, L.c.sigma, k);
+          q.ready[k] = holdOf(k) < L.ahead.size() ? L.gs[std::min(holdOf(k), L.ahead.size() - 1)] : dayList.size();  // not over within the data: never learnt
+          q.out[k].session = L.gs[q.out[k].session];  // its session's place among all
+        }
+        const Share& sh = shares[L.i];
+        q.cost = roundTrip(sh, capital, spreadOther.count(sh.market) ? spreadOther[sh.market] : 0.002);
+        q.pred = -1e9;
+        for (std::size_t k = 0; k < kActions; ++k) {
+          const double pr = ((pool ? gR[k].predict(q.x) : 0.0) + mR[sh.market][k].predict(q.x) + base[L.i][k].value(kBase)) * L.c.sigma - q.cost;
+          if (pr > q.pred) q.pred = pr, q.best = k;
         }
         smp.push_back(q);
       }
     }
     // the day traded: each market's free slots, the best bracket after costs first, decision by decision in time
     if (eval) {
-      std::map<std::string, double> pnl;
-      std::map<std::string, std::vector<int>> busyTill;  // each slot's exit minute
-      std::map<std::string, std::set<std::size_t>> held;  // the shares with a position today (one at a time)
-      std::stable_sort(smp.begin(), smp.end(), [&](const Sample& x, const Sample& y) { return (*live[x.li].s)[x.j].minute < (*live[y.li].s)[y.j].minute; });
+      std::stable_sort(smp.begin(), smp.end(), [](const Sample& x, const Sample& y) { return x.minute < y.minute; });
       for (std::size_t a0 = 0; a0 < smp.size();) {
-        const int minute = (*live[smp[a0].li].s)[smp[a0].j].minute;
+        const int minute = smp[a0].minute;
         std::size_t a1 = a0;
-        while (a1 < smp.size() && (*live[smp[a1].li].s)[smp[a1].j].minute == minute) ++a1;
+        while (a1 < smp.size() && smp[a1].minute == minute) ++a1;
         std::vector<std::tuple<double, std::size_t, std::size_t>> cand;  // net expected, sample, bracket
         for (std::size_t q = a0; q < a1; ++q) {
-          const Share& sh = shares[live[smp[q].li].i];
-          const double cost = roundTrip(sh, capital, spreadOther.count(sh.market) ? spreadOther[sh.market] : 0.002);
-          double best = -1e9;
-          std::size_t bk = 0;
+          const Share& sh = shares[smp[q].i];
           for (std::size_t k = 0; k < kActions; ++k)
-            if (smp[q].pr[k] * live[smp[q].li].c.sigma - cost > best) best = smp[q].pr[k] * live[smp[q].li].c.sigma - cost, bk = k;
-          calR.push_back({best, smp[q].out[bk].r * live[smp[q].li].c.sigma - cost});
-          for (std::size_t k = 0; k < kActions; ++k) calP.push_back({smp[q].pp[k], smp[q].out[k].take ? 1.0 : 0.0});
+            calP.push_back({std::clamp((pool ? gP[k].predict(smp[q].x) : 0.0) + mP[sh.market][k].predict(smp[q].x), 0.0, 1.0), smp[q].out[k].take ? 1.0 : 0.0});
+          const std::size_t bk = smp[q].best;
+          const double best = calib[sh.market][bk / kBrackets].at(smp[q].pred);  // the prediction as such predictions then did
+          calR.push_back({smp[q].pred, std::expm1(smp[q].out[bk].r) - smp[q].cost});
+          calC.push_back({best, std::expm1(smp[q].out[bk].r) - smp[q].cost});
           if (best > 0) cand.emplace_back(best, q, bk);
         }
         std::sort(cand.begin(), cand.end(), [](const auto& x, const auto& y) { return std::get<0>(x) > std::get<0>(y); });
         for (const auto& [e, q, k] : cand) {
-          const Share& sh = shares[live[smp[q].li].i];
-          auto& busy = busyTill[sh.market];
-          busy.erase(std::remove_if(busy.begin(), busy.end(), [&](int t) { return t <= minute; }), busy.end());
-          if (busy.size() >= slots || held[sh.market].count(smp[q].li)) continue;
+          const Share& sh = shares[smp[q].i];
+          auto& pos = open[sh.market];
+          pos.erase(std::remove_if(pos.begin(), pos.end(), [&](const Position& p) { return p.g < g || (p.g == g && p.minute <= minute); }), pos.end());
+          if (pos.size() >= slots || std::any_of(pos.begin(), pos.end(), [&](const Position& p) { return p.i == smp[q].i; })) continue;
           const Outcome& o = smp[q].out[k];
-          const double cost = roundTrip(sh, capital, spreadOther.count(sh.market) ? spreadOther[sh.market] : 0.002);
-          const double net = std::expm1(o.r * live[smp[q].li].c.sigma) - cost;
-          pnl[sh.market] += net / double(slots);
-          busy.push_back((*live[smp[q].li].s)[o.exit].minute + 5);
-          held[sh.market].insert(smp[q].li);
-          ++trades[sh.market], sumNet[sh.market] += net;
+          if (o.session >= dayList.size()) continue;
+          const double net = std::expm1(o.r) - roundTrip(sh, capital, spreadOther.count(sh.market) ? spreadOther[sh.market] : 0.002);
+          pnlAt[o.session][sh.market] += net / double(slots);
+          const Session& sx = shares[smp[q].i].days.at(dayList[o.session]);
+          pos.push_back({o.session, sx[o.exit].minute + 5, smp[q].i});
+          ++trades[sh.market], sumNet[sh.market] += net, ++heldFor[holdOf(k)];
         }
         a0 = a1;
       }
-      for (const auto& m : markets) acct[m].add(pnl[m]), (day < mid ? half1 : half2)[m].add(pnl[m]);
-    }
-    // the session closed: its outcomes learnt (the shared learner, the market's on what it missed, the share's baseline)
-    for (const auto& q : smp) {
-      const std::size_t i = live[q.li].i;
-      const std::string& m = shares[i].market;
-      for (std::size_t k = 0; k < kActions; ++k) {
-        const double y = q.out[k].r, t = q.out[k].take ? 1.0 : 0.0;
-        double g = 0, gp = 0;
-        if (pool) g = gR[k].predict(q.x), gp = gP[k].predict(q.x), gR[k].update(q.x, y), gP[k].update(q.x, t);
-        const double mr = mR[m][k].predict(q.x);
-        mR[m][k].update(q.x, y - g), mP[m][k].update(q.x, t - gp);
-        base[i][k].add(y - g - mr);
+      for (const auto& m : markets) {
+        const double x = pnlAt.count(g) && pnlAt[g].count(m) ? pnlAt[g][m] : 0.0;
+        acct[m].add(x), (day < mid ? half1 : half2)[m].add(x);
       }
     }
+    pending.insert(pending.end(), std::make_move_iterator(smp.begin()), std::make_move_iterator(smp.end()));
+    // the sessions closed: each bracket whose holding period is over learnt (the shared learner, the market's on what
+    // it missed, the share's baseline); a decision dropped once all its brackets are
+    std::vector<Sample> keep;
+    for (auto& q : pending) {
+      const std::string& m = shares[q.i].market;
+      bool left = false;
+      if (q.ready[q.best] == g) calib[m][q.best / kBrackets].add(q.pred, std::expm1(q.out[q.best].r) - q.cost);
+      for (std::size_t k = 0; k < kActions; ++k) {
+        if (q.ready[k] != g) {
+          left = left || q.ready[k] > g;
+          continue;
+        }
+        const double y = q.out[k].r / q.sigma, t = q.out[k].take ? 1.0 : 0.0;  // in sigma, like the features
+        double gr = 0, gp = 0;
+        if (pool) gr = gR[k].predict(q.x), gp = gP[k].predict(q.x), gR[k].update(q.x, y), gP[k].update(q.x, t);
+        const double mr = mR[m][k].predict(q.x);
+        mR[m][k].update(q.x, y - gr), mP[m][k].update(q.x, t - gp);
+        base[q.i][k].add(y - gr - mr);
+      }
+      if (left) keep.push_back(std::move(q));
+    }
+    pending = std::move(keep);
     for (std::size_t i = 0; i < shares.size(); ++i)  // every share's history, its session's close and volumes
       if (const auto it = shares[i].days.find(day); it != shares[i].days.end()) {
         closes[i].push_back(it->second.back().c);
@@ -313,12 +358,17 @@ int main(int argc, char** argv) {
         vols[i].push_back(std::move(v));
       }
   }
-  std::printf("ofm_events: %s, every %zu bars, %zu slots of %.0f a market, brackets %zu (take-profit and stop of 0.25, 0.5, 1 daily volatility), %s, from %s (learning from %s)\n",
+  std::printf("ofm_events: %s, every %zu bars, %zu slots of %.0f a market, brackets %zu (take-profit and stop of 0.25, 0.5, 1 daily volatility; held to the close or 1, 2, 4 sessions more), %s, from %s (learning from %s)\n",
               pool ? "pooled across the markets" : "each market on its own", step, slots, capital, kActions, forget < 1 ? "the recent days most" : "every day alike", from.c_str(),
               trainFrom.c_str());
   for (const auto& m : markets)
     std::printf("ofm_events: %s: %s | halves %s | %s; %zu trades, %+.3f%% a trade after costs\n", m.c_str(), acct[m].str().c_str(), half1[m].str().c_str(), half2[m].str().c_str(),
                 trades[m], trades[m] ? 100 * sumNet[m] / double(trades[m]) : 0.0);
+  {
+    std::string h;
+    for (const auto& [k, n] : heldFor) h += (h.empty() ? "" : ", ") + std::to_string(k) + (k == 0 ? " (the day)" : "") + ": " + std::to_string(n);
+    std::printf("ofm_events: the trades by the sessions held after the one bought in: %s\n", h.c_str());
+  }
   // calibration: the predicted net result in tenths against the realised; the take-profit's chance in tenths
   const auto tenths = [](std::vector<std::pair<double, double>> v, const char* what, double scale) {
     if (v.size() < 100) return;
@@ -333,6 +383,7 @@ int main(int argc, char** argv) {
     std::printf("\n");
   };
   tenths(calR, "every decision's best bracket, its result after costs (%)", 100);
+  tenths(calC, "the same, calibrated (the second stage)", 100);
   tenths(calP, "the take-profit's chance", 1);
   return 0;
 }

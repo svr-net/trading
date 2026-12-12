@@ -55,29 +55,38 @@ inline std::map<std::string, Session> loadBars(const std::filesystem::path& dir)
   return out;
 }
 
-// The brackets: take-profit and stop in the share's daily volatility, from the price bought at.
+// The brackets: take-profit and stop in the share's daily volatility, from the price bought at, and the sessions it
+// may be held after the one it is bought in (0: sold at that session's close at the latest).
 constexpr std::array<double, 3> kLevels{0.25, 0.5, 1.0};
-constexpr std::size_t kActions = kLevels.size() * kLevels.size();
-inline double takeOf(std::size_t a) { return kLevels[a / kLevels.size()]; }
+constexpr std::array<std::size_t, 4> kHolds{0, 1, 2, 4};
+constexpr std::size_t kBrackets = kLevels.size() * kLevels.size(), kActions = kBrackets * kHolds.size();
+inline double takeOf(std::size_t a) { return kLevels[a % kBrackets / kLevels.size()]; }
 inline double stopOf(std::size_t a) { return kLevels[a % kLevels.size()]; }
+inline std::size_t holdOf(std::size_t a) { return kHolds[a / kBrackets]; }
 
-// A bracket bought at the open of bar j0 and held to the session's close: its log result before costs and whether
-// the take-profit came first (a bar reaching both: the stop, the cautious reading).
+// A bracket bought at the open of bar j0 of the first session and held through the sessions after it (ss: the
+// share's sessions from the one bought in): its log result before costs, whether the take-profit came first (a bar
+// reaching both: the stop, the cautious reading; a session opening through either: at that open), and where it was
+// sold (the session's place in ss, its bar).
 struct Outcome {
   double r = 0;
   bool take = false;
-  std::size_t exit = 0;  // the bar it was sold in
+  std::size_t session = 0, exit = 0;
 };
-inline Outcome outcomeOf(const Session& s, std::size_t j0, double sigma, std::size_t a) {
-  const double e = s[j0].o, tk = e * std::exp(takeOf(a) * sigma), sl = e * std::exp(-stopOf(a) * sigma);
-  for (std::size_t j = j0; j < s.size(); ++j) {
-    const Bar& b = s[j];
-    if (b.o <= sl) return {std::log(b.o / e), false, j};  // through the stop at the bar's open
-    if (b.l <= sl) return {std::log(sl / e), false, j};
-    if (b.o >= tk) return {std::log(b.o / e), true, j};
-    if (b.h >= tk) return {std::log(tk / e), true, j};
+inline Outcome outcomeOf(const std::vector<const Session*>& ss, std::size_t j0, double sigma, std::size_t a) {
+  const double e = (*ss[0])[j0].o, tk = e * std::exp(takeOf(a) * sigma), sl = e * std::exp(-stopOf(a) * sigma);
+  const std::size_t last = std::min(ss.size() - 1, holdOf(a));
+  for (std::size_t k = 0; k <= last; ++k) {
+    const Session& s = *ss[k];
+    for (std::size_t j = k == 0 ? j0 : 0; j < s.size(); ++j) {
+      const Bar& b = s[j];
+      if (b.o <= sl) return {std::log(b.o / e), false, k, j};  // through the stop at the bar's open
+      if (b.l <= sl) return {std::log(sl / e), false, k, j};
+      if (b.o >= tk) return {std::log(b.o / e), true, k, j};
+      if (b.h >= tk) return {std::log(tk / e), true, k, j};
+    }
   }
-  return {std::log(s.back().c / e), false, s.size() - 1};
+  return {std::log(ss[last]->back().c / e), false, last, ss[last]->size() - 1};
 }
 
 // The features at the close of bar j, each in the share's own daily volatility (so every share and market reads
