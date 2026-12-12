@@ -5,7 +5,7 @@
 #              rebuilt unless this list changes
 #   build      the sources only (CMakeLists.txt, apps, include, backends): the layer a change rebuilds
 #   check      the model's checks on a generated market (tools/check/strategy_check.sh), the scan's (ofm_scan test)
-#   tools      the runtime image the scan runs: the three programs and their runtime libraries. It does not wait for
+#   tools      the runtime image the scan runs: the programs (and the replay, ofm_replay) and their runtime libraries. It does not wait for
 #              the checks (CI runs the check stage on every pull request; main only takes code that passed it), so the
 #              scans' image builds in minutes
 #   out        just the programs, exported with --output
@@ -39,8 +39,8 @@ FROM alpine:${ALPINE} AS tools
 RUN --mount=type=secret,id=ca,required=false \
     if [ -f /run/secrets/ca ]; then cat /run/secrets/ca >> /etc/ssl/certs/ca-certificates.crt; fi \
  && apk add --no-cache libgit2 libcurl zlib libstdc++ ca-certificates
-COPY --from=build /src/build/ofm_strategy /src/build/ofm_eod /src/build/ofm_scan /usr/local/bin/
+COPY --from=build /src/build/ofm_strategy /src/build/ofm_eod /src/build/ofm_scan /src/build/ofm_replay /usr/local/bin/
 WORKDIR /work
 
 FROM scratch AS out
-COPY --from=build /src/build/ofm_strategy /src/build/ofm_eod /src/build/ofm_scan /
+COPY --from=build /src/build/ofm_strategy /src/build/ofm_eod /src/build/ofm_scan /src/build/ofm_replay /

@@ -1,10 +1,11 @@
 // ofm_scan: the daily scan's orchestration.
 //
 //   ofm_scan run   --market UK [--config config/markets.json] [--publish-orders] [--fx data/futures.csv] [--engine ofm_strategy]
-//                  -- <the engine's arguments: --csv data/stocks.csv --costs UK ...>
+//                  [--intraday data/intraday [--replay ofm_replay]] -- <the engine's arguments: --csv data/stocks.csv --costs UK ...>
 //       The market's model (config/markets.json's parameters) on the engine: no strategy, no filter. With a budget: the
 //       model run once for each book size k (T/k each, in waves the memory holds), each day the k whose year before was
-//       best (walk-forward), the market's share of the account's limit (the split that maximises the account's
+//       best (walk-forward; with --intraday each run's record the replay's: its books traded by the bridge's own code
+//       on the market's 5-minute bars, the engine's own days only where a session had no bars), the market's share of the account's limit (the split that maximises the account's
 //       risk-adjusted return over the markets' records after costs and their outlook), a book no larger than the money
 //       allows, the final orders at the amount the bridge places. Writes report/ofm.json, report/ofm.txt,
 //       report/budget.json, report/strategies.json and, with --publish-orders, the bridge's orders to
@@ -261,6 +262,21 @@ Record daysOf(const std::string& path) {  // a run's daily results (X_TRADELOG.d
     if (c.size() >= 2) out[c[0]] = std::atof(c[1].c_str());
   }
   return out;
+}
+
+// A run's record with the replay's days in place of the engine's (ofm_replay --out: date,ret,bars): each session
+// the replay traded (bars > 0: its book's orders had 5-minute bars) is the live system's own result, the bridge's code
+// on the real bars; a session without bars keeps the engine's day. used: the days taken from the replay.
+Record withReplay(Record record, const std::string& path, std::size_t& used) {
+  used = 0;
+  std::istringstream in(readFile(path));
+  std::string line;
+  std::getline(in, line);
+  while (std::getline(in, line)) {
+    const auto c = split(line, ',');
+    if (c.size() >= 3 && std::atof(c[2].c_str()) > 0) record[c[0]] = std::atof(c[1].c_str()), ++used;
+  }
+  return record;
 }
 
 // The paper account's daily results in a market from the bridge's reports (its history's "result" records, JSON
@@ -564,7 +580,7 @@ int cmdRun(const std::vector<std::string>& args) {
     (after ? model : mine).push_back(x);
   }
   const std::string market = opt(mine, "market"), configPath = opt(mine, "config", "config/markets.json"), fxPath = opt(mine, "fx", "data/futures.csv"),
-                    engineBin = opt(mine, "engine", "ofm_strategy");
+                    engineBin = opt(mine, "engine", "ofm_strategy"), intraday = opt(mine, "intraday"), replayBin = opt(mine, "replay", "ofm_replay");
   const bool publish = flag(mine, "publish-orders");
   if (market.empty()) die("--market");
   const ojson config = readOJson(configPath);
@@ -628,8 +644,13 @@ int cmdRun(const std::vector<std::string>& args) {
   // The runs the memory allows at once (a large market's run holds about 1 GB per million share-days).
   std::size_t rows = 0;
   const auto c = std::find(model.begin(), model.end(), "--csv");
-  if (c != model.end() && c + 1 != model.end()) {
-    std::ifstream in(*(c + 1));
+  const std::string csvPath = c != model.end() && c + 1 != model.end() ? *(c + 1) : "";
+  // the replay (ofm_replay): the live system on the market's 5-minute bars, each run's books replayed by the bridge's
+  // own code; its days are the record (the engine's own where a session had no bars)
+  std::error_code iec;
+  const bool replayOn = !intraday.empty() && !csvPath.empty() && fs::is_directory(intraday, iec) && !fs::is_empty(intraday, iec);
+  if (!csvPath.empty()) {
+    std::ifstream in(csvPath);
     std::string l;
     while (std::getline(in, l)) ++rows;
   }
@@ -662,6 +683,10 @@ int cmdRun(const std::vector<std::string>& args) {
         const auto wa = withCapital(argsM, total / k, std::to_string(k));
         cmd.insert(cmd.end(), wa.begin(), wa.end());
         for (const char* x : {"--json", "--orders"}) cmd.push_back(x), cmd.push_back(std::string("data/budget/") + (x[2] == 'j' ? "report-" : "orders-") + std::to_string(k) + ".json");
+        if (replayOn) {  // each evening's book, for the replay
+          const std::string bk = "data/budget/books-" + std::to_string(k);
+          fs::remove_all(bk), cmd.push_back("--books"), cmd.push_back(bk);
+        }
         running.emplace_back(k, spawn(cmd, env, "data/budget/report-" + std::to_string(k) + ".txt"));
       }
       const auto [k, p] = running.front();
@@ -675,12 +700,31 @@ int cmdRun(const std::vector<std::string>& args) {
     }
   }
   std::map<int, Record> series;
+  std::map<int, std::size_t> replayed;  // the days each run's record took from the replay
   for (int k : slots) series[k] = daysOf("data/budget/trades-" + std::to_string(k) + ".csv.days");
+  const std::map<int, Record> engineOwn = series;  // the engine's own backtest, shown beside the replay
+  if (replayOn) {  // the replays, all at once (each a process; a failed one leaves the engine's record, said)
+    std::vector<std::pair<int, Proc>> rp;
+    for (int k : slots) {
+      const std::string K = std::to_string(k);
+      rp.emplace_back(k, spawn({replayBin, "--market", market, "--books", "data/budget/books-" + K, "--intraday", intraday, "--csv", csvPath, "--capital", g(total / k), "--slots",
+                                K, "--out", "data/budget/replay-" + K + ".csv"},
+                               {}, "data/budget/replay-" + K + ".txt"));
+    }
+    for (auto& [k, p] : rp) {
+      const std::string K = std::to_string(k);
+      if (const int code = waitFor(p)) {
+        std::cout << "budget:   " << k << " trades: the replay failed (" << code << "): the engine's own record\n" << readFile("data/budget/replay-" + K + ".txt");
+        continue;
+      }
+      series[k] = withReplay(series[k], "data/budget/replay-" + K + ".csv", replayed[k]);
+    }
+  }
   Choice ch = choose(series);
   const auto& days = ch.days;
   int nxt = ch.next;
   const double runTotal = total;
-  Record record;  // the last year's daily results of the choice, before costs (the split's record)
+  Record record;  // the last year's daily results of the choice, after costs (the split's record)
   for (std::size_t i = days.size() > 250 ? days.size() - 250 : 0; i < days.size(); ++i) record[days[i]] = ch.meta[i];
   {  // the paper account's own days blended in (the bridge's reports, the store's bridge history)
     std::string hist;
@@ -770,6 +814,18 @@ int cmdRun(const std::vector<std::string>& args) {
     char line[256];
     std::snprintf(line, sizeof line, "budget:   %2d trades of %s: %+.1f%% a year, Sharpe %.2f; chosen on %ld of %zu days", k, thousands(runTotal / k).c_str(), 100 * an, sh, cnt, days.size());
     lines.push_back(line);
+    if (replayOn) {
+      std::vector<double> e;
+      for (const auto& d : days) e.push_back(engineOwn.at(k).count(d) ? engineOwn.at(k).at(d) : 0.0);
+      const auto [ea, es] = stats(e);
+      char own[160];
+      std::snprintf(own, sizeof own, " (the engine's own backtest: %+.1f%% a year, Sharpe %.2f)", 100 * ea, es);
+      lines.push_back("budget:      the replay (the bridge's own code on the 5-minute bars) on " + std::to_string(replayed[k]) + " of its sessions" +
+                      (replayed[k] ? "; the engine's own record on the days without bars" : ": no 5-minute bars, the engine's own record") + own);
+      std::istringstream rl(readFile("data/budget/replay-" + std::to_string(k) + ".txt"));
+      for (std::string l; std::getline(rl, l);)
+        if (l.rfind("replay ", 0) == 0) lines.push_back("budget:      " + l);
+    }
     annual[std::to_string(k)] = an, chosen[std::to_string(k)] = cnt;
   }
   const auto [aAll, shAll] = stats(ch.meta);
@@ -1542,6 +1598,15 @@ int cmdTest() {
     check(moved.at("US") == 0.0 && std::fabs(moved.at("UK") + moved.at("EU") + moved.at("INDEX") - 1.0) < 1e-12 && std::fabs(moved.at("UK") / moved.at("EU") - 0.5 / 0.3) < 1e-9,
           "split: a share too small for one order a slot given to the others in proportion");
     std::cout << "split: the paper account's own days blended into each market's record; a share too small for its book given to the others; OK\n";
+  }
+  {  // the record: the replay's sessions in place of the engine's, a session without bars kept
+    const fs::path rf = fs::temp_directory_path() / "ofm_scan_replay.csv";
+    writeFile(rf.string(), "date,ret,bars\n2026-12-01,0.002,3\n2026-12-02,0,0\n2026-12-03,-0.001,1\n");
+    std::size_t used = 0;
+    const Record r = withReplay({{"2026-12-01", 0.01}, {"2026-12-02", 0.004}, {"2026-12-03", 0.0}, {"2026-11-28", 0.003}}, rf.string(), used);
+    check(used == 2 && r.at("2026-12-01") == 0.002 && r.at("2026-12-02") == 0.004 && r.at("2026-12-03") == -0.001 && r.at("2026-11-28") == 0.003,
+          "the record: the replay's sessions with bars, the engine's days otherwise");
+    std::cout << "the record: the replay's sessions (the bridge's code on the 5-minute bars) in place of the engine's, a session without bars the engine's; OK\n";
   }
   {  // the desk's charts: only the desk's shares (an order, a held row, a position in the market's currency), the last 90
      // bars as moves from the last close, across the month files

@@ -127,7 +127,9 @@ jobs:
           # The market's strategy (config/markets.json), run by the strategy engine: its orders are the ones the bridge places.
           # each share's quoted spread measured at IBKR (the store's spreads/<MARKET>), in every round trip
           SPREADS=(); [ -d "data/eoddata/spreads/$MARKET" ] && SPREADS=(--spreads "data/eoddata/spreads/$MARKET")
-          ofm ofm_scan run --market "$MARKET" "${PUBLISH[@]}" -- --csv data/stocks.csv --costs "$MARKET" --pricing fixed --capital "$CAPITAL" "${STAMP[@]}" "${SPREADS[@]}" > report/strategies.log || { cat report/strategies.log; exit 1; }
+          # --intraday: each budget run's books replayed by the bridge's own code on the market's 5-minute bars (ofm_replay);
+          # the replay's sessions are the record the split and the number of trades are chosen on
+          ofm ofm_scan run --market "$MARKET" --intraday data/intraday "${PUBLISH[@]}" -- --csv data/stocks.csv --costs "$MARKET" --pricing fixed --capital "$CAPITAL" "${STAMP[@]}" "${SPREADS[@]}" > report/strategies.log || { cat report/strategies.log; exit 1; }
           grep -E "^strategies|^budget|^strategy:" report/strategies.log || true  # the strategy's headline in the log
           find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; rm -f "$OFM_LEARN_CACHE/.run-start"  # configurations no longer run
           echo "learn cache: $(ls "$OFM_LEARN_CACHE" | grep -c '\.bin$') files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
