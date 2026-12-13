@@ -283,9 +283,10 @@ async function openChart(markets, ticker, levels) {
     const all = await chartsOf(m);
     const key = Object.keys(all).find((k) => k === ticker || code(k) === code(ticker));
     if (!key) continue;
-    state.chart = { bars: all[key].map(([d, o, h, l, c]) => ({ d, o, h, l, c })), levels, ticker, m };
+    state.chart = { bars: all[key].map(([d, o, h, l, c, by, tk, sl]) => ({ d, o, h, l, c, by, tk, sl })), levels, ticker, m };
     drawChart();
-    $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published)${levels ? ` · the bracket, stop to take-profit, the same way from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
+    const bands = state.chart.bars.some((b) => b.tk != null || b.sl != null);
+    $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published)${bands ? ' · each day\'s learnt bracket as bands: the take-profit over, the stop under, the buy dashed' : ''}${levels ? ` · the bracket working, from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
     $('chart-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     return;
   }
@@ -312,7 +313,9 @@ function drawChart() {
   if (lv.limit != null) levels.push(['buy', lv.limit, col('--accent', '#1f5f8b')]);
   if (lv.takeRel != null) levels.push(['take-profit', lv.takeRel, col('--good', '#1d7a4f')]);
   if (lv.stopRel != null) levels.push(['stop', lv.stopRel, col('--bad', '#b3362f')]);
-  let lo = Math.min(...bars.map((b) => b.l), ...levels.map((x) => x[1])), hi = Math.max(...bars.map((b) => b.h), ...levels.map((x) => x[1]));
+  const fin = (v) => v != null && Number.isFinite(v);
+  const bandVals = bars.flatMap((b) => [b.tk, b.sl, b.by].filter(fin));
+  let lo = Math.min(...bars.map((b) => b.l), ...levels.map((x) => x[1]), ...bandVals), hi = Math.max(...bars.map((b) => b.h), ...levels.map((x) => x[1]), ...bandVals);
   const pad = (hi - lo) * 0.06 || 0.01; lo -= pad; hi += pad;
   const L = 8, R = 64, T = 8, B = 22, w = (W - L - R) / (bars.length + (order && levels.length ? 1 : 0));
   const y = (p) => T + (H - T - B) * (1 - (p - lo) / (hi - lo));
@@ -324,6 +327,24 @@ function drawChart() {
     g.beginPath(); g.moveTo(L, yy); g.lineTo(W - R, yy); g.stroke();
     g.fillText(pct(p, 1), W - R + 6, yy + 4);
   }
+  // each day's learnt bracket, like Bollinger bands: the take-profit over the bars, the stop under them, the space
+  // between shaded, the buy limit dashed; a day without one breaks them
+  const xOf = (k) => L + k * w + w / 2;
+  const runs = [];
+  bars.forEach((b, k) => { if (fin(b.tk) && fin(b.sl)) { if (!runs.length || runs[runs.length - 1].end !== k - 1) runs.push({ start: k, end: k }); else runs[runs.length - 1].end = k; } });
+  for (const r of runs) {
+    g.globalAlpha = 0.1; g.fillStyle = col('--accent', '#1f5f8b'); g.beginPath();
+    for (let k = r.start; k <= r.end; k++) g.lineTo(xOf(k), y(bars[k].tk));
+    for (let k = r.end; k >= r.start; k--) g.lineTo(xOf(k), y(bars[k].sl));
+    g.closePath(); g.fill(); g.globalAlpha = 1;
+  }
+  const line = (key, color, dash) => {
+    g.strokeStyle = color; g.setLineDash(dash); g.beginPath();
+    let on = false;
+    bars.forEach((b, k) => { if (fin(b[key])) { if (on) g.lineTo(xOf(k), y(b[key])); else g.moveTo(xOf(k), y(b[key])); on = true; } else on = false; });
+    g.stroke(); g.setLineDash([]);
+  };
+  line('tk', col('--good', '#1d7a4f'), []), line('sl', col('--bad', '#b3362f'), []), line('by', col('--accent', '#1f5f8b'), [3, 3]);
   bars.forEach((b, k) => {
     const x = L + k * w + w / 2, up = b.c >= b.o;
     g.strokeStyle = g.fillStyle = up ? col('--good', '#1d7a4f') : col('--bad', '#b3362f');

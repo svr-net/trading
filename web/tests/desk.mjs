@@ -37,7 +37,8 @@ const files = {
     shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }],
     day: { pnl: 15, currency: 'GBP', bought: 1, held: 1 },
     held: [{ ticker: 'AAA', qty: 10, since: '2026-12-02', entry: 349.5, price: 351, take: 372.1, stop: 302.4, takeRel: 0.0601, stopRel: -0.1385, session: '2 of 2', open: 15, ret: 0.0043 }] }),
-  'charts/UK.json': JSON.stringify({ AAA: [['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01], ['2026-12-01', -0.01, 0.01, -0.012, 0.0]] }),
+  // each daily bar with its day's learnt bracket (the buy, the take-profit, the stop: the scan's), the first day without
+  'charts/UK.json': JSON.stringify({ AAA: [['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01, -0.02, 0.01, -0.04], ['2026-12-01', -0.01, 0.01, -0.012, 0.0, -0.01, 0.02, -0.03]] }),
   'charts5/UK.json': JSON.stringify({ AAA: [['12-07 16:20', -0.002, 0.001, -0.003, -0.001], ['12-07 16:25', -0.001, 0.0, -0.002, 0.0]] }),
   // the history as the C++ tools publish it (ofm_scan desk, from the bridge's records: BBB's day in its state copy, AAA's in
   // bridge/cloud/history.jsonl)
@@ -114,7 +115,7 @@ await step('Today: a share bought today and held under its bracket in one row: t
 });
 await step("a chart: a held share's bars as moves from its last close, its take-profit and stop on it, daily and 5-minute", async () => {
   await page.click('#today tbody td.link');
-  await page.waitForFunction(() => /3 daily bars from IBKR, as moves from the last close \(no prices published\) · the bracket, stop to take-profit, the same way from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /3 daily bars from IBKR, as moves from the last close \(no prices published\) · each day's learnt bracket as bands: the take-profit over, the stop under, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.waitForFunction(() => { const t = document.getElementById('params-trade').textContent;
     return /Paid.*349\.500/.test(t) && /Session.*2 of 2/.test(t) && /Stop at IBKR.*302\.400/.test(t); }, null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="5min"]');
