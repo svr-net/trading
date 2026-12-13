@@ -547,7 +547,8 @@ int main(int argc, char** argv) {
   // what the network learnt walk-forward. The book: the k candidates with the most expected log growth together less
   // mcesl times their expected shortfall (the mean of their worst 2.5% of futures): the tail priced (mcChoose). Each
   // candidate's slot is the trade that would be placed: its learnt buy limit, take-profit and stop, held up to `hold`
-  // sessions, after its round trip; only the candidates whose learnt trade pays after its costs are simulated.
+  // sessions, before costs; only the candidates whose learnt trade gains are simulated. The costs come only at the
+  // last step, once the orders are final: an order they make a loss is dropped (the final list's, the backtest's).
   P.emplace("mcpaths", 500.0), P.emplace("mcblock", 5.0), P.emplace("mcwindow", 750.0), P.emplace("mcseed", 1.0);
   P.emplace("mcesl", 0.0);
   // mcnnstep: the network learns every that many sessions (0: at the resets only): each day's realised bars become
@@ -751,7 +752,7 @@ int main(int argc, char** argv) {
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-13";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar
+    const std::string ver = "tradelv-14";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
@@ -799,9 +800,8 @@ int main(int argc, char** argv) {
   const auto learnLv = [&](std::size_t t, std::size_t i, LvScratch& w) -> std::array<double, 9> {
     std::array<double, 9> out{0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
     const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
-    // each filled day's result after the order's round trip (commissions, stamp duty, the spread): the choice is the one
-    // that pays after its costs (a share that hardly moves pays them on every trade)
-    const double cost0 = c0 > 0 ? costs.roundTrip(o.capital, d.tickers[i], c0 / unit) : 0.0;
+    // each filled day's result before costs: the costs come only at the last step, once the orders are final (the
+    // final list's, the backtest's alike: an order they make a loss is dropped there)
     if (!(c0 > 0 && std::isfinite(s0) && s0 > 0) || t < tradeW + 1) return out;
     const std::size_t nA = tA.size(), nB = tB.size(), nX = nA * nB, nEn = tE.size(), nH = holdN, nXH = nX * nH;
     // the grid's sums, one per (mode, limit, holding period, take, stop), each over the replayed days in turn; the days
@@ -845,7 +845,7 @@ int main(int argc, char** argv) {
               else if (tk > 0 && Hj >= tk && valueOver(j, i, tk) >= o.capital) X = tk, open = false;
               else mark = Cj;
             }
-            const double r = std::log(std::max(1e-6, (open ? mark : X) / E - cost0));
+            const double r = std::log(std::max(1e-6, (open ? mark : X) / E));
             y[h * nX + a * nB + b] = r, y2[h * nX + a * nB + b] = r * r;
             held[h * nX + a * nB + b] = double(j - q + 1);  // the sessions its slot was taken
           }
@@ -1052,7 +1052,6 @@ int main(int argc, char** argv) {
     if (!(c0 > 0)) return od;
     od.lim = lv[3] / c0, od.take = lv[0] / c0, od.stop = lv[1] / c0, od.slip = slipAt(t + 1, i), od.allDay = lv[4] > 0;
     od.hold = lv[5] >= 0 ? std::size_t(lv[8]) : 1;
-    od.cost = costs.roundTrip(o.capital, d.tickers[i], c0 / unit);
     return od;
   };
   strat::McSpec mc;
@@ -1210,7 +1209,7 @@ int main(int argc, char** argv) {
     target.clear();
     learn(t, 2);
     std::vector<double> mu, sc;
-    std::vector<std::size_t> cand;  // the candidates whose learnt trade pays after its costs, each with its order
+    std::vector<std::size_t> cand;  // the candidates whose learnt trade gains (before costs), each with its order
     std::vector<strat::McOrder> ords;
     for (const auto& [sc_, i] : c)
       if (tradeLv(t, i)[2] > 0) cand.push_back(i), ords.push_back(orderOf(t, i));
@@ -1232,15 +1231,14 @@ int main(int argc, char** argv) {
           // 3: the raw returns (the market's move in); 4: alike on average (average linkage)
           group = P["groups"] >= 2 ? strat::groupsAlike(rets, P["groups"] != 3, P["groups"] == 4) : strat::groupsOf(rets, std::min(k, cand.size()));
         }
-        if (o.money > 0) {  // the number of orders learnt with the book: the money split evenly over them, each at its size's cost
-          const auto sizeOf = [&](std::size_t j, std::size_t m) {
+        if (o.money > 0) {  // the number of orders learnt with the book: the money split evenly over them
+          const auto sizeOf = [&](std::size_t j, std::size_t m) {  // the part of its slot an order at m fills
             const std::size_t i = cand[j];
             const double each = o.money / double(m), price = d.Cf[t * N + i] / unit, v = d.value[t * N + i];
             const double amount = std::isfinite(v) && v > 0 ? std::min(each, o.advShare * v) : each;  // at most what it trades
-            return std::pair<double, double>{amount, amount >= price && amount >= o.minOrder ? amount / each : 0.0};
+            return amount >= price && amount >= o.minOrder ? amount / each : 0.0;
           };
-          const auto costOf = [&](std::size_t j, double amount) { return costs.roundTrip(amount, d.tickers[cand[j]], d.Cf[t * N + cand[j]] / unit); };
-          const auto mcc = strat::mcChooseCount(rr, ords, mc.paths, P["mcesl"], group, sizeOf, costOf);
+          const auto mcc = strat::mcChooseCount(rr, cand.size(), mc.paths, P["mcesl"], group, sizeOf);
           for (std::size_t q = 0; q < mcc.count; ++q) simBook.push_back(cand[mcc.order[q]]);
           countAt[t] = mcc.count;
         } else {  // greedy: the first k are the book (mcgrow: as many as raise its value)
@@ -1350,8 +1348,8 @@ int main(int argc, char** argv) {
       // fill: the share of those days its buy filled; before costs: the round trip added back on the filled ones
       x.pr = tradeProbs(L, x.i, x.cost);
       x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
-      x.net = tradeLv(L, x.i)[2];
-      x.gross = x.net + (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
+      x.gross = tradeLv(L, x.i)[2];  // its expected return before costs (learnt so)
+      x.net = x.gross - (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;  // after its round trip, paid when it fills
       {
         Row q;  // its chances calibrated on the strategy's earlier signals (refit on every order decided before)
         q.pfB = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN, q.pgB = x.pr[1] > 0 ? x.pr[6] / x.pr[1] : kNaN;
@@ -1387,8 +1385,8 @@ int main(int argc, char** argv) {
       x.cost = costs.roundTrip(x.value, d.tickers[i], x.close / unit);
       x.pr = tradeProbs(L, i, x.cost);
       x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
-      x.net = tradeLv(L, i)[2];
-      x.gross = x.net + (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
+      x.gross = tradeLv(L, i)[2];
+      x.net = x.gross - (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
       if (x.net > 0) watch.push_back(x);
     }
     std::stable_sort(watch.begin(), watch.end(), byRank);
@@ -1486,10 +1484,13 @@ int main(int argc, char** argv) {
       r.limit = tradeLv(t, i)[3];
       const bool dayEntry = tradeLv(t, i)[4] > 0;
       r.take = takeOf(t, i), r.stop = stopOf(t, i), r.close = d.Cf[t * N + i], r.sigma = d.sigma[t * N + i], r.dayEntry = dayEntry;
-      {  // the order's chances as known on the day (the costs only here)
-        r.cost = costs.roundTrip(o.capital, d.tickers[i], d.Cf[t * N + i] / unit);
+      {  // the order's chances as known on the day; its costs (only here, the order final: at its amount), and, as the final
+         // list's, an order they make a loss dropped
+        const double v = d.value[t * N + i];
+        r.cost = costs.roundTrip(std::isfinite(v) && v > 0 ? std::min(amountAt(t), o.advShare * v) : amountAt(t), d.tickers[i], d.Cf[t * N + i] / unit);
         const auto pr = tradeProbs(t, i, r.cost);
         r.pfB = pr[0] > 0 ? pr[1] / pr[0] : kNaN, r.pgB = pr[1] > 0 ? pr[6] / pr[1] : kNaN;
+        if (!(tradeLv(t, i)[2] - (std::isfinite(r.pfB) ? r.pfB : 1.0) * r.cost > 0)) continue;
         r.sigPct = of > 1 ? double(rank) / double(of - 1) : 0.0;
         r.sigZ = sigZof(t, i);
         std::tie(r.sigRun, r.sigDist) = stretchOf(t, i);

@@ -36,7 +36,7 @@ struct McSpec {
 // the fraction of the stop's level a stop sells at (its slip), its round trip at the broker (a fraction of the
 // order, paid when it fills), and its holding period (sessions: sold at the close of its last).
 struct McOrder {
-  double lim = 0, take = 0, stop = 0, slip = 1, cost = 0;
+  double lim = 0, take = 0, stop = 0, slip = 1;
   bool allDay = false;
   std::size_t hold = 1;
 };
@@ -130,7 +130,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     else mark = c;
     if (!open || kq >= ord.hold) break;
   }
-  return in ? (open ? mark : X) / E - 1 - ord.cost : 0.0;
+  return in ? (open ? mark : X) / E - 1 : 0.0;  // before costs: they come only at the last step
 }
 
 // Real day q's bar of share i as ratios to its previous close raised to scale (4: open, high, low, close); zeros
@@ -268,9 +268,9 @@ inline std::vector<std::size_t> mcChoose(const McReset& r, std::size_t candidate
 }
 
 // The book and its number of orders learnt together (no count given): the market's money split evenly over m orders,
-// each candidate's slot on a path its simulated return at that order's size: its round trip at the amount it gets
-// (sizeOf: the order's amount at m orders, at most what the share trades; costOf: its round trip at an amount as a
-// fraction of it), and only the part of the slot that amount fills. Greedy: at each m the candidate that raises the
+// each candidate's slot on a path its simulated return before costs (the costs come only at the last step, the orders
+// final) times the part of the slot its amount fills (sizeOf: the order's amount at m orders, at most what the share
+// trades, and that part). Greedy: at each m the candidate that raises the
 // value most (one per group), the book's value at m its log growth with the tail priced (mcBookValue, m slots); the
 // count the m of the highest value (the fewest on a tie). An unfilled order's slot is cash (exactly 0 on its paths).
 // Returns the candidates in the order taken, the first count of them the book.
@@ -279,22 +279,17 @@ struct McCount {
   std::size_t count = 0;           // the book: the first count of them
   std::vector<double> value;       // the book's value at each m (value[m - 1])
 };
-template <class SizeOf, class CostOf>
-inline McCount mcChooseCount(const McReset& r, const std::vector<McOrder>& ords, std::size_t paths, double esl, const std::vector<int>& group, SizeOf sizeOf,
-                             CostOf costOf) {
-  const std::size_t n = ords.size();
+template <class SizeOf>
+inline McCount mcChooseCount(const McReset& r, std::size_t candidates, std::size_t paths, double esl, const std::vector<int>& group, SizeOf sizeOf) {
+  const std::size_t n = candidates;
   McCount out;
   std::vector<char> used(n, 0), groupUsed(group.empty() ? 0 : std::size_t(*std::max_element(group.begin(), group.end()) + 1), 0);
   std::vector<double> sum(paths), add(paths), tmp;
-  // candidate j's slot on each path at m orders: (its return before costs less its round trip at its amount) times the
-  // part of the slot that amount is; 0 where it does not fill, or where its amount does not buy a share
+  // candidate j's slot on each path at m orders: its return times the part of the slot its amount is; 0 where it does
+  // not fill, or where its amount does not buy a share
   const auto slotAt = [&](std::size_t j, std::size_t m, double* outp) {
-    const auto [amount, part] = sizeOf(j, m);
-    const double cost = part > 0 ? costOf(j, amount) : 0.0;
-    for (std::size_t p = 0; p < paths; ++p) {
-      const double x = r.share[j * paths + p];
-      outp[p] = x != 0.0 && part > 0 ? (x + ords[j].cost - cost) * part : 0.0;
-    }
+    const double part = sizeOf(j, m);
+    for (std::size_t p = 0; p < paths; ++p) outp[p] = part > 0 ? r.share[j * paths + p] * part : 0.0;
   };
   double best = -1e300;
   for (std::size_t m = 1; m <= n; ++m) {
