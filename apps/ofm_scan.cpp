@@ -5,8 +5,8 @@
 //       The market's model (config/markets.json's parameters) on the engine: no strategy, no filter. With a budget: the
 //       model run once for each book size k (T/k each, in waves the memory holds), each day the k whose year before was
 //       best (walk-forward; with --intraday each run's record the replay's: its books traded by the bridge's own code
-//       on the market's 5-minute bars, the engine's own days only where a session had no bars), the market's share of the account's limit (the split that maximises the account's
-//       risk-adjusted return over the markets' records after costs), a book no larger than the money
+//       on the market's 5-minute bars, the engine's own days only where a session had no bars), the market's share of the account's limit (the split by the rule that, walk-forward on
+//       the markets' records after costs, grew the account most), a book no larger than the money
 //       allows, the final orders at the amount the bridge places. Writes report/ofm.json, report/ofm.txt,
 //       report/budget.json, report/strategies.json and, with --publish-orders, the bridge's orders to
 //       data/eoddata/orders/<MARKET>.json and the bridge's 5-minute rescans' inputs (OFM_LEARN_CACHE/rescan).
@@ -141,13 +141,24 @@ std::vector<double> solve(std::vector<std::vector<double>> m, std::vector<double
 
 using Record = std::map<std::string, double>;  // date -> the day's result
 
-// The account's limit split over the markets to maximise its risk-adjusted return: each market's record gives its
-// shrunk mean and the covariance, shrunk halfway to its diagonal; the
-// mean-variance weights, none negative, adding up to the whole, none over the cap; on paper each at least the floor
-// (floors: a market's own floor, where given, in place of floor_).
+// The split's rules: the markets' weights from their records (before the cap and the floors).
+enum class Rule { MeanVariance, Equal, InverseVariance, MeanOverVariance };
+inline const char* ruleName(Rule r) {
+  switch (r) {
+    case Rule::MeanVariance: return "mean-variance (each market's shrunk mean, the markets' covariance)";
+    case Rule::Equal: return "equal among the markets whose record gains";
+    case Rule::InverseVariance: return "inverse variance among the markets whose record gains";
+    default: return "mean over variance among the markets whose record gains";
+  }
+}
+
+// The account's limit split over the markets by a rule (mean-variance: each market's record gives its shrunk mean and
+// the covariance, shrunk halfway to its diagonal; the others: over the markets whose record's mean gains), the weights
+// none negative, adding up to the whole, none over the cap; on paper each at least the floor (floors: a market's own
+// floor, where given, in place of floor_).
 std::map<std::string, double> allocate(const std::map<std::string, Record>& records, double cap = 0.5, double floor_ = 0.0, double halfLife = HALF_LIFE,
                                        std::size_t window = SPLIT_WINDOW,
-                                       const std::map<std::string, double>* floors = nullptr) {
+                                       const std::map<std::string, double>* floors = nullptr, Rule rule = Rule::MeanVariance) {
   const auto floorOf = [&](const std::string& m) { return floors && floors->count(m) ? floors->at(m) : floor_; };
   std::vector<std::string> names;
   for (const auto& [m, r] : records) names.push_back(m);
@@ -186,6 +197,15 @@ std::map<std::string, double> allocate(const std::map<std::string, Record>& reco
   for (const auto& m : names) {
     w[m] = 0.0;
     if (mu[m] > 0 && cov(m, m) > 0) active.push_back(m);
+  }
+  if (rule != Rule::MeanVariance) {  // the markets whose record's plain mean gains
+    active.clear();
+    for (const auto& m : names) {
+      double s = 0, s2 = 0;
+      for (double v : x[m]) s += v, s2 += v * v;
+      const double mm = n ? s / double(n) : 0.0, var = n > 1 ? (s2 - double(n) * mm * mm) / double(n - 1) : 0.0;
+      if (mm > 0 && var > 0) w[m] = rule == Rule::Equal ? 1.0 : rule == Rule::InverseVariance ? 1.0 / var : mm / var;
+    }
   }
   while (!active.empty()) {  // the positive solution: a market given a negative weight dropped, solved again
     std::vector<std::vector<double>> a(active.size(), std::vector<double>(active.size()));
@@ -232,6 +252,44 @@ std::map<std::string, double> allocate(const std::map<std::string, Record>& reco
     for (auto& [m, v] : w) v = floorOf(m) - v > 0 ? floorOf(m) : v - need * (big > 0 ? v / big : 0);
   }
   return w;
+}
+
+// The split's rule learnt: each rule's split from the days before each day of the markets' records, realised on that
+// day (the account's day: the weights times the markets' results); the rule whose splits grew the account most (the sum
+// of the days' log growth; the first on a tie). Returns its split on every day, and each rule's growth a year.
+struct LearntSplit {
+  std::map<std::string, double> w;
+  Rule rule = Rule::MeanVariance;
+  std::vector<std::pair<Rule, double>> growth;  // each rule's walk-forward growth a year
+  std::size_t days = 0;
+};
+LearntSplit learntSplit(const std::map<std::string, Record>& records, double cap, double floor_, const std::map<std::string, double>* floors) {
+  std::set<std::string> all;
+  for (const auto& [m, r] : records)
+    for (const auto& [d, v] : r) all.insert(d);
+  std::vector<std::string> dates(all.begin(), all.end());
+  if (dates.size() > SPLIT_WINDOW) dates.erase(dates.begin(), dates.end() - long(SPLIT_WINDOW));
+  LearntSplit out;
+  double best = -1e300;
+  for (Rule rule : {Rule::MeanVariance, Rule::Equal, Rule::InverseVariance, Rule::MeanOverVariance}) {
+    double lg = 0;
+    std::size_t n = 0;
+    for (std::size_t q = 2; q < dates.size(); ++q) {
+      std::map<std::string, Record> before;
+      for (const auto& [m, r] : records)
+        for (auto it = r.begin(); it != r.end() && it->first < dates[q]; ++it)
+          if (it->first >= dates.front()) before[m][it->first] = it->second;
+      double day = 0;
+      for (const auto& [m, v] : allocate(before, cap, floor_, HALF_LIFE, SPLIT_WINDOW, floors, rule))
+        if (const auto it = records.at(m).find(dates[q]); it != records.at(m).end()) day += v * it->second;
+      lg += std::log1p(std::max(day, -0.99)), ++n;
+    }
+    out.growth.push_back({rule, n ? std::expm1(lg * 252.0 / double(n)) : 0.0});
+    if (n && lg > best + 1e-12) best = lg, out.rule = rule;
+    out.days = n;
+  }
+  out.w = allocate(records, cap, floor_, HALF_LIFE, SPLIT_WINDOW, floors, out.rule);
+  return out;
 }
 
 // ------------------------------------------------------------------ the scan's files
@@ -821,6 +879,7 @@ int cmdRun(const std::vector<std::string>& args) {
   const double score = shrunk(lastMeta, HALF_LIFE);
   double share = 1.0, floor_ = 0.0;
   std::map<std::string, double> alloc;
+  std::string splitRule;  // the split's rule learnt, said
   if (daily > 0) {  // this market's share of the account's limit
     const auto pub = publishedBudgets(config);
     std::map<std::string, Record> recs;
@@ -841,7 +900,14 @@ int cmdRun(const std::vector<std::string>& args) {
     std::map<std::string, double> floors;  // paper_floors: a market's own floor on paper ({"US": 0.3, "UK": 0.1})
     if (paper && acc.contains("paper_floors") && acc["paper_floors"].is_object())
       for (auto it = acc["paper_floors"].begin(); it != acc["paper_floors"].end(); ++it) floors[it.key()] = it.value().get<double>();
-    for (const auto& [m, v] : allocate(recs, acc.value("market_cap", 0.5), floor_, HALF_LIFE, SPLIT_WINDOW, &floors)) alloc[m] = v * room;
+    const LearntSplit ls = learntSplit(recs, acc.value("market_cap", 0.5), floor_, &floors);
+    for (const auto& [m, v] : ls.w) alloc[m] = v * room;
+    {
+      std::string each;
+      for (const auto& [r, gr] : ls.growth) each += std::string(each.empty() ? "" : "; ") + ruleName(r) + " " + f("%+.1f%%", 100 * gr);
+      splitRule = "budget:   the split's rule learnt on the markets' records (each rule's split from the days before, realised on the next, " + std::to_string(ls.days) +
+                  " days, a year's growth): " + each + "; used: " + ruleName(ls.rule);
+    }
     {  // a share too small for the market's smallest book (one order a slot) given to the others
       std::map<std::string, double> need;
       for (const auto& [m, v] : alloc) {
@@ -931,9 +997,9 @@ int cmdRun(const std::vector<std::string>& args) {
     std::stable_sort(sorted.begin(), sorted.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
     std::string split_;
     for (std::size_t i = 0; i < sorted.size(); ++i) split_ += (i ? ", " : "") + sorted[i].first + " " + f("%.0f", 100 * sorted[i].second) + "%";
-    lines.push_back("budget:   the split that maximises the account's risk-adjusted return (their records after costs, the replay's, over the last " + std::to_string(SPLIT_WINDOW) +
-                    " sessions, the most recent counting most (half-life " + g(HALF_LIFE) + "); the markets' covariance; at most " + f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" +
-                    (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") + "): " + split_);
+    if (!splitRule.empty()) lines.push_back(splitRule);
+    lines.push_back("budget:   the split (the learnt rule on their records after costs, the replay's, over the last " + std::to_string(SPLIT_WINDOW) + " sessions; at most " +
+                    f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" + (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") + "): " + split_);
   }
   // A book no larger than the money allows: each order at least the smallest, else fewer and larger positions.
   if (!learnt && total > 0 && total / nxt < MIN_ORDER) {
@@ -1022,6 +1088,18 @@ int cmdRun(const std::vector<std::string>& args) {
       auto ra = withCapital(finalArgs, total / nxt, "final-" + Kb);
       if (learnt) ra.push_back("--money"), ra.push_back(g(total));
       writeRescan(checksArgs(engine, ra), "data/budget/net-" + Kb + ".bin", nxt);
+    }
+  } else if (publish && runTotal > 0) {  // no money: the checks still look after what is held (its brackets, its sale),
+                                         // with the model the record was judged on (its run's last evening's network)
+    const std::string K0 = std::to_string(nxt), bk = "data/budget/books-" + K0;
+    std::string net;
+    if (fs::is_directory(bk))
+      for (const auto& e : fs::directory_iterator(bk))
+        if (e.path().extension() == ".net" && e.path().string() > net) net = e.path().string();
+    if (!net.empty()) {
+      auto ra = withCapital(finalArgs, runTotal / nxt, "final-" + K0);
+      if (learnt) ra.push_back("--money"), ra.push_back(g(runTotal));
+      writeRescan(checksArgs(engine, ra), net, nxt);
     }
   }
   const std::string K = std::to_string(nxt);  // the run whose orders are the book (its files)
@@ -1678,7 +1756,22 @@ int cmdTest() {
   const Choice c = choose(series);
   check(c.next == 5 && c.days.size() == days.size(), "the walk-forward choice");
   check(shrunk({0.01, -0.01, 0.01, -0.01}) == 0.0, "a mean of no significance not shrunk to 0");
-  std::cout << "allocate: the split maximises the risk-adjusted return, no money without an edge, capped, floored on paper; the recent days count most, the last "
+  {  // the rules: each a whole split within the cap; equal: the same to every market that gains; the learnt rule the one
+     // whose walk-forward splits grew most
+    for (Rule r : {Rule::Equal, Rule::InverseVariance, Rule::MeanOverVariance}) {
+      double t = 0, top = 0;
+      for (const auto& [m, v] : allocate(rec, 0.5, 0, 60, 250, nullptr, r)) t += v, top = std::max(top, v);
+      check(std::fabs(t - 1) < 1e-9 && top <= 0.5 + 1e-9, std::string("the rule ") + ruleName(r) + ": not a whole split within the cap");
+    }
+    const auto eq = allocate(rec, 1.0, 0, 60, 250, nullptr, Rule::Equal);
+    check(eq.at("APAC") == 0 && std::fabs(eq.at("UK") - 1.0 / 3) < 1e-9 && std::fabs(eq.at("US") - 1.0 / 3) < 1e-9, "equal among the markets that gain");
+    const LearntSplit ls = learntSplit(rec, 0.5, 0, nullptr);
+    double most = -1e300;
+    for (const auto& [r, gr] : ls.growth) most = std::max(most, gr);
+    const auto used = std::find_if(ls.growth.begin(), ls.growth.end(), [&](const auto& x) { return x.first == ls.rule; });
+    check(ls.growth.size() == 4 && used != ls.growth.end() && used->second == most && ls.days == days.size() - 2, "the split's rule learnt walk-forward");
+  }
+  std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
             << SPLIT_WINDOW << " sessions only; the walk-forward choice; OK\n";
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
     const auto L = jsonLines(
