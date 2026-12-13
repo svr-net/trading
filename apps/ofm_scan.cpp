@@ -655,12 +655,13 @@ int cmdRun(const std::vector<std::string>& args) {
   // over the count that gives the book the most value, each order at its size's cost), its trades learnt at the size
   // of the count last published (the store's orders file; one run); else each listed count run, chosen walk-forward.
   const bool learnt = !b.contains("slots");
+  ojson prevBook;  // the book last published (the store's orders file): its count and its share of the money
+  tryOJson("data/eoddata/orders/" + market + ".json", prevBook);
+  const ojson prevBudget = prevBook.is_object() && prevBook.contains("budget") && prevBook["budget"].is_object() ? prevBook["budget"] : ojson::object();
   std::vector<int> slots;
   if (learnt) {
-    ojson pb;
-    int prev = 0;
-    if (tryOJson("data/eoddata/orders/" + market + ".json", pb)) prev = pb.contains("budget") ? pb["budget"].value("trades", 0) : 0;
-    if (prev <= 0 && pb.is_object()) prev = pb.value("slots", 0);
+    int prev = prevBudget.value("trades", 0);
+    if (prev <= 0 && prevBook.is_object()) prev = prevBook.value("slots", 0);
     slots.push_back(std::max(1, prev));
   }
   for (const auto& k : b.value("slots", ojson::array()))
@@ -693,6 +694,18 @@ int cmdRun(const std::vector<std::string>& args) {
   if (daily > 0) {  // the runs at the whole limit (the record then shares it out)
     if (cur != "EUR" || !rates.count(mcur)) die(market + ": no rate for " + mcur + " (or the limit's currency " + cur + " is not EUR)");
     total = daily * rates.at(mcur);
+    if (learnt) {
+      // its record and its trades learnt at the money it trades with: its last share of the account's money, or an
+      // equal part of it among the markets where that is more (a market with little or none is judged at the size it
+      // could have, not at nothing). At the whole limit every market's orders were sized as if it had all the money:
+      // too large for its shares to fill (the EU, 13 Dec: one order of 48,225 EUR, 3% filled, 10 buys in a year), its
+      // record near nothing, so no money and no orders, and its count of 1 learnt again at that size.
+      const double equal = 1.0 / double(std::max<std::size_t>(1, config["markets"].size()));
+      const double part = std::max(prevBudget.value("share", 0.0), equal);
+      total *= part;
+      std::cout << "budget:   " << market << " judged at " << f("%.0f", 100 * part) << "% of the account's money (" << thousands(total) << " " << mcur << "): "
+                << (part > equal ? "its last share" : "an equal part among the " + std::to_string(config["markets"].size()) + " markets") << "\n";
+    }
   }
   const std::vector<std::string> finalArgs = argsM;
   // The runs the memory allows at once (a large market's run holds about 1 GB per million share-days).
@@ -1389,6 +1402,53 @@ int cmdCharts(const std::vector<std::string>& a) {
           if (o.contains("ticker") && o["ticker"].is_string()) wantRaw.insert(o["ticker"]);
       for (const auto& w : want) wantRaw.insert(w);
     }
+    std::vector<fs::path> files;
+    const fs::path dir = fs::path(store) / "ibkr" / M / "daily";
+    if (fs::exists(dir))
+      for (const auto& e : fs::directory_iterator(dir))
+        if (e.path().extension() == ".csv") files.push_back(e.path());
+    std::sort(files.begin(), files.end());
+    std::map<std::string, std::vector<std::array<double, 4>>> bars;
+    std::map<std::string, std::vector<std::string>> dates;
+    for (const auto& f : files) {
+      std::istringstream in(readFile(f.string()));
+      std::string line;
+      std::getline(in, line);  // the header
+      while (std::getline(in, line)) {
+        std::vector<std::string> c;
+        std::stringstream ls(line);
+        for (std::string x; std::getline(ls, x, ',');) c.push_back(x);
+        if (c.size() < 6 || !want.count(code(c[1]))) continue;
+        bars[c[1]].push_back({std::atof(c[2].c_str()), std::atof(c[3].c_str()), std::atof(c[4].c_str()), std::atof(c[5].c_str())});
+        dates[c[1]].push_back(c[0].substr(0, 10));
+      }
+    }
+    // each share's learnt bracket (STORE/levels/<MARKET>.json, the scan's: decided after a day's close, the buy limit,
+    // the take-profit and the stop as moves from that close) as prices of the session it works on, the next one: by
+    // the session's date (the daily bars' dates)
+    std::map<std::string, std::map<std::string, std::array<double, 3>>> lv;  // code -> decision date -> its moves
+    if (ojson lj; tryOJson(store + "/levels/" + M + ".json", lj))
+      for (auto it = lj.begin(); it != lj.end(); ++it)
+        for (const auto& r : it.value())
+          if (r.is_array() && r.size() >= 4) {
+            std::array<double, 3> x{};
+            for (std::size_t q = 0; q < 3; ++q) x[q] = r[q + 1].is_number() ? r[q + 1].get<double>() : NAN;
+            lv[code(it.key())][r[0].get<std::string>()] = x;
+          }
+    std::map<std::string, std::map<std::string, std::array<double, 3>>> bracket;  // code -> session date -> its prices
+    for (const auto& [k, b] : bars)
+      if (const auto L = lv.find(code(k)); L != lv.end())
+        for (std::size_t i = 0; i + 1 < b.size(); ++i)
+          if (const auto d = L->second.find(dates[k][i]); d != L->second.end())
+            for (std::size_t q = 0; q < 3; ++q) bracket[code(k)][dates[k][i + 1]][q] = (1 + d->second[q]) * b[i][3];
+    // a bar's bracket on the chart's scale (moves from the last close), empty where it has none
+    const auto withBracket = [&](ojson& row, const std::string& sym, const std::string& session, double last) {
+      const auto B = bracket.find(sym);
+      if (B == bracket.end()) return;
+      const auto d = B->second.find(session);
+      if (d == B->second.end()) return;
+      for (double x : d->second) row.push_back(std::isfinite(x) && x > 0 ? ojson(r5(x / last - 1)) : ojson());
+    };
     if (!intraday.empty()) {  // the last 3 sessions' 5-minute bars, as moves from the last bar's close
       ojson out5 = ojson::object();
       std::set<std::string> done;
@@ -1416,20 +1476,26 @@ int cmdCharts(const std::vector<std::string>& a) {
           }
           while (days.size() > 3) days.erase(days.begin());
           std::vector<std::pair<std::string, std::array<double, 4>>> b;
+          std::vector<std::string> sessionOf;  // each bar's session date
           for (const auto& [day, bars5] : days) {
             double prev = 0;
             for (const auto& x : bars5) {
               if (!x.is_array() || x.size() < 4) continue;
               const double h = x[1].get<double>(), l = x[2].get<double>(), c = x[3].get<double>();
               const double o = x.size() > 4 && x[4].is_number() && x[4].get<double>() > 0 ? x[4].get<double>() : prev > 0 ? prev : c;
-              b.push_back({day.substr(5) + " " + x[0].get<std::string>(), {o, h, l, c}});
+              b.push_back({day.substr(5) + " " + x[0].get<std::string>(), {o, h, l, c}}), sessionOf.push_back(day);
               prev = c;
             }
           }
           if (b.empty() || !(b.back().second[3] > 0)) continue;
           const double last = b.back().second[3];
           ojson rows = ojson::array();
-          for (const auto& [t, v] : b) rows.push_back({t, r5(v[0] / last - 1), r5(v[1] / last - 1), r5(v[2] / last - 1), r5(v[3] / last - 1)});
+          for (std::size_t q = 0; q < b.size(); ++q) {
+            const auto& [t, v] = b[q];
+            ojson row{t, r5(v[0] / last - 1), r5(v[1] / last - 1), r5(v[2] / last - 1), r5(v[3] / last - 1)};
+            withBracket(row, sym, sessionOf[q], last);  // the bracket working that session
+            rows.push_back(row);
+          }
           out5[raw] = rows;
           done.insert(sym);
           break;
@@ -1438,49 +1504,14 @@ int cmdCharts(const std::vector<std::string>& a) {
       writeFile(site + "/store/charts5/" + M + ".json", out5.dump());
       std::cout << "5-minute charts " << M << ": " << out5.size() << " of " << want.size() << " desk shares\n";
     }
-    std::vector<fs::path> files;
-    const fs::path dir = fs::path(store) / "ibkr" / M / "daily";
-    if (fs::exists(dir))
-      for (const auto& e : fs::directory_iterator(dir))
-        if (e.path().extension() == ".csv") files.push_back(e.path());
-    std::sort(files.begin(), files.end());
-    std::map<std::string, std::vector<std::array<double, 4>>> bars;
-    std::map<std::string, std::vector<std::string>> dates;
-    for (const auto& f : files) {
-      std::istringstream in(readFile(f.string()));
-      std::string line;
-      std::getline(in, line);  // the header
-      while (std::getline(in, line)) {
-        std::vector<std::string> c;
-        std::stringstream ls(line);
-        for (std::string x; std::getline(ls, x, ',');) c.push_back(x);
-        if (c.size() < 6 || !want.count(code(c[1]))) continue;
-        bars[c[1]].push_back({std::atof(c[2].c_str()), std::atof(c[3].c_str()), std::atof(c[4].c_str()), std::atof(c[5].c_str())});
-        dates[c[1]].push_back(c[0].substr(0, 10));
-      }
-    }
-    // each share's learnt bracket day by day (STORE/levels/<MARKET>.json, the scan's: the buy limit, the take-profit and
-    // the stop as moves from that day's close), by date
-    std::map<std::string, std::map<std::string, std::array<double, 3>>> lv;
-    if (ojson lj; tryOJson(store + "/levels/" + M + ".json", lj))
-      for (auto it = lj.begin(); it != lj.end(); ++it)
-        for (const auto& r : it.value())
-          if (r.is_array() && r.size() >= 4) {
-            std::array<double, 3> x{};
-            for (std::size_t q = 0; q < 3; ++q) x[q] = r[q + 1].is_number() ? r[q + 1].get<double>() : NAN;
-            lv[code(it.key())][r[0].get<std::string>()] = x;
-          }
     ojson out = ojson::object();
     for (const auto& [k, b] : bars) {
       const double last = b.back()[3];
       if (!(last > 0)) continue;
-      const auto L = lv.find(code(k));
       ojson rows = ojson::array();
       for (std::size_t i = b.size() > 90 ? b.size() - 90 : 0; i < b.size(); ++i) {
         ojson row{dates[k][i], r5(b[i][0] / last - 1), r5(b[i][1] / last - 1), r5(b[i][2] / last - 1), r5(b[i][3] / last - 1)};
-        if (L != lv.end())  // the day's bracket on the same scale: its level is (1 + its move from that day's close) x that close
-          if (const auto d = L->second.find(dates[k][i]); d != L->second.end())
-            for (double x : d->second) row.push_back(std::isfinite(x) ? ojson(r5((1 + x) * b[i][3] / last - 1)) : ojson());
+        withBracket(row, code(k), dates[k][i], last);  // the bracket working that session (decided after the close before)
         rows.push_back(row);
       }
       out[k] = rows;
@@ -1740,9 +1771,10 @@ int cmdTest() {
     writeFile((cd / "site/data/uk.json").string(), R"({"orders":[{"ticker":"LSE:AAA"}]})");
     writeFile((cd / "site/store/bridge/cloud/UK/state.json").string(), R"({"held":[{"ticker":"CCC"}]})");
     writeFile((cd / "site/store/bridge/cloud/account.json").string(), R"({"positions":[{"symbol":"BT A","currency":"GBP"},{"symbol":"ZZZ","currency":"USD"}]})");
-    // AAA's learnt bracket on its last day (the scan's levels: the buy, the take-profit, the stop from that day's close)
+    // AAA's learnt brackets (the scan's levels: decided after a day's close, the buy, the take-profit, the stop from that
+    // close), each working on the session after: 11-15's on 11-16 (the last daily bar), 11-02's on 11-03 (5-minute bars)
     fs::create_directories(cd / "eod/levels");
-    writeFile((cd / "eod/levels/UK.json").string(), R"({"LSE:AAA":[["2026-11-16",-0.01,0.02,-0.03]]})");
+    writeFile((cd / "eod/levels/UK.json").string(), R"({"LSE:AAA":[["2026-11-15",-0.01,0.02,-0.03],["2026-11-02",0.0,0.01,-0.01]]})");
     // the 5-minute store: AAA's last 3 of 4 sessions over two months (the newest month first), a bar without its open
     fs::create_directories(cd / "ix/LSE/AAA");
     writeFile((cd / "ix/LSE/AAA/2026-10.json").string(), R"({"days":{"2026-10-30":[["08:00",2,1,1.5,1.2,9]],"2026-10-31":[["08:00",3,2,2.5,2.2,9]]}})");
@@ -1759,9 +1791,13 @@ int cmdTest() {
               std::fabs(ch["LSE:AAA"][0][4].get<double>() - (110.0 / 199 - 1)) < 1e-5 && std::fabs(ch["LSE:AAA"][0][2].get<double>() - (110.0 / 199 - 1)) < 1e-5,
           "charts: the desk's shares only, the last 90 bars as moves from the last close");
     const auto& lastRow = ch["LSE:AAA"].back();
-    check(lastRow.size() == 8 && std::fabs(lastRow[5].get<double>() + 0.01) < 1e-9 && std::fabs(lastRow[6].get<double>() - 0.02) < 1e-9 && std::fabs(lastRow[7].get<double>() + 0.03) < 1e-9 &&
+    const auto near = [](const ojson& x, double v) { return x.is_number() && std::fabs(x.get<double>() - v) < 1e-5; };
+    check(lastRow.size() == 8 && near(lastRow[5], 0.99 * 198 / 199 - 1) && near(lastRow[6], 1.02 * 198 / 199 - 1) && near(lastRow[7], 0.97 * 198 / 199 - 1) &&
               ch["LSE:BT A"].back().size() == 5,
-          "charts: a day's learnt bracket (buy, take-profit, stop) on the bars' scale, none where it has none");
+          "charts: the bracket decided after a close on the session after it, on the bars' scale (its prices over the last close); none where it has none");
+    const auto& last5 = c5["LSE:AAA"].back();
+    check(last5.size() == 8 && near(last5[5], 1.0 * 185 / 5 - 1) && near(last5[6], 1.01 * 185 / 5 - 1) && c5["LSE:AAA"][0].size() == 5,
+          "charts: the 5-minute bars carry their session's bracket the same way");
     fs::remove_all(cd);
     std::cout << "charts: the desk's shares' last 90 bars and last 3 sessions of 5-minute bars as moves from the last close, no prices; OK\n";
   }

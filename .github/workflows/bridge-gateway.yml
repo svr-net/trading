@@ -277,6 +277,7 @@ jobs:
             esac
           }
           k=0
+          STARTED=$(date -u +%FT%TZ)  # this run's start: the bars steps after it start their markets' scans
           while [ "$(date +%s)" -lt "${{ steps.t.outputs.stop }}" ]; do
             buys || true
             requests || true
@@ -303,6 +304,15 @@ jobs:
               [ -s "state-$m.new" ] && mv "state-$m.new" "state-$m.json" && put "bridge/cloud/$m/state.json" "state-$m.json"
             done
             put bridge/cloud/runs.json runs.json
+            # A market's scan as soon as its daily bars are in the store (the bridge's bars step done in this run), not
+            # only at its fixed time, which can come before them (US, 10 Dec: the bars at 23:37 UTC, the scan at 22:30,
+            # so Friday's orders were a session old and refused): each bars step dispatches its market's scan once
+            jq -r --arg since "$STARTED" '.[] | select(.step == "bars" and .ok == true and (.market // "") != "" and .at > $since) | "\(.market) \(.at)"' runs.json |
+              while read -r m at; do
+                [ "$(cat "scanned-$m" 2>/dev/null)" = "$at" ] && continue
+                gh api -X POST "repos/${{ github.repository }}/actions/workflows/uk-portfolio.yml/dispatches" -f ref=main -f "inputs[market]=$m" > /dev/null 2>&1 &&
+                  echo "$at" > "scanned-$m" && echo "$(now): $m's daily bars in (step at $at): its scan started"
+              done
             # what the bridges say and do (the private store only, never the page: bridge/log/), every 10 minutes: the
             # trading bridge's status (IB Gateway's API as it sees it, the steps running, each market's checks) and the
             # container's last lines
