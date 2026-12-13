@@ -88,24 +88,27 @@ inline std::vector<int> groupsOf(const std::vector<std::vector<double>>& rets, s
 // all the candidates taken out, are correlated beyond chance (over 2 standard errors, 2 / sqrt(days)); a group holds
 // only candidates alike pairwise (complete linkage: no chain of looser links), so the number of groups, and of
 // orders, is as many as the day's candidates are distinct. Its group, 0..groups-1.
-inline std::vector<int> groupsAlike(const std::vector<std::vector<double>>& rets) {
+// common: take the day's common move out first (false: the raw returns, so the shares that move with the market
+// fall together); average: a group's members alike on average (average linkage) instead of every pair alike.
+inline std::vector<int> groupsAlike(const std::vector<std::vector<double>>& rets, bool common = true, bool average = false) {
   const std::size_t n = rets.size();
   std::vector<int> g(n);
   for (std::size_t c = 0; c < n; ++c) g[c] = int(c);
   if (n < 2) return g;
   const std::size_t T = rets[0].size();
-  std::vector<double> common(T, 0.0), cnt(T, 0.0);
+  const bool common_ = common;
+  std::vector<double> commonMove(T, 0.0), cnt(T, 0.0);
   for (const auto& r : rets)
     for (std::size_t t = 0; t < T && t < r.size(); ++t)
-      if (std::isfinite(r[t])) common[t] += r[t], cnt[t] += 1;
-  for (std::size_t t = 0; t < T; ++t) common[t] = cnt[t] > 0 ? common[t] / cnt[t] : 0.0;
+      if (std::isfinite(r[t])) commonMove[t] += r[t], cnt[t] += 1;
+  for (std::size_t t = 0; t < T; ++t) commonMove[t] = common_ && cnt[t] > 0 ? commonMove[t] / cnt[t] : 0.0;
   std::vector<double> rho(n * n, 0.0), bar(n * n, 1.0);  // the residuals' correlation, its bar (2 / sqrt(days))
   for (std::size_t a = 0; a < n; ++a)
     for (std::size_t b = a + 1; b < n; ++b) {
       double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, m = 0;
       for (std::size_t t = 0; t < T && t < rets[a].size() && t < rets[b].size(); ++t) {
         if (!std::isfinite(rets[a][t]) || !std::isfinite(rets[b][t])) continue;
-        const double x = rets[a][t] - common[t], y = rets[b][t] - common[t];
+        const double x = rets[a][t] - commonMove[t], y = rets[b][t] - commonMove[t];
         sa += x, sb += y, saa += x * x, sbb += y * y, sab += x * y, m += 1;
       }
       if (m < 20) continue;
@@ -123,13 +126,14 @@ inline std::vector<int> groupsAlike(const std::vector<std::vector<double>>& rets
     bool any = false;
     for (std::size_t x = 0; x < groups.size(); ++x)
       for (std::size_t y = x + 1; y < groups.size(); ++y) {
-        double least = std::numeric_limits<double>::max();
+        double least = std::numeric_limits<double>::max(), sum = 0;
         bool alike = true;
         for (std::size_t a : groups[x])
           for (std::size_t b : groups[y]) {
             const double z = rho[a * n + b] - bar[a * n + b];  // how far over its bar
-            alike = alike && z > 0, least = std::min(least, z);
+            alike = alike && z > 0, least = std::min(least, z), sum += z;
           }
+        if (average) least = sum / double(groups[x].size() * groups[y].size()), alike = least > 0;
         if (alike && (!any || least > best)) best = least, ga = x, gb = y, any = true;
       }
     if (!any) break;

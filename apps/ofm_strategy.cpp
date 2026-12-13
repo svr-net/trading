@@ -1218,7 +1218,8 @@ int main(int argc, char** argv) {
           for (std::size_t q = 0; q < cand.size(); ++q)
             for (std::size_t u = t0; u <= t; ++u) rets[q].push_back(d.ret[u * N + cand[q]]);
           // groups 1: as many as the book has slots; 2: as many as the data say the candidates are distinct
-          group = P["groups"] >= 2 ? strat::groupsAlike(rets) : strat::groupsOf(rets, std::min(k, cand.size()));
+          // 3: the raw returns (the market's move in); 4: alike on average (average linkage)
+          group = P["groups"] >= 2 ? strat::groupsAlike(rets, P["groups"] != 3, P["groups"] == 4) : strat::groupsOf(rets, std::min(k, cand.size()));
         }
         const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"], group);  // greedy: the first k are the book
         for (std::size_t q : ch) simBook.push_back(cand[q]);
