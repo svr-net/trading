@@ -583,6 +583,8 @@ int main(int argc, char** argv) {
   // correlation over the volatility's window, as many groups as the book has slots) and places one order per group,
   // its representative: the Monte Carlo's choice within it; the rest of each group goes to the watchlist
   P.emplace("groups", 0.0);
+  // mcgrow: the number of orders learnt by the simulation (orders added while each raises the book's value), not k
+  P.emplace("mcgrow", 0.0);
   for (const auto& [k, v] : o.params) {
     if (!P.count(k)) usage(("the strategy has no parameter " + k).c_str());
     P[k] = v;
@@ -1221,7 +1223,8 @@ int main(int argc, char** argv) {
           // 3: the raw returns (the market's move in); 4: alike on average (average linkage)
           group = P["groups"] >= 2 ? strat::groupsAlike(rets, P["groups"] != 3, P["groups"] == 4) : strat::groupsOf(rets, std::min(k, cand.size()));
         }
-        const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"], group);  // greedy: the first k are the book
+        // greedy: the first k are the book (mcgrow: as many as raise its value)
+        const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"], group, P["mcgrow"] > 0);
         for (std::size_t q : ch) simBook.push_back(cand[q]);
       }
       for (std::size_t i : simBook) {
@@ -1374,7 +1377,7 @@ int main(int argc, char** argv) {
   const auto writeBook = [&](const Book& bk, std::size_t L, const std::string& path) {
     std::ofstream f(path);
     const double holdDays = double(mc.horizon);
-    f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << k << ",\"book\":\"hold\",\"days\":" << holdN << ",\"orders\":[";
+    f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << (P["mcgrow"] > 0 ? std::max(k, target.size()) : k) << ",\"book\":\"hold\",\"days\":" << holdN << ",\"orders\":[";
     const auto writeOrder = [&](std::size_t q, const Order& x) {
       const double ifFilled = std::isfinite(x.fill) && x.fill > 0 ? x.net / x.fill : x.net;  // its return once bought
       f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"close\":" << jnum(x.close) << ",\"entry\":\"open\",\"entryDay\":" << (tradeLv(L, x.i)[4] > 0 ? "true" : "false") << ",\"open\":true,\"limit\":" << jnum(x.limit)
@@ -1448,7 +1451,8 @@ int main(int argc, char** argv) {
       if (Cj > 0) day += (Cj / c.mark - 1) * r.frac, c.mark = Cj;
       --c.left, ++it;
     }
-    std::size_t free = k > carry.size() ? k - carry.size() : 0;
+    // the book's orders: k slots less those held (mcgrow: every order the simulation chose, the held ones aside)
+    std::size_t free = P["mcgrow"] > 0 ? target.size() : k > carry.size() ? k - carry.size() : 0;
     for (std::size_t rank = 0; rank < target.size() && free > 0; ++rank) {
       const std::size_t i = target[rank];
       if (carry.count(i)) continue;
@@ -1711,7 +1715,7 @@ int main(int argc, char** argv) {
     std::size_t stocks = 0;
     for (std::size_t i = 0; i < N; ++i) stocks += in[L * N + i] != 0;
     f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"about\":" << jstr(strategy->about()) << ",\"backend\":" << jstr(backendName)
-      << ",\"asOf\":" << jstr(d.days[L]) << ",\"decided\":" << jstr(d.days[decided]) << ",\"stocks\":" << stocks << ",\"book\":\"hold\",\"slots\":" << k << ",\"days\":" << holdN
+      << ",\"asOf\":" << jstr(d.days[L]) << ",\"decided\":" << jstr(d.days[decided]) << ",\"stocks\":" << stocks << ",\"book\":\"hold\",\"slots\":" << (P["mcgrow"] > 0 ? std::max(k, target.size()) : k) << ",\"days\":" << holdN
       << ",\"costs\":{\"broker\":\"IBKR\",\"market\":" << jstr(M) << ",\"net\":true,\"atEnd\":true,\"capital\":" << jnum(o.capital) << ",\"stamp\":" << (uk ? "0.005" : "0")
       << ",\"stampFree\":" << costs.stampFree.size() << ",\"venues\":" << (costs.venue.empty() ? "false" : "true") << "}";
     f << ",\"params\":{";  // every parameter the model ran with (the page's parameters panel)

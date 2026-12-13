@@ -26,8 +26,7 @@
         "slots": [
           5,
           10
-        ],
-        "orders_per_slot": 3
+        ]
       }
     },
     "EU": {

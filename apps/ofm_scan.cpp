@@ -622,9 +622,6 @@ int cmdRun(const std::vector<std::string>& args) {
   std::sort(slots.begin(), slots.end());
   slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
   if (total <= 0 || slots.empty()) die(market + ": a bad budget");
-  // budget.orders_per_slot: the orders a book of k slots places, k of them each its slot's money (most do not fill:
-  // the UK's replay of 13 Dec, 3 a slot with the groups learnt from the data, never held more than about 1.3 books)
-  const int perSlot = std::max(1, b.value("orders_per_slot", 1));
   fs::create_directories("data/budget");
   const ojson acc = config.value("account", ojson::object());
   const double daily = std::max(0.0, acc.value("daily_max", 0.0) - acc.value("reserve", 0.0));
@@ -668,7 +665,7 @@ int cmdRun(const std::vector<std::string>& args) {
       while (next < slots.size() && running.size() < width) {
         const int k = slots[next++];
         auto env = senv;
-        env["X_NPICK"] = std::to_string(perSlot * k), env["X_TRADELOG"] = "data/budget/trades-" + std::to_string(k) + ".csv";
+        env["X_NPICK"] = std::to_string(k), env["X_TRADELOG"] = "data/budget/trades-" + std::to_string(k) + ".csv";
         env["OFM_THREADS"] = threadsOf(std::min(width, slots.size()));
         std::vector<std::string> cmd = engine;
         const auto wa = withCapital(argsM, twoFigures(total / k), std::to_string(k));
@@ -687,10 +684,7 @@ int cmdRun(const std::vector<std::string>& args) {
     }
   }
   std::map<int, Record> series;
-  for (int k : slots) {  // the engine's daily result is on its orders' money (orders x their size): on the book's (k slots), the same days
-    series[k] = daysOf("data/budget/trades-" + std::to_string(k) + ".csv.days");
-    for (auto& [d, v] : series[k]) v *= perSlot;
-  }
+  for (int k : slots) series[k] = daysOf("data/budget/trades-" + std::to_string(k) + ".csv.days");
   Choice ch = choose(series);
   const auto& days = ch.days;
   int nxt = ch.next;
@@ -849,7 +843,7 @@ int cmdRun(const std::vector<std::string>& args) {
         const int kk = kks[next++];
         const std::string Kk = std::to_string(kk);
         auto env = senv;
-        env["X_NPICK"] = std::to_string(perSlot * kk), env["OFM_THREADS"] = threadsOf(std::min(w, kks.size()));
+        env["X_NPICK"] = Kk, env["OFM_THREADS"] = threadsOf(std::min(w, kks.size()));
         std::vector<std::string> cmd = engine;
         const auto wa = withCapital(finalArgs, total / kk, "final-" + Kk);
         cmd.insert(cmd.end(), wa.begin(), wa.end());
@@ -898,7 +892,7 @@ int cmdRun(const std::vector<std::string>& args) {
     fs::copy_file("data/budget/final-" + Kb + ".json", "data/budget/report-" + Kb + ".json", fs::copy_options::overwrite_existing);
     fs::copy_file("data/budget/final-orders-" + Kb + ".json", "data/budget/orders-" + Kb + ".json", fs::copy_options::overwrite_existing);
     fs::copy_file("data/budget/final-" + Kb + ".txt", "data/budget/report-" + Kb + ".txt", fs::copy_options::overwrite_existing);
-    if (publish) writeRescan(withCapital(finalArgs, total / nxt, "final-" + Kb), "data/budget/net-" + Kb + ".bin", perSlot * nxt);
+    if (publish) writeRescan(withCapital(finalArgs, total / nxt, "final-" + Kb), "data/budget/net-" + Kb + ".bin", nxt);
   }
   lines.push_back("budget:   next session: " + std::to_string(nxt) + " trades of " + thousands(total / nxt) + (total <= 0 ? " (no orders: no positive record)" : "") + (paper ? " (paper account)" : ""));
   const std::string K = std::to_string(nxt);

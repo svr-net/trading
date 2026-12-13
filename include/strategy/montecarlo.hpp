@@ -242,15 +242,18 @@ inline double mcBookValue(const std::vector<double>& sum, const double* add, std
 }
 
 // group (optional): each candidate's group; the book takes at most one candidate of a group (its representative).
+// grow: the number of orders learnt too: candidates are added, each its slot of 1/k, for as long as the next raises the
+// book's value (its expected log growth, its tail priced) and no longer; most orders do not fill (an unfilled slot is
+// cash on its paths), so the book may hold more orders than slots, and too many filling at once is the paths' risk.
 inline std::vector<std::size_t> mcChoose(const McReset& r, std::size_t candidates, std::size_t paths, std::size_t k, double esl,
-                                         const std::vector<int>& group = {}) {
+                                         const std::vector<int>& group = {}, bool grow = false) {
   std::vector<std::size_t> chosen;
   std::vector<char> used(candidates, 0), groupUsed(group.empty() ? 0 : std::size_t(*std::max_element(group.begin(), group.end()) + 1), 0);
   std::vector<double> sum(paths, 0.0), tmp;
   const double kk = double(std::max<std::size_t>(1, k));
-  for (std::size_t step = 0; step < std::min(k, candidates); ++step) {
+  for (std::size_t step = 0; step < (grow ? candidates : std::min(k, candidates)); ++step) {
     std::size_t best = candidates;
-    double bestV = -1e300;
+    double bestV = grow ? mcBookValue(sum, nullptr, paths, kk, esl, tmp) : -1e300;  // grow: only a candidate that raises it
     for (std::size_t j = 0; j < candidates; ++j) {
       if (used[j] || (!group.empty() && groupUsed[std::size_t(group[j])])) continue;
       const double v = mcBookValue(sum, &r.share[j * paths], paths, kk, esl, tmp);
