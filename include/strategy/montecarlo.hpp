@@ -267,6 +267,58 @@ inline std::vector<std::size_t> mcChoose(const McReset& r, std::size_t candidate
   return chosen;
 }
 
+// The book and its number of orders learnt together (no count given): the market's money split evenly over m orders,
+// each candidate's slot on a path its simulated return at that order's size: its round trip at the amount it gets
+// (sizeOf: the order's amount at m orders, at most what the share trades; costOf: its round trip at an amount as a
+// fraction of it), and only the part of the slot that amount fills. Greedy: at each m the candidate that raises the
+// value most (one per group), the book's value at m its log growth with the tail priced (mcBookValue, m slots); the
+// count the m of the highest value (the fewest on a tie). An unfilled order's slot is cash (exactly 0 on its paths).
+// Returns the candidates in the order taken, the first count of them the book.
+struct McCount {
+  std::vector<std::size_t> order;  // the candidates in the order the greedy took them
+  std::size_t count = 0;           // the book: the first count of them
+  std::vector<double> value;       // the book's value at each m (value[m - 1])
+};
+template <class SizeOf, class CostOf>
+inline McCount mcChooseCount(const McReset& r, const std::vector<McOrder>& ords, std::size_t paths, double esl, const std::vector<int>& group, SizeOf sizeOf,
+                             CostOf costOf) {
+  const std::size_t n = ords.size();
+  McCount out;
+  std::vector<char> used(n, 0), groupUsed(group.empty() ? 0 : std::size_t(*std::max_element(group.begin(), group.end()) + 1), 0);
+  std::vector<double> sum(paths), add(paths), tmp;
+  // candidate j's slot on each path at m orders: (its return before costs less its round trip at its amount) times the
+  // part of the slot that amount is; 0 where it does not fill, or where its amount does not buy a share
+  const auto slotAt = [&](std::size_t j, std::size_t m, double* outp) {
+    const auto [amount, part] = sizeOf(j, m);
+    const double cost = part > 0 ? costOf(j, amount) : 0.0;
+    for (std::size_t p = 0; p < paths; ++p) {
+      const double x = r.share[j * paths + p];
+      outp[p] = x != 0.0 && part > 0 ? (x + ords[j].cost - cost) * part : 0.0;
+    }
+  };
+  double best = -1e300;
+  for (std::size_t m = 1; m <= n; ++m) {
+    std::fill(sum.begin(), sum.end(), 0.0);
+    for (std::size_t j : out.order) {  // the book so far, each order at the size m orders give it
+      slotAt(j, m, add.data());
+      for (std::size_t p = 0; p < paths; ++p) sum[p] += add[p];
+    }
+    std::size_t pick = n;
+    double v = -1e300;
+    for (std::size_t j = 0; j < n; ++j) {
+      if (used[j] || (!group.empty() && groupUsed[std::size_t(group[j])])) continue;
+      slotAt(j, m, add.data());
+      const double vj = mcBookValue(sum, add.data(), paths, double(m), esl, tmp);
+      if (vj > v + 1e-12) v = vj, pick = j;
+    }
+    if (pick == n) break;
+    used[pick] = 1, out.order.push_back(pick), out.value.push_back(v);
+    if (!group.empty()) groupUsed[std::size_t(group[pick])] = 1;
+    if (v > best + 1e-12) best = v, out.count = m;
+  }
+  return out;
+}
+
 // The q-quantile of values sorted already (linear between the nearest two).
 inline double mcQuantileSorted(const std::vector<double>& x, double q) {
   if (x.empty()) return kNaN;
