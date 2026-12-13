@@ -38,6 +38,7 @@
 
 #include "eod/common.hpp"
 #include "eod/http.hpp"
+#include "strategy/groups.hpp"
 
 extern char** environ;
 
@@ -1550,6 +1551,17 @@ int cmdTest() {
     check(moved.at("US") == 0.0 && std::fabs(moved.at("UK") + moved.at("EU") + moved.at("INDEX") - 1.0) < 1e-12 && std::fabs(moved.at("UK") / moved.at("EU") - 0.5 / 0.3) < 1e-9,
           "split: a share too small for one order a slot given to the others in proportion");
     std::cout << "split: the paper account's own days blended into each market's record; a share too small for its book given to the others; OK\n";
+  }
+  {  // the groups from the data: two pairs that move alike apart from the common move, one share on its own
+    std::vector<std::vector<double>> r(5, std::vector<double>(120));
+    std::mt19937 gen(3);
+    std::normal_distribution<double> nz(0, 0.01);
+    for (std::size_t t = 0; t < 120; ++t) {
+      const double m = nz(gen), p = nz(gen), q = nz(gen);
+      r[0][t] = m + p + 0.3 * nz(gen), r[1][t] = m + p + 0.3 * nz(gen), r[2][t] = m + q + 0.3 * nz(gen), r[3][t] = m + q + 0.3 * nz(gen), r[4][t] = m + nz(gen);
+    }
+    const auto gr = strat::groupsAlike(r);
+    check(gr[0] == gr[1] && gr[2] == gr[3] && gr[0] != gr[2] && gr[4] != gr[0] && gr[4] != gr[2], "the groups from the data: shares alike beyond the common move together, a share unlike any alone");
   }
   check(twoFigures(9587) == 9600 && twoFigures(14448) == 14000 && twoFigures(735.4) == 740 && twoFigures(0) == 0 && twoFigures(73427.0 / 10) == 7300,
         "the budget runs' order size to two figures (a day's exchange rate keeps it, and the learn cache)");
