@@ -26,7 +26,8 @@ const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London' }).fo
 const now = new Date().toISOString();
 const files = {
   'bridge/cloud/runs.json': JSON.stringify([{ at: now, step: 'hold place', market: 'UK', ok: true, summary: 'UK multi-day book (place): 2 held', lines: [], active: true },
-    { at: new Date(Date.now() - 60000).toISOString(), step: 'close', market: 'INDEX', ok: true, summary: 'INDEX close: nothing held', active: false }]),
+    { at: new Date(Date.now() - 60000).toISOString(), step: 'close', market: 'INDEX', ok: true, summary: 'INDEX close: nothing held', active: false },
+    { at: new Date(Date.now() - 120000).toISOString(), step: 'intraday', market: 'EU', ok: true, summary: 'EU 5-minute bars: 15 of 68 shares', active: true }]),
   // as the bridge gives them: the account's tiles, each market's day at a glance and its held rows worked out in C++
   'bridge/cloud/account.json': JSON.stringify({ at: now, account: { 'NetLiquidation:GBP': '10234.5' },
     tiles: [{ label: 'Net liquidation', value: 10234.5, currency: 'GBP', profit: false }, { label: 'Cash', value: 6000, currency: 'GBP', profit: false },
@@ -45,6 +46,14 @@ const files = {
     { date: '2026-11-20', orders: 0, bought: 1, pnl: { GBP: 12 }, net: 12, rows: [{ share: 'BBB', state: 'closed', ret: 0.02, pnl: 12, commission: 3, currency: 'GBP' }] }],
   orders: 0, bought: 2, gained: 0.5, total: { GBP: -23 } } }),
 };
+// the scan's market files (data/<market>.json) where a test needs its own: the US with no money, the EU's money placing
+// two of its three orders at the open (the third waits for money)
+const order = (ticker, placed, capital) => ({ ticker, limit: -0.01, takeBuy: 0.02, stopBuy: -0.02, days: 1, probs: { final: 0.2 }, expected: 0.003, placed, capital });
+const data = {
+  '/data/us.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 10, amount: 0, share: 0, currency: 'USD' }, orders: [order('UUU', true, 0), order('VVV', true, 0)] }),
+  '/data/eu.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 100, trades: 2, amount: 50, share: 0.35, currency: 'EUR' },
+    orders: [order('EEA', true, 60), order('EEB', false, 50), order('EEC', true, 30)] }),
+};
 const outside = [];
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
@@ -57,6 +66,7 @@ await ctx.route('**/*', async (route) => {
     const p = u.pathname.slice('/store/'.length);
     return p in files ? route.fulfill({ status: 200, contentType: 'text/plain', body: files[p] }) : route.fulfill({ status: 404, body: '' });
   }
+  if (u.origin === base && u.pathname in data) return route.fulfill({ status: 200, contentType: 'application/json', body: data[u.pathname] });
   if (u.origin === base) return route.continue();
   if (u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com') return route.fulfill({ status: 200, body: '' });
   outside.push(u.href);
@@ -77,6 +87,19 @@ await step('the pill: the bridge\'s last run', async () => {
 await step('Activity: only what had an outcome (an action with nothing to do not listed)', async () => {
   await page.waitForFunction(() => /hold place UK: UK multi-day book/.test(document.getElementById('log').textContent), null, { timeout: 15000 });
   if (/nothing held/.test(await page.textContent('#log'))) throw new Error('an inactive action listed');
+});
+await step('Activity: a data step says it downloaded bars, not that it traded', async () => {
+  await page.waitForFunction(() => /downloaded EU 5-minute bars: EU 5-minute bars: 15 of 68 shares/.test(document.getElementById('log').textContent), null, { timeout: 15000 });
+});
+await step('the next session as the bridge has it: no orders without money, the money placing what fits, the rest waiting', async () => {
+  await page.waitForFunction(() => { const us = document.querySelector('#markets button[data-m="US"]').textContent, eu = document.querySelector('#markets button[data-m="EU"]').textContent;
+    return /0 next/.test(us) && !/waiting/.test(us) && /2 next · 1 waiting/.test(eu); }, null, { timeout: 15000 });
+  await page.click('#markets button[data-m="US"]');
+  await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /no money for this market/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
+  await page.click('#markets button[data-m="EU"]');
+  await page.waitForFunction(() => { const t = document.getElementById('next').textContent;
+    return /At the open/.test(t) && /placed · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
+  await page.click('#markets button[data-m="UK"]');
 });
 await step('the account and positions from bridge/cloud/account.json', async () => {
   await page.waitForFunction(() => /10,234\.50/.test(document.getElementById('account').textContent) && /15\.25GBP/.test(document.getElementById('account').textContent.replace(/\s/g, '')) && /AAA/.test(document.getElementById('positions').textContent), null, { timeout: 15000 });

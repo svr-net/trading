@@ -2,7 +2,7 @@
 // bridge's records in svr-net/eod (bridge/cloud/: the account, each market's day, the runs and the history), published
 // with the page (store/, eod.js): no key in the browser. The next session's trades and their chances come from the
 // page's published results (data/<market>.json, no prices); the positions held under their bracket from the bridge's state.
-import { eodJson, runs, ago, pill } from './eod.js?v=6';
+import { eodJson, runs, ago, pill, stepText } from './eod.js?v=7';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 // Each market's regular session in its own time zone (the bridge trades the opening and the closing auction).
@@ -61,10 +61,19 @@ function session(m, now = new Date()) {
   const note = isOpen ? `closes in ${span(c - mins)}` : weekday && mins < o ? `opens in ${span(o - mins)}` : 'opens next trading day';
   return { time: `${parts.hour}:${parts.minute}`, isOpen, note };
 }
+// The next session's orders as the bridge has them: none when the market has no money; each placed at the open while
+// the market's money lasts (in rank order, no margin) or waiting for money to free up (the scan marks which).
+function nextOf(m) {
+  const nx = state.next[m];
+  if (!nx) return null;
+  const money = nx.budget ? nx.budget.total > 0 : true;
+  const orders = money ? (nx.orders || []) : [];
+  return { ...nx, money, orders, placed: orders.filter((o) => o.placed !== false).length, waiting: orders.filter((o) => o.placed === false).length };
+}
 // the market's day at a glance, as the bridge worked it out (its /trades: day)
 function dayOf(m) {
-  const t = state.trades[m], d = t?.day || {};
-  return { pnl: d.pnl || 0, cur: d.currency || '', bought: d.bought || 0, held: d.held || 0, n: (state.next[m]?.orders || []).length, known: Boolean(t?.day) };
+  const t = state.trades[m], d = t?.day || {}, nx = nextOf(m);
+  return { pnl: d.pnl || 0, cur: d.currency || '', bought: d.bought || 0, held: d.held || 0, n: nx?.placed || 0, w: nx?.waiting || 0, known: Boolean(t?.day) };
 }
 function renderMarkets() {
   const box = $('markets');
@@ -84,7 +93,7 @@ function renderMarkets() {
       Object.assign(el('div', null, 'row'), {}),
       el('div', SESSIONS[m][3], 'clock'),
       Object.assign(el('div', null, 'row'), {}),
-      el('div', d.known ? `${d.bought} bought today · ${d.held} held · ${d.n} next` : `${d.n} next session`, 'day'),
+      el('div', `${d.known ? `${d.bought} bought today · ${d.held} held · ` : ''}${d.n} next${d.w ? ` · ${d.w} waiting` : ''}`, 'day'),
     );
     b.children[0].append(el('span', m, 'name'), el('span', s.time, 'clock'));
     b.children[2].append(el('span', s.isOpen ? 'open' : 'closed', `sess ${s.isOpen ? 'open' : 'closed'}`), el('span', d.known && (d.bought || d.held) ? `${signed(d.pnl)} ${d.cur}` : s.note, `pnl ${tone(d.pnl)}`));
@@ -156,22 +165,23 @@ function renderMarket() {
   // the 5-minute checks today (the bridge's count, the last one and its interval)
   const ck = t?.checks;
   const checks = ck && ck.count ? `checks: ${ck.count} today, the last ${ago(ck.last)}${ck.ok === false ? ' (failed)' : ''}` : '';
-  $('mkt-note').textContent = [lastRun ? `last run: ${lastRun.step} ${ago(lastRun.at)}${lastRun.ok ? '' : ' (failed)'}` : '', checks].filter(Boolean).join(' · ');
+  $('mkt-note').textContent = [lastRun ? `last: ${stepText(lastRun)} ${ago(lastRun.at)}` : '', checks].filter(Boolean).join(' · ');
   table($('today'), [['Share'], ['State'], ['Bought', 'num'], ['Sold', 'num'], ['Held', 'num'], ['P&L', 'num']],
     (t?.shares || []).map((r) => {
       const pnl = (r.pnl || 0) + (r.open || 0);
       return [[r.ticker, '', () => openChart([m], r.ticker, null)], [r.state || ''], [r.bought ? `${num(r.bought, 0)} @ ${num(r.buy, 3)}` : '–', 'num'],
         [r.sold ? `${num(r.sold, 0)} @ ${num(r.sell, 3)}` : '–', 'num'], [r.held ? num(r.held, 0) : '–', 'num'], [r.bought || r.held ? `${signed(pnl)} ${r.currency || ''}` : '–', `num ${tone(pnl)}`]];
     }), t ? (t.error || 'Nothing traded today.') : 'Reading today…');
-  const nx = state.next[m];
-  $('next-note').textContent = nx ? `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.` : 'Loading…';
+  const nx = nextOf(m), money = (x) => `${num(x, 0)} ${nx?.budget?.currency || ''}`.trim();
+  $('next-note').textContent = !nx ? 'Loading…' : !nx.money ? `After the close of ${nx.asOf || '?'}: no money for this market, so no orders (its record, the bridge's own code on the 5-minute bars, is not positive).`
+    : `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. ${nx.budget ? `The market's money (${money(nx.budget.total)}) places them in this order at the open as far as it goes, no margin; ${nx.waiting ? `the ${nx.waiting} waiting are bought only as money frees up (a position sold, an order that cannot fill)` : 'all of them fit'}. ` : ''}Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.`;
   renderHeld();
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
-  table($('next'), [['Share'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
-    (nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)],
+  table($('next'), [['Share'], ['At the open'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
+    (nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [o.placed === false ? 'waiting for money' : `placed${o.capital ? ` · ${money(o.capital)}` : ''}`, o.placed === false ? 'muted' : ''],
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'auction'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num pos'],
       [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num neg'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
-    nx ? 'No trade for the next session: none expected to gain after its costs.' : 'Loading…');
+    !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
 }
 
 // ---- the selected market's positions held under their bracket (the bridge's hold book, as its /trades gives them:
@@ -404,7 +414,7 @@ async function refreshRuns() {
   const newest = state.runs?.[0]?.at || '';
   if (newest && newest !== shownRuns) {
     // Activity: only what had an outcome (orders placed, a trade, a stop set) or failed, as the bridge marks it
-    for (const r of state.runs.slice(0, 15).reverse()) if ((!shownRuns || r.at > shownRuns) && r.active !== false) log(`${new Date(r.at).toLocaleString('en-GB')} · ${r.step}${r.market ? ` ${r.market}` : ''}: ${r.summary}`, r.ok);
+    for (const r of state.runs.slice(0, 15).reverse()) if ((!shownRuns || r.at > shownRuns) && r.active !== false) log(`${new Date(r.at).toLocaleString('en-GB')} · ${stepText(r)}: ${r.summary}`, r.ok);
     shownRuns = newest;
   }
 }

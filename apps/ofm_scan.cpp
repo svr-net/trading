@@ -288,6 +288,25 @@ Record withReplay(Record record, const std::string& path, std::size_t& used) {
   return record;
 }
 
+// The page's orders are the bridge's: the report's rows of the orders the bridge was given, each with its amount and
+// whether the market's money places it at the open (in rank order while the money lasts, as the bridge does: no
+// margin) or it waits for money to free up; none when the market has no money.
+ojson deskOrders(const ojson& report, const ojson& book, double total) {
+  std::map<std::string, double> capOf;
+  for (const auto& o : book) capOf[o.value("ticker", "")] = o.contains("capital") && o["capital"].is_number() ? o["capital"].get<double>() : 0.0;
+  ojson out = ojson::array();
+  double used = 0;
+  for (auto o : report) {
+    const auto c = capOf.find(o.value("ticker", ""));
+    if (!(total > 0) || c == capOf.end()) continue;
+    const bool placed = used + c->second <= total * (1 + 1e-9);
+    if (placed) used += c->second;
+    o["capital"] = c->second, o["placed"] = placed;
+    out.push_back(o);
+  }
+  return out;
+}
+
 // The paper account's daily results in a market from the bridge's reports (its history's "result" records, JSON
 // lines): a day's result the sum of its trades' returns over the book's slots (each trade a slot of the money), the
 // latest report of a day kept; trades not sold yet (no return) count nothing.
@@ -1040,6 +1059,7 @@ int cmdRun(const std::vector<std::string>& args) {
   if (tryOJson("report/ofm.json", rj)) {  // the page's report carries the expected return, the budget and the edge
     rj["expected"] = expectedJ;
     rj["budget"] = {{"total", total}, {"trades", nxt}, {"amount", total / nxt}, {"share", share}, {"currency", mcur}};
+    rj["orders"] = deskOrders(rj.value("orders", ojson::array()), book.value("orders", ojson::array()), total);
     writeFile("report/ofm.json", rj.dump());
   }
   std::cout << "strategies: " << market << " live " << s["name"].get<std::string>() << " (budget " << g(total) << ", " << nxt << " trades of " << g(total / nxt) << "): " << describe << "\n";
@@ -1636,6 +1656,14 @@ int cmdTest() {
   }
   check(twoFigures(9587) == 9600 && twoFigures(14448) == 14000 && twoFigures(735.4) == 740 && twoFigures(0) == 0 && twoFigures(73427.0 / 10) == 7300,
         "the budget runs' order size to two figures (a day's exchange rate keeps it, and the learn cache)");
+  {  // the page's orders: the bridge's, placed in rank order while the money lasts, the rest waiting; none without money
+    const ojson rep = ojson::parse(R"([{"ticker":"A"},{"ticker":"B"},{"ticker":"C"},{"ticker":"D"}])");
+    const ojson bk = ojson::parse(R"([{"ticker":"A","capital":60},{"ticker":"B","capital":50},{"ticker":"C","capital":30}])");
+    const ojson dk = deskOrders(rep, bk, 100), none = deskOrders(rep, bk, 0);
+    check(dk.size() == 3 && dk[0]["placed"] == true && dk[1]["placed"] == false && dk[2]["placed"] == true && dk[2]["capital"] == 30 && none.empty(),
+          "the page's orders: the bridge's, placed while the money lasts, the rest waiting, none without money");
+    std::cout << "the page's orders: the bridge's, placed in rank order while the market's money lasts, the rest waiting, none without money; OK\n";
+  }
   {  // the record: the replay's sessions in place of the engine's, a session without bars kept
     const fs::path rf = fs::temp_directory_path() / "ofm_scan_replay.csv";
     writeFile(rf.string(), "date,ret,bars\n2026-12-01,0.002,3\n2026-12-02,0,0\n2026-12-03,-0.001,1\n");
