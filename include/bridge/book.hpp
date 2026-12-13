@@ -67,6 +67,34 @@ inline ojson orders(const std::string& market) {
   return book;
 }
 
+// The account's money is every market's together and none beyond it (no margin): each market's scan decides its own
+// share from the others' last ones, so the published shares can add up to more than the whole (13 Dec: 117%). Then each
+// book's money and its orders' amounts are scaled down in proportion (sum: the markets' published shares), so that
+// together they are the whole; at or under it, the book as it is.
+inline ojson withinAccount(ojson book, double sum) {
+  if (!(sum > 1)) return book;
+  const double f = 1.0 / sum;
+  if (book.contains("budget") && book["budget"].is_object())
+    for (const char* k : {"total", "amount", "share"})
+      if (book["budget"].contains(k) && book["budget"][k].is_number()) book["budget"][k] = num(book["budget"][k]) * f;
+  for (const char* list : {"orders", "watch"})
+    if (book.contains(list) && book[list].is_array())
+      for (auto& o : book[list])
+        if (o.is_object() && o.contains("capital") && o["capital"].is_number()) o["capital"] = num(o["capital"]) * f;
+  book["withinAccount"] = f;
+  return book;
+}
+// The markets' published shares of the account's money, added up (a market whose book cannot be read: none).
+inline double sharesOfAll() {
+  double sum = 0;
+  for (const auto& m : MARKETS) try {
+      const ojson b = ojson::parse(csv::slurp(fetch(m).string()));
+      if (b.contains("budget") && b["budget"].is_object()) sum += num(b["budget"].value("share", ojson()));
+    } catch (...) {
+    }
+  return sum;
+}
+
 // GET /history: by day and market (newest first): the orders placed, IBKR's fills (the day's latest report) and the model's own result.
 inline ojson history(const std::string& dir = historyDir()) {
   std::vector<std::string> keys;
