@@ -2,16 +2,36 @@
 # layers from GitHub's cache: the toolchain is built once, a code change rebuilds only its own layer, and the image is
 # made only when the model's checks pass (the Dockerfile's check stage). Then `ofm <tool> <args>` on the PATH runs
 # a tool in the image on the working directory (tools/ofm.sh).
+#
+# token (the scans): the image kept in GitHub's registry under its sources' hash (ghcr.io/svr-net/trading-native:<hash>
+# of the Dockerfile and the sources it copies): a job pulls it when it is there (seconds) and builds and pushes it
+# only when the sources changed, so the scans' jobs do not each build the same image.
 name: ofm-tools
 description: Build the native tools' Alpine image (cached) and put the ofm runner on the PATH
 inputs:
   check:
     description: "'true': also run the model's checks and the scan's (the Dockerfile's check stage); CI's pull requests"
     default: 'false'
+  token:
+    description: "A token that may read and write the repository's packages: the image from (and to) GitHub's registry"
+    default: ''
 runs:
   using: composite
   steps:
+    - name: The image's name (its sources' hash) and, kept, the image itself
+      id: kept
+      shell: bash
+      env:
+        TOKEN: ${{ inputs.token }}
+      run: |
+        ref="ghcr.io/svr-net/trading-native:$(git ls-tree -r HEAD CMakeLists.txt apps include backends tests docker/native tools/check | sha256sum | cut -c1-20)"
+        echo "ref=$ref" >> "$GITHUB_OUTPUT"
+        if [ -n "$TOKEN" ] && [ "${{ inputs.check }}" != true ]; then
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin > /dev/null
+          if docker pull -q "$ref" > /dev/null 2>&1; then docker tag "$ref" ofm-tools && echo "found=true" >> "$GITHUB_OUTPUT" && echo "the image kept for these sources: $ref"; fi
+        fi
     - uses: docker/setup-buildx-action@v3
+      if: steps.kept.outputs.found != 'true'
     - name: The model's checks and the scan's (the check stage; cached layers)
       if: inputs.check == 'true'
       uses: docker/build-push-action@v6
@@ -22,6 +42,7 @@ runs:
         cache-from: type=gha,scope=native
         cache-to: type=gha,mode=max,scope=native
     - name: The native tools on Alpine (cached layers)
+      if: steps.kept.outputs.found != 'true'
       uses: docker/build-push-action@v6
       with:
         context: .
@@ -31,6 +52,12 @@ runs:
         load: true
         cache-from: type=gha,scope=native
         cache-to: type=gha,mode=max,scope=native
+    - name: Kept in GitHub's registry for the next jobs (these sources)
+      if: steps.kept.outputs.found != 'true' && inputs.token != '' && inputs.check != 'true'
+      shell: bash
+      run: |
+        docker tag ofm-tools "${{ steps.kept.outputs.ref }}"
+        docker push -q "${{ steps.kept.outputs.ref }}" > /dev/null && echo "kept: ${{ steps.kept.outputs.ref }}" || echo "not kept (the registry refused): the next job builds it again"
     - name: The ofm runner
       shell: bash
       run: |

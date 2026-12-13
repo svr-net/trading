@@ -25,6 +25,7 @@ on:
 permissions:
   contents: write   # commit the scan (results only) to main
   actions: write    # start the Pages deployment
+  packages: write   # the scans' image kept in GitHub's registry (built once per change of its sources)
 
 jobs:
   data:
@@ -48,6 +49,8 @@ jobs:
       # The image is made only when the model's checks pass (no look-ahead, every back end the same, the final
       # orders by expected return with their costs) and the scan's own; nothing is published otherwise.
       - uses: ./.github/actions/ofm-tools
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
       # The store: everything the scans read and keep (IBKR's daily and 5-minute bars, the series, the learn cache),
       # in the private repository svr-net/eod, at data/eoddata, read and written through libgit2 (ofm_eod sync and
       # push). Nothing is cached anywhere else. EOD_TOKEN: a token with read and write access to svr-net/eod.
