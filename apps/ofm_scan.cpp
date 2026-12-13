@@ -68,6 +68,14 @@ std::string g(double x) {  // Python's {:g}
   std::snprintf(b, sizeof b, "%g", x);
   return b;
 }
+// An amount to two significant figures (9,587 -> 9,600): the budget runs' order size, so a day's exchange rate does
+// not make it a new amount, the learn cache's every entry learnt again (the cache is keyed on the order's size)
+double twoFigures(double x) {
+  if (!(x > 0)) return x;
+  const double p = std::pow(10.0, std::floor(std::log10(x)) - 1);
+  return std::round(x / p) * p;
+}
+
 std::string thousands(double x, int decimals = 0) {  // Python's {:,.Nf}
   char b[64];
   std::snprintf(b, sizeof b, "%.*f", decimals, std::fabs(x));
@@ -659,7 +667,7 @@ int cmdRun(const std::vector<std::string>& args) {
         env["X_NPICK"] = std::to_string(k), env["X_TRADELOG"] = "data/budget/trades-" + std::to_string(k) + ".csv";
         env["OFM_THREADS"] = threadsOf(std::min(width, slots.size()));
         std::vector<std::string> cmd = engine;
-        const auto wa = withCapital(argsM, total / k, std::to_string(k));
+        const auto wa = withCapital(argsM, twoFigures(total / k), std::to_string(k));
         cmd.insert(cmd.end(), wa.begin(), wa.end());
         for (const char* x : {"--json", "--orders"}) cmd.push_back(x), cmd.push_back(std::string("data/budget/") + (x[2] == 'j' ? "report-" : "orders-") + std::to_string(k) + ".json");
         running.emplace_back(k, spawn(cmd, env, "data/budget/report-" + std::to_string(k) + ".txt"));
@@ -1543,6 +1551,8 @@ int cmdTest() {
           "split: a share too small for one order a slot given to the others in proportion");
     std::cout << "split: the paper account's own days blended into each market's record; a share too small for its book given to the others; OK\n";
   }
+  check(twoFigures(9587) == 9600 && twoFigures(14448) == 14000 && twoFigures(735.4) == 740 && twoFigures(0) == 0 && twoFigures(73427.0 / 10) == 7300,
+        "the budget runs' order size to two figures (a day's exchange rate keeps it, and the learn cache)");
   {  // the desk's charts: only the desk's shares (an order, a held row, a position in the market's currency), the last 90
      // bars as moves from the last close, across the month files
     const fs::path cd = fs::temp_directory_path() / "ofm_scan_charts";
