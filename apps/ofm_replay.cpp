@@ -407,7 +407,11 @@ int main(int argc, char** argv) {
     }
     if (!rescanArgs.empty()) prepare(d, days[x - 1]);
     std::size_t before = sim.fillList.size();
-    run("place", bk->second, open - 15);
+    {  // the book's money, as the scan gives it the bridge (its budget): no buy beyond it
+      ojson b = bk->second;
+      b["budget"] = {{"total", total}};
+      run("place", b, open - 15);
+    }
     for (int m = open + 5; m < open + len - 10; m += 5) run("protect", ojson(), m);
     run("close", ojson(), open + len - 10);
     sim.closeSession();
