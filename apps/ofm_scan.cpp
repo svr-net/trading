@@ -437,8 +437,10 @@ bool fresh(const ojson& b, int days = 10) {
   return d.size() >= 10 && isDay(d.substr(0, 10)) && daysBetween(d.substr(0, 10), today()) <= days;
 }
 
-// The market's outlook: its final orders' expected daily return before costs (times their chance to fill, per day held,
-// over the book's slots), discounted by what the backtest delivered of its expectation lately (0 to 1).
+// The market's outlook: its final orders' expected daily return after their costs (the final list's: times their chance
+// to fill, per day held, over the book's slots), discounted by what the backtest delivered of its expectation after
+// costs lately (0 to 1; nothing where its trades lost after their costs). Before costs it carried a market whose trades
+// did not pay their costs: the UK, 13 Dec, its record -1.8% a year after costs, its outlook +0.36% a day before them.
 std::tuple<double, double, double> forwardOf(const std::string& ordersPath, const std::string& tradelogPath, const std::string& since) {
   ojson book;
   if (!tryOJson(ordersPath, book)) return {0.0, 0.0, 0.0};
@@ -447,7 +449,7 @@ std::tuple<double, double, double> forwardOf(const std::string& ordersPath, cons
   double exp = 0;
   for (const auto& o : orders) {
     const auto gv = [&](const char* k) { return o.contains(k) && o[k].is_number() ? o[k].get<double>() : 0.0; };
-    exp += (gv("expected") + gv("fill") * gv("cost")) / std::max(1.0, gv("holdDays") > 0 ? gv("holdDays") : 1.0);
+    exp += gv("expected") / std::max(1.0, gv("holdDays") > 0 ? gv("holdDays") : 1.0);
   }
   exp /= slots;
   std::vector<std::tuple<std::string, double, double>> rows;
@@ -458,11 +460,12 @@ std::tuple<double, double, double> forwardOf(const std::string& ordersPath, cons
     std::getline(in, line);
     const auto head = split(line, ',');
     const auto col = [&](const char* k) { return long(std::find(head.begin(), head.end(), k) - head.begin()); };
-    const long cd = col("date"), ce = col("expected"), cf = col("filled"), cr = col("ret");
+    const long cd = col("date"), ce = col("expected"), cf = col("filled"), cr = col("ret"), cc = col("cost");
     while (std::getline(in, line)) {
       const auto c = split(line, ',');
+      const double cost = cc < long(c.size()) ? std::atof(c[size_t(cc)].c_str()) : 0.0;  // its round trip (after costs)
       if (long(c.size()) > std::max({cd, ce, cf, cr}) && c[size_t(cd)] >= since && std::atof(c[size_t(cf)].c_str()) > 0)
-        rows.emplace_back(c[size_t(cd)], std::atof(c[size_t(cr)].c_str()), std::atof(c[size_t(ce)].c_str()));
+        rows.emplace_back(c[size_t(cd)], std::atof(c[size_t(cr)].c_str()) - cost, std::atof(c[size_t(ce)].c_str()) - cost);
     }
   }
   std::set<std::string> ds;
@@ -922,14 +925,14 @@ int cmdRun(const std::vector<std::string>& args) {
     std::snprintf(line, sizeof line, "budget:   the account's limit %s %s a day across the markets; this market's share %.0f%% (%s %s; its record before costs %+.3f%% a day shrunk)", g(daily).c_str(),
                   cur.c_str(), 100 * share, thousands(total).c_str(), mcur.c_str(), 100 * score);
     lines.push_back(line);
-    std::snprintf(line, sizeof line, "budget:   the outlook: the next session's orders %+.3f%% a day expected (before costs, times their chance to fill), of which the backtest delivered %.0f%% over the last %zu sessions (recent trades counting most): %+.3f%% a day",
+    std::snprintf(line, sizeof line, "budget:   the outlook: the next session's orders %+.3f%% a day expected (after costs, times their chance to fill), of which the backtest delivered %.0f%% after costs over the last %zu sessions (recent trades counting most): %+.3f%% a day",
                   100 * fexp, 100 * fdel, SPLIT_WINDOW, 100 * outlook);
     lines.push_back(line);
     std::vector<std::pair<std::string, double>> sorted(alloc.begin(), alloc.end());
     std::stable_sort(sorted.begin(), sorted.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
     std::string split_;
     for (std::size_t i = 0; i < sorted.size(); ++i) split_ += (i ? ", " : "") + sorted[i].first + " " + f("%.0f", 100 * sorted[i].second) + "%";
-    lines.push_back("budget:   the split that maximises the account's risk-adjusted return (half the records after costs, half the outlook, over the last " + std::to_string(SPLIT_WINDOW) +
+    lines.push_back("budget:   the split that maximises the account's risk-adjusted return (half the records and half the outlook, both after costs, over the last " + std::to_string(SPLIT_WINDOW) +
                     " sessions, the most recent counting most (half-life " + g(HALF_LIFE) + "); the markets' covariance; at most " + f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" +
                     (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") + "): " + split_);
   }
@@ -1659,7 +1662,8 @@ int cmdTest() {
   const fs::path d = fs::temp_directory_path() / "ofm_scan_test";
   fs::create_directories(d);
   writeFile(d / "o.json", R"({"slots": 2, "orders": [{"expected": 0.006, "holdDays": 3}, {"expected": 0.002, "holdDays": 2}]})");
-  writeFile(d / "t.csv", "date,ticker,expected,filled,ret\n2026-01-02,A,0.01,1,0.004\n2026-01-03,B,0.01,1,0.001\n2026-01-03,C,0.02,0,0\n2025-01-01,D,0.01,1,0.05\n");
+  // the trades after their costs (cost: each one's round trip)
+  writeFile(d / "t.csv", "date,ticker,expected,filled,ret,cost\n2026-01-02,A,0.012,1,0.006,0.002\n2026-01-03,B,0.011,1,0.002,0.001\n2026-01-03,C,0.02,0,0,0.001\n2025-01-01,D,0.01,1,0.05,0\n");
   const auto [out, exp, dl] = forwardOf((d / "o.json").string(), (d / "t.csv").string(), "2026-01-01");
   const double wa = std::pow(0.5, 1 / HALF_LIFE), want = (wa * 0.004 + 0.001) / (wa * 0.01 + 0.01);
   check(std::fabs(exp - (0.002 + 0.001) / 2) < 1e-12 && std::fabs(dl - want) < 1e-12 && std::fabs(out - exp * want) < 1e-12, "the outlook's arithmetic");
