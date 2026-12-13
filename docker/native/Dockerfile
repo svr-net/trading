@@ -39,8 +39,8 @@ FROM alpine:${ALPINE} AS tools
 RUN --mount=type=secret,id=ca,required=false \
     if [ -f /run/secrets/ca ]; then cat /run/secrets/ca >> /etc/ssl/certs/ca-certificates.crt; fi \
  && apk add --no-cache libgit2 libcurl zlib libstdc++ ca-certificates
-COPY --from=build /src/build/ofm_strategy /src/build/ofm_eod /src/build/ofm_scan /src/build/ofm_replay /src/build/ofm_events /usr/local/bin/
+COPY --from=build /src/build/ofm_strategy /src/build/ofm_eod /src/build/ofm_scan /src/build/ofm_replay /usr/local/bin/
 WORKDIR /work
 
 FROM scratch AS out
-COPY --from=build /src/build/ofm_strategy /src/build/ofm_eod /src/build/ofm_scan /src/build/ofm_replay /src/build/ofm_events /
+COPY --from=build /src/build/ofm_strategy /src/build/ofm_eod /src/build/ofm_scan /src/build/ofm_replay /
