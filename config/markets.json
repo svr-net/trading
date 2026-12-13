@@ -22,11 +22,7 @@
       "shadows": [],
       "budget": {
         "fit_costs": false,
-        "total": 100000,
-        "slots": [
-          5,
-          10
-        ]
+        "total": 100000
       }
     },
     "EU": {
@@ -51,11 +47,7 @@
       "shadows": [],
       "budget": {
         "fit_costs": false,
-        "total": 100000,
-        "slots": [
-          5,
-          10
-        ]
+        "total": 100000
       }
     },
     "US": {
@@ -79,11 +71,7 @@
       "shadows": [],
       "budget": {
         "fit_costs": false,
-        "total": 100000,
-        "slots": [
-          5,
-          10
-        ]
+        "total": 100000
       }
     },
     "APAC": {
@@ -103,11 +91,7 @@
       "shadows": [],
       "budget": {
         "fit_costs": false,
-        "total": 100000,
-        "slots": [
-          5,
-          10
-        ]
+        "total": 100000
       }
     },
     "INDEX": {
@@ -131,11 +115,7 @@
       "shadows": [],
       "budget": {
         "fit_costs": false,
-        "total": 100000,
-        "slots": [
-          3,
-          5
-        ]
+        "total": 100000
       }
     }
   },

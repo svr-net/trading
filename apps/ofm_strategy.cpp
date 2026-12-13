@@ -73,6 +73,7 @@ struct Options {
   std::string books;        // --books DIR: every evening's book of the backtest, DIR/<date>.json (the replay's)
   std::map<std::string, double> params;
   double capital = 5000, advShare = 0.01, minOrder = 500;
+  double money = 0;  // --money: the market's money for the book: its number of orders learnt each evening (0: --slots)
   std::size_t slots = 5, roll = 5;
   bool tiered = false, list = false;
   unsigned seed = 7;
@@ -101,6 +102,7 @@ Options parse(int argc, char** argv) {
       if (e == std::string::npos) usage("--param takes name=value");
       o.params[v.substr(0, e)] = std::atof(v.c_str() + e + 1);
     } else if (a == "--capital") o.capital = std::atof(next().c_str());
+    else if (a == "--money") o.money = std::atof(next().c_str());
     else if (a == "--slots") o.slots = std::size_t(std::max(1, std::atoi(next().c_str())));
     else if (a == "--stamp-free") o.stampFree = next();
     else if (a == "--venues") o.venues = next();
@@ -402,6 +404,7 @@ struct Row {  // an order of the backtest
   bool filled = false, closed = false, stopped = false;
   std::size_t since = 0, days = 0;
   double trip = 0;   // netrec: its round trip at the broker, charged in the record (as a part of the slot)
+  double w = 0;      // its part of the money (1 / the book's number of orders the evening it was decided)
   double frac = 1;   // netrec: the part of the slot its order fills (at most advShare of the share's traded value)
 };
 
@@ -775,9 +778,9 @@ int main(int argc, char** argv) {
   // The part of an order the opening auction fills: at most what the session's opening 5-minute bar traded (a thin
   // share's opening print is often a few shares at the day's extreme: an order of thousands does not fill there; the
   // replay's rule, ofm_replay); unknown: whole.
-  const auto auctionPart = [&](std::size_t q, std::size_t i) {
-    const double v = d.V5.empty() ? kNaN : d.V5[q * N + i];
-    return std::isfinite(v) && o.capital > 0 ? std::min(1.0, v / unit / o.capital) : 1.0;
+  const auto auctionPart = [&](std::size_t q, std::size_t i, double amount = 0) {
+    const double v = d.V5.empty() ? kNaN : d.V5[q * N + i], a = amount > 0 ? amount : o.capital;
+    return std::isfinite(v) && a > 0 ? std::min(1.0, v / unit / a) : 1.0;
   };
   // A share's learner is an actor of its own: its scratch (the grid's sums, kept from one decision to the next) and
   // the share's own days, read only; it writes nothing another share reads, so every share learns at once (below,
@@ -1053,17 +1056,20 @@ int main(int argc, char** argv) {
   mc.paths = std::max<std::size_t>(20, std::size_t(P["mcpaths"])), mc.horizon = holdN;
   mc.block = std::max<std::size_t>(1, std::size_t(P["mcblock"])), mc.window = std::max<std::size_t>(60, std::size_t(P["mcwindow"]));
   mc.seed = std::uint64_t(P["mcseed"]);
+  // --money: the book's number of orders learnt each evening, so an order's amount: the money over it (else --capital)
+  std::vector<std::size_t> countAt(T, 0);
+  const auto amountAt = [&](std::size_t t) { return o.money > 0 && countAt[t] ? o.money / double(countAt[t]) : o.capital; };
   // A share's round trip at the broker for its order at day t, as a fraction of the order (the final orders' costs).
   const auto tripOf = [&](std::size_t t, std::size_t i) {
-    const double v = d.value[t * N + i], c = d.Cf[t * N + i];
-    const double amount = !(std::isfinite(v) && v > 0) ? o.capital : std::min(o.capital, o.advShare * v);
+    const double v = d.value[t * N + i], c = d.Cf[t * N + i], each = amountAt(t);
+    const double amount = !(std::isfinite(v) && v > 0) ? each : std::min(each, o.advShare * v);
     return c > 0 ? costs.roundTrip(amount, d.tickers[i], c / unit) : 0.0;
   };
   // The part of a slot a trade really fills: its order is at most advShare of the share's traded value (a share that
   // barely trades takes a small order), so its result and its costs count for that part of the slot only (netrec).
   const auto fracOf = [&](std::size_t t, std::size_t i) {
-    const double v = d.value[t * N + i];
-    return !(std::isfinite(v) && v > 0) || !(o.capital > 0) ? 1.0 : std::min(1.0, o.advShare * v / o.capital);
+    const double v = d.value[t * N + i], each = amountAt(t);
+    return !(std::isfinite(v) && v > 0) || !(each > 0) ? 1.0 : std::min(1.0, o.advShare * v / each);
   };
   std::size_t mcChosen = 0, mcFromTop = 0;  // the simulation's picks, and how many of them the strategy's own top k held too
   strat::DiffNet net;
@@ -1223,9 +1229,21 @@ int main(int argc, char** argv) {
           // 3: the raw returns (the market's move in); 4: alike on average (average linkage)
           group = P["groups"] >= 2 ? strat::groupsAlike(rets, P["groups"] != 3, P["groups"] == 4) : strat::groupsOf(rets, std::min(k, cand.size()));
         }
-        // greedy: the first k are the book (mcgrow: as many as raise its value)
-        const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"], group, P["mcgrow"] > 0);
-        for (std::size_t q : ch) simBook.push_back(cand[q]);
+        if (o.money > 0) {  // the number of orders learnt with the book: the money split evenly over them, each at its size's cost
+          const auto sizeOf = [&](std::size_t j, std::size_t m) {
+            const std::size_t i = cand[j];
+            const double each = o.money / double(m), price = d.Cf[t * N + i] / unit, v = d.value[t * N + i];
+            const double amount = std::isfinite(v) && v > 0 ? std::min(each, o.advShare * v) : each;  // at most what it trades
+            return std::pair<double, double>{amount, amount >= price && amount >= o.minOrder ? amount / each : 0.0};
+          };
+          const auto costOf = [&](std::size_t j, double amount) { return costs.roundTrip(amount, d.tickers[cand[j]], d.Cf[t * N + cand[j]] / unit); };
+          const auto mcc = strat::mcChooseCount(rr, ords, mc.paths, P["mcesl"], group, sizeOf, costOf);
+          for (std::size_t q = 0; q < mcc.count; ++q) simBook.push_back(cand[mcc.order[q]]);
+          countAt[t] = mcc.count;
+        } else {  // greedy: the first k are the book (mcgrow: as many as raise its value)
+          const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"], group, P["mcgrow"] > 0);
+          for (std::size_t q : ch) simBook.push_back(cand[q]);
+        }
       }
       for (std::size_t i : simBook) {
         const auto at = std::find_if(c.begin(), c.end(), [&](const auto& x) { return x.second == i; });
@@ -1291,7 +1309,7 @@ int main(int argc, char** argv) {
       const std::size_t i = target[rank];
       Order x{i, rank, d.Cf[L * N + i], 0, 0, learnt.expected(rank), 0, 0, 0};
       x.limit = tradeLv(L, i)[3];
-      x.value = std::min(o.capital, o.advShare * d.value[L * N + i]);
+      x.value = std::min(amountAt(L), o.advShare * d.value[L * N + i]);
       if (!(x.value >= o.minOrder)) continue;
       orders.push_back(x);
     }
@@ -1361,8 +1379,8 @@ int main(int argc, char** argv) {
       if (inTarget.count(i)) continue;
       Order x{i, r, d.Cf[L * N + i], 0, 0, 0, 0, 0, 0};
       x.limit = tradeLv(L, i)[3];
-      x.value = std::min(o.capital, o.advShare * d.value[L * N + i]);
-      if (!(x.value >= o.minOrder) || !(x.limit > 0) || (o.capital > 0 && x.limit / unit > o.capital)) continue;
+      x.value = std::min(amountAt(L), o.advShare * d.value[L * N + i]);
+      if (!(x.value >= o.minOrder) || !(x.limit > 0) || (amountAt(L) > 0 && x.limit / unit > amountAt(L))) continue;
       x.cost = costs.roundTrip(x.value, d.tickers[i], x.close / unit);
       x.pr = tradeProbs(L, i, x.cost);
       x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
@@ -1377,7 +1395,7 @@ int main(int argc, char** argv) {
   const auto writeBook = [&](const Book& bk, std::size_t L, const std::string& path) {
     std::ofstream f(path);
     const double holdDays = double(mc.horizon);
-    f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << (P["mcgrow"] > 0 ? std::max(k, target.size()) : k) << ",\"book\":\"hold\",\"days\":" << holdN << ",\"orders\":[";
+    f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << (o.money > 0 ? countAt[L] : P["mcgrow"] > 0 ? std::max(k, target.size()) : k) << ",\"book\":\"hold\",\"days\":" << holdN << ",\"orders\":[";
     const auto writeOrder = [&](std::size_t q, const Order& x) {
       const double ifFilled = std::isfinite(x.fill) && x.fill > 0 ? x.net / x.fill : x.net;  // its return once bought
       f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"close\":" << jnum(x.close) << ",\"entry\":\"open\",\"entryDay\":" << (tradeLv(L, x.i)[4] > 0 ? "true" : "false") << ",\"open\":true,\"limit\":" << jnum(x.limit)
@@ -1440,7 +1458,7 @@ int main(int argc, char** argv) {
       }
       if (!out && c.left <= 1) X = Cj > 0 ? Cj : c.mark, out = true;
       if (out) {
-        day += (X / c.mark - 1) * r.frac;
+        day += (X / c.mark - 1) * r.frac * r.w;
         r.exit = X, r.ret = X / r.entry - 1, r.closed = true, r.stopped = hit, r.days = u - r.since;
         if (hit) ++nStopsDay;
         else if (c.tk > 0 && X >= c.tk) ++nTakes;
@@ -1448,16 +1466,20 @@ int main(int argc, char** argv) {
         it = carry.erase(it);
         continue;
       }
-      if (Cj > 0) day += (Cj / c.mark - 1) * r.frac, c.mark = Cj;
+      if (Cj > 0) day += (Cj / c.mark - 1) * r.frac * r.w, c.mark = Cj;
       --c.left, ++it;
     }
-    // the book's orders: k slots less those held (mcgrow: every order the simulation chose, the held ones aside)
-    std::size_t free = P["mcgrow"] > 0 ? target.size() : k > carry.size() ? k - carry.size() : 0;
-    for (std::size_t rank = 0; rank < target.size() && free > 0; ++rank) {
+    // the book's orders: each its part of the money (1/k; --money: 1 / the evening's learnt count), into the money the
+    // held ones leave (mcgrow: every order the simulation chose, the held ones aside)
+    const double wNew = o.money > 0 ? (countAt[t] ? 1.0 / double(countAt[t]) : 0.0) : 1.0 / double(k);
+    double free = P["mcgrow"] > 0 ? double(target.size()) * wNew : 1.0;
+    if (!(P["mcgrow"] > 0))
+      for (const auto& [ci, cc] : carry) free -= rows[cc.row].w;
+    for (std::size_t rank = 0; rank < target.size() && wNew > 0 && free >= wNew - 1e-9; ++rank) {
       const std::size_t i = target[rank];
       if (carry.count(i)) continue;
       Row r;
-      r.t = t, r.i = i, r.rank = rank, r.expected = learnt.expected(rank);
+      r.t = t, r.i = i, r.rank = rank, r.expected = learnt.expected(rank), r.w = wNew;
       r.limit = tradeLv(t, i)[3];
       const bool dayEntry = tradeLv(t, i)[4] > 0;
       r.take = takeOf(t, i), r.stop = stopOf(t, i), r.close = d.Cf[t * N + i], r.sigma = d.sigma[t * N + i], r.dayEntry = dayEntry;
@@ -1483,9 +1505,9 @@ int main(int argc, char** argv) {
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
         r.frac = fracOf(t, i);
-        if (E == O) r.frac = std::min(r.frac, auctionPart(u, i));  // bought in the auction: at most what it traded
+        if (E == O) r.frac = std::min(r.frac, auctionPart(u, i, amountAt(t)));  // bought in the auction: at most what it traded
         r.trip = tripOf(t, i) * r.frac;
-        --free;
+        free -= wNew;
         {  // under its bracket, fixed from the decision's close when the order is made (the very prices the bridge places):
           // sold at the first level touched, else at the close of its last session. A day that touched both counts the stop
           // (a daily bar does not say which came first). A stop the open is already through sells at the open (its slip).
@@ -1509,10 +1531,10 @@ int main(int argc, char** argv) {
           const bool tHit = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (Hi2 && d.H[u * N + i] >= tk && valueOver(u, i, tk) >= o.capital));
           const bool sHit = sl > 0 && Lo > 0 && Lo <= sl;
           if (hz > 1 && !tHit && !sHit && C > 0) {
-            day += (C / E - 1) * r.frac, dayCost += r.trip;
+            day += (C / E - 1) * r.frac * r.w, dayCost += r.trip * r.w;
             carry[i] = Carry{rows.size(), tk, sl, C, hz - 1};
           } else {
-            day += ret * r.frac, dayCost += r.trip;
+            day += ret * r.frac * r.w, dayCost += r.trip * r.w;
             r.exit = E * (1 + ret), r.ret = ret, r.closed = true, r.days = 0;
             done.push_back(rows.size());
           }
@@ -1520,7 +1542,7 @@ int main(int argc, char** argv) {
       }
       rows.push_back(r);
     }
-    daily.push_back((day - dayCost) / double(k));
+    daily.push_back(day - dayCost);
     dailyDays.push_back(d.days[u]);
     for (std::size_t x : done) learnt.add(rows[x]);
   }
@@ -1715,7 +1737,7 @@ int main(int argc, char** argv) {
     std::size_t stocks = 0;
     for (std::size_t i = 0; i < N; ++i) stocks += in[L * N + i] != 0;
     f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"about\":" << jstr(strategy->about()) << ",\"backend\":" << jstr(backendName)
-      << ",\"asOf\":" << jstr(d.days[L]) << ",\"decided\":" << jstr(d.days[decided]) << ",\"stocks\":" << stocks << ",\"book\":\"hold\",\"slots\":" << (P["mcgrow"] > 0 ? std::max(k, target.size()) : k) << ",\"days\":" << holdN
+      << ",\"asOf\":" << jstr(d.days[L]) << ",\"decided\":" << jstr(d.days[decided]) << ",\"stocks\":" << stocks << ",\"book\":\"hold\",\"slots\":" << (o.money > 0 ? countAt[L] : P["mcgrow"] > 0 ? std::max(k, target.size()) : k) << ",\"days\":" << holdN
       << ",\"costs\":{\"broker\":\"IBKR\",\"market\":" << jstr(M) << ",\"net\":true,\"atEnd\":true,\"capital\":" << jnum(o.capital) << ",\"stamp\":" << (uk ? "0.005" : "0")
       << ",\"stampFree\":" << costs.stampFree.size() << ",\"venues\":" << (costs.venue.empty() ? "false" : "true") << "}";
     f << ",\"params\":{";  // every parameter the model ran with (the page's parameters panel)

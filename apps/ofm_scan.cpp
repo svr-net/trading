@@ -651,8 +651,19 @@ int cmdRun(const std::vector<std::string>& args) {
   // ------------------------------------------------------------------ the budget
   const ojson& b = mk["budget"];
   double total = b.value("total", 0.0);
+  // The number of orders: learnt by the engine each evening (no budget.slots: --money, the market's money split evenly
+  // over the count that gives the book the most value, each order at its size's cost), its trades learnt at the size
+  // of the count last published (the store's orders file; one run); else each listed count run, chosen walk-forward.
+  const bool learnt = !b.contains("slots");
   std::vector<int> slots;
-  for (const auto& k : b.value("slots", ojson::array({2, 3, 5, 10})))
+  if (learnt) {
+    ojson pb;
+    int prev = 0;
+    if (tryOJson("data/eoddata/orders/" + market + ".json", pb)) prev = pb.contains("budget") ? pb["budget"].value("trades", 0) : 0;
+    if (prev <= 0 && pb.is_object()) prev = pb.value("slots", 0);
+    slots.push_back(std::max(1, prev));
+  }
+  for (const auto& k : b.value("slots", ojson::array()))
     if (k.get<int>() > 0) slots.push_back(k.get<int>());
   std::sort(slots.begin(), slots.end());
   slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
@@ -725,6 +736,7 @@ int cmdRun(const std::vector<std::string>& args) {
         std::vector<std::string> cmd = engine;
         const auto wa = withCapital(argsM, twoFigures(total / k), std::to_string(k));
         cmd.insert(cmd.end(), wa.begin(), wa.end());
+        if (learnt) cmd.push_back("--money"), cmd.push_back(g(total));
         for (const char* x : {"--json", "--orders"}) cmd.push_back(x), cmd.push_back(std::string("data/budget/") + (x[2] == 'j' ? "report-" : "orders-") + std::to_string(k) + ".json");
         if (replayOn) {  // each evening's book, for the replay
           const std::string bk = "data/budget/books-" + std::to_string(k);
@@ -750,8 +762,8 @@ int cmdRun(const std::vector<std::string>& args) {
     std::vector<std::pair<int, Proc>> rp;
     for (int k : slots) {
       const std::string K = std::to_string(k);
-      rp.emplace_back(k, spawn({replayBin, "--market", market, "--books", "data/budget/books-" + K, "--intraday", intraday, "--csv", csvPath, "--capital", g(twoFigures(total / k)), "--slots",
-                                K, "--out", "data/budget/replay-" + K + ".csv"},
+      rp.emplace_back(k, spawn({replayBin, "--market", market, "--books", "data/budget/books-" + K, "--intraday", intraday, "--csv", csvPath, "--capital", g(learnt ? total : twoFigures(total / k)), "--slots",
+                                learnt ? "1" : K, "--out", "data/budget/replay-" + K + ".csv"},
                                {}, "data/budget/replay-" + K + ".txt"));
     }
     for (auto& [k, p] : rp) {
@@ -909,7 +921,7 @@ int cmdRun(const std::vector<std::string>& args) {
                     (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") + "): " + split_);
   }
   // A book no larger than the money allows: each order at least the smallest, else fewer and larger positions.
-  if (total > 0 && total / nxt < MIN_ORDER) {
+  if (!learnt && total > 0 && total / nxt < MIN_ORDER) {
     const int fit = int(total / MIN_ORDER);
     lines.push_back("budget:   " + std::to_string(nxt) + " trades of " + thousands(total / nxt) + " would each be under the smallest order (" + thousands(MIN_ORDER) + "): " +
                     (fit ? std::to_string(fit) + " of " + thousands(total / fit) + " instead" : std::string("no orders")));
@@ -937,6 +949,7 @@ int cmdRun(const std::vector<std::string>& args) {
         std::vector<std::string> cmd = engine;
         const auto wa = withCapital(finalArgs, total / kk, "final-" + Kk);
         cmd.insert(cmd.end(), wa.begin(), wa.end());
+        if (learnt) cmd.push_back("--money"), cmd.push_back(g(total));
         cmd.insert(cmd.end(), {"--json", "data/budget/final-" + Kk + ".json", "--orders", "data/budget/final-orders-" + Kk + ".json", "--net", "data/budget/net-" + Kk + ".bin"});
         running.emplace_back(kk, spawn(cmd, env, "data/budget/final-" + Kk + ".txt"));
       }
@@ -954,7 +967,7 @@ int cmdRun(const std::vector<std::string>& args) {
     return out;
   };
   if (total > 0) {
-    const bool fit = b.value("fit_costs", true);
+    const bool fit = !learnt && b.value("fit_costs", true);
     std::vector<int> tries{nxt};
     for (int kk = nxt; fit && kk > 1;) tries.push_back(kk = (kk + 1) / 2 == kk ? kk - 1 : (kk + 1) / 2);
     int best = nxt;
@@ -982,10 +995,18 @@ int cmdRun(const std::vector<std::string>& args) {
     fs::copy_file("data/budget/final-" + Kb + ".json", "data/budget/report-" + Kb + ".json", fs::copy_options::overwrite_existing);
     fs::copy_file("data/budget/final-orders-" + Kb + ".json", "data/budget/orders-" + Kb + ".json", fs::copy_options::overwrite_existing);
     fs::copy_file("data/budget/final-" + Kb + ".txt", "data/budget/report-" + Kb + ".txt", fs::copy_options::overwrite_existing);
-    if (publish) writeRescan(withCapital(finalArgs, total / nxt, "final-" + Kb), "data/budget/net-" + Kb + ".bin", nxt);
+    if (publish) {
+      auto ra = withCapital(finalArgs, total / nxt, "final-" + Kb);
+      if (learnt) ra.push_back("--money"), ra.push_back(g(total));
+      writeRescan(ra, "data/budget/net-" + Kb + ".bin", nxt);
+    }
   }
-  lines.push_back("budget:   next session: " + std::to_string(nxt) + " trades of " + thousands(total / nxt) + (total <= 0 ? " (no orders: no positive record)" : "") + (paper ? " (paper account)" : ""));
-  const std::string K = std::to_string(nxt);
+  const std::string K = std::to_string(nxt);  // the run whose orders are the book (its files)
+  // the book's number of orders: the run's count, or the one the engine learnt for the next session
+  int trades = nxt;
+  if (ojson fb; learnt && total > 0 && tryOJson("data/budget/orders-" + K + ".json", fb)) trades = std::max(1, fb.value("slots", nxt));
+  lines.push_back("budget:   next session: " + std::to_string(trades) + " trades of " + thousands(total / trades) + (learnt ? " (the number learnt)" : "") +
+                  (total <= 0 ? " (no orders: no positive record)" : "") + (paper ? " (paper account)" : ""));
   fs::copy_file("data/budget/report-" + K + ".json", "report/ofm.json", fs::copy_options::overwrite_existing);
   {
     std::string t;
@@ -1032,7 +1053,7 @@ int cmdRun(const std::vector<std::string>& args) {
     }
   }
   const int made = book.contains("orders") ? int(book["orders"].size()) : 0;
-  const int split = std::max(1, std::min(nxt, made));
+  const int split = std::max(1, std::min(trades, made));
   for (const char* list : {"orders", "watch"})  // the watchlist's buys take a slot's amount as the orders' do
     if (book.contains(list))
       for (auto& o : book[list]) {
@@ -1052,19 +1073,19 @@ int cmdRun(const std::vector<std::string>& args) {
   const ojson expectedJ{{"daily", ed}, {"yearly", ey}, {"ordersPerDay", opd}, {"filled", fr}, {"lastYearDaily", ed1}, {"lastYearYearly", ey1}};
   writeFile("report/budget.json", ojson{{"market", market}, {"date", days.empty() ? "" : days.back()}, {"score", score}, {"share", share}, {"allocation", al}, {"record", rec},
                                         {"forward", {{"outlook", outlook}, {"expectedDaily", fexp}, {"delivered", fdel}}}, {"total", total}, {"currency", mcur}, {"slots", slotsJ},
-                                        {"next", nxt}, {"amount", total / nxt}, {"chosen", chosen}, {"annual", annual}, {"auto", {{"annual", aAll}, {"sharpe", shAll}}},
+                                        {"next", trades}, {"amount", total / trades}, {"chosen", chosen}, {"annual", annual}, {"auto", {{"annual", aAll}, {"sharpe", shAll}}},
                                         {"expected", expectedJ}}
                                       .dump(1));
   ojson rj;
   if (tryOJson("report/ofm.json", rj)) {  // the page's report carries the expected return, the budget and the edge
     rj["expected"] = expectedJ;
-    rj["budget"] = {{"total", total}, {"trades", nxt}, {"amount", total / nxt}, {"share", share}, {"currency", mcur}};
+    rj["budget"] = {{"total", total}, {"trades", trades}, {"amount", total / trades}, {"share", share}, {"currency", mcur}};
     rj["orders"] = deskOrders(rj.value("orders", ojson::array()), book.value("orders", ojson::array()), total);
     writeFile("report/ofm.json", rj.dump());
   }
-  std::cout << "strategies: " << market << " live " << s["name"].get<std::string>() << " (budget " << g(total) << ", " << nxt << " trades of " << g(total / nxt) << "): " << describe << "\n";
+  std::cout << "strategies: " << market << " live " << s["name"].get<std::string>() << " (budget " << g(total) << ", " << trades << " trades of " << g(total / trades) << "): " << describe << "\n";
   std::cout << readFile("report/ofm.txt");
-  index["strategies"].push_back(entry({{"budget", {{"total", total}, {"trades", nxt}, {"amount", total / nxt}}}}));
+  index["strategies"].push_back(entry({{"budget", {{"total", total}, {"trades", trades}, {"amount", total / trades}}}}));
   writeFile("report/strategies.json", index.dump(1));
   return 0;
 }
