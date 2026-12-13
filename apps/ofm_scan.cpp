@@ -555,6 +555,15 @@ void writeRescan(std::vector<std::string> args, const std::string& net, int slot
   writeFile((dir / "args.json").string(), ojson(args).dump());
 }
 
+// The 5-minute checks' engine arguments: the evening's whole model (the engine's own arguments: its back end and every
+// learnt parameter), then the run's (its costs, its money, its files). The checks rescan with the model that chose the
+// book: without the parameters they ran another model (its defaults) against the book every 5 minutes (until 13 Dec).
+std::vector<std::string> checksArgs(const std::vector<std::string>& engine, const std::vector<std::string>& run) {
+  std::vector<std::string> a(engine.size() > 1 ? engine.begin() + 1 : engine.end(), engine.end());
+  a.insert(a.end(), run.begin(), run.end());
+  return a;
+}
+
 int cmdRun(const std::vector<std::string>& args) {
   std::vector<std::string> mine, model;
   bool after = false;
@@ -749,6 +758,8 @@ int cmdRun(const std::vector<std::string>& args) {
       // the checks' engine arguments: the budget run's, its files' paths absolute (the checks run in their own folders)
       std::vector<std::string> ra = withCapital(argsM, twoFigures(total / k), K);
       if (learnt) ra.push_back("--money"), ra.push_back(g(total));
+      ra.push_back("--slots"), ra.push_back(K);  // as the run's (its X_NPICK), as the live checks' (writeRescan)
+      ra = checksArgs(engine, ra);
       for (std::size_t q = 0; q + 1 < ra.size(); ++q)
         if (ra[q] == "--csv") ra.erase(ra.begin() + long(q), ra.begin() + long(q) + 2), --q;
         else if (ra[q] == "--venues" || ra[q] == "--stamp-free" || ra[q] == "--spreads") ra[q + 1] = fs::absolute(ra[q + 1]).string();
@@ -1010,7 +1021,7 @@ int cmdRun(const std::vector<std::string>& args) {
     if (publish) {
       auto ra = withCapital(finalArgs, total / nxt, "final-" + Kb);
       if (learnt) ra.push_back("--money"), ra.push_back(g(total));
-      writeRescan(ra, "data/budget/net-" + Kb + ".bin", nxt);
+      writeRescan(checksArgs(engine, ra), "data/budget/net-" + Kb + ".bin", nxt);
     }
   }
   const std::string K = std::to_string(nxt);  // the run whose orders are the book (its files)
@@ -1626,6 +1637,11 @@ int cmdTest() {
   const auto check = [](bool ok, const std::string& what) {
     if (!ok) die("test: " + what);
   };
+  {  // the checks run the evening's model: its parameters and back end, then the run's arguments
+    const auto a = checksArgs({"ofm_strategy", "--backend", "threads", "--param", "hold=2", "--param", "groups=4"}, {"--costs", "UK", "--capital", "2683"});
+    const std::vector<std::string> want{"--backend", "threads", "--param", "hold=2", "--param", "groups=4", "--costs", "UK", "--capital", "2683"};
+    check(a == want, "the checks' arguments are not the evening's model");
+  }
   auto w = allocate(rec, 0.5, 0, 60, 250);
   double sum = 0, mx = 0;
   for (const auto& [m, v] : w) sum += v, mx = std::max(mx, v);
