@@ -97,6 +97,11 @@ int main() {
   ::setenv("CAPITAL", "5000", 1);
   const auto o = bridge::book::orders("UK");
   check(o["orders"][0]["quantity"] == 1428 && o["orders"][1]["quantity"] == 833 && o["orders"][2]["quantity"] == 0 && o["market"] == "UK" && o["capital"] == 5000.0, o.dump());
+  // the markets' shares over the whole: each book's money and amounts scaled so that together they are the whole
+  const auto bk = nlohmann::ordered_json::parse(R"({"budget":{"total":20000,"amount":4000,"share":0.5},"orders":[{"capital":4000}],"watch":[{"capital":3000}]})");
+  const auto sc = bridge::book::withinAccount(bk, 1.25), same = bridge::book::withinAccount(bk, 0.9);
+  check(sc["budget"]["total"] == 16000.0 && sc["budget"]["share"] == 0.4 && sc["orders"][0]["capital"] == 3200.0 && sc["watch"][0]["capital"] == 2400.0 && same == bk,
+        "the markets' shares over the whole scaled to it, at or under it the book as it is");
   fs::remove_all(root);
-  std::cout << "mirror: the state's files, a snapshot restored only inside the folder, data files into the store, a reset archived in the store first; book: history by day and market, share counts; OK\n";
+  std::cout << "mirror: the state's files, a snapshot restored only inside the folder, data files into the store, a reset archived in the store first; book: history by day and market, share counts, the markets together never over the account; OK\n";
 }

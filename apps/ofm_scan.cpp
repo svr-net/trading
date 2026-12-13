@@ -6,7 +6,7 @@
 //       model run once for each book size k (T/k each, in waves the memory holds), each day the k whose year before was
 //       best (walk-forward; with --intraday each run's record the replay's: its books traded by the bridge's own code
 //       on the market's 5-minute bars, the engine's own days only where a session had no bars), the market's share of the account's limit (the split that maximises the account's
-//       risk-adjusted return over the markets' records after costs and their outlook), a book no larger than the money
+//       risk-adjusted return over the markets' records after costs), a book no larger than the money
 //       allows, the final orders at the amount the bridge places. Writes report/ofm.json, report/ofm.txt,
 //       report/budget.json, report/strategies.json and, with --publish-orders, the bridge's orders to
 //       data/eoddata/orders/<MARKET>.json and the bridge's 5-minute rescans' inputs (OFM_LEARN_CACHE/rescan).
@@ -142,11 +142,11 @@ std::vector<double> solve(std::vector<std::vector<double>> m, std::vector<double
 using Record = std::map<std::string, double>;  // date -> the day's result
 
 // The account's limit split over the markets to maximise its risk-adjusted return: each market's record gives its
-// shrunk mean (half of it the outlook, where given) and the covariance, shrunk halfway to its diagonal; the
+// shrunk mean and the covariance, shrunk halfway to its diagonal; the
 // mean-variance weights, none negative, adding up to the whole, none over the cap; on paper each at least the floor
 // (floors: a market's own floor, where given, in place of floor_).
-std::map<std::string, double> allocate(const std::map<std::string, Record>& records, double cap = 0.5, double floor_ = 0.0, const std::map<std::string, double>* forward = nullptr,
-                                       double blend = 0.5, double halfLife = HALF_LIFE, std::size_t window = SPLIT_WINDOW,
+std::map<std::string, double> allocate(const std::map<std::string, Record>& records, double cap = 0.5, double floor_ = 0.0, double halfLife = HALF_LIFE,
+                                       std::size_t window = SPLIT_WINDOW,
                                        const std::map<std::string, double>* floors = nullptr) {
   const auto floorOf = [&](const std::string& m) { return floors && floors->count(m) ? floors->at(m) : floor_; };
   std::vector<std::string> names;
@@ -166,10 +166,7 @@ std::map<std::string, double> allocate(const std::map<std::string, Record>& reco
   }
   const std::size_t n = dates.size();
   std::map<std::string, double> mu, mean, w;
-  for (const auto& m : names) {
-    mu[m] = shrunk(x[m], halfLife);
-    if (forward && forward->count(m)) mu[m] = (1 - blend) * mu[m] + blend * forward->at(m);
-  }
+  for (const auto& m : names) mu[m] = shrunk(x[m], halfLife);
   const auto ew = ewWeights(n, halfLife);
   double sw = 0;
   for (double e : ew) sw += e;
@@ -435,48 +432,6 @@ std::map<std::string, ojson> publishedBudgets(const ojson& config) {
 bool fresh(const ojson& b, int days = 10) {
   const std::string d = b.value("date", std::string());
   return d.size() >= 10 && isDay(d.substr(0, 10)) && daysBetween(d.substr(0, 10), today()) <= days;
-}
-
-// The market's outlook: its final orders' expected daily return after their costs (the final list's: times their chance
-// to fill, per day held, over the book's slots), discounted by what the backtest delivered of its expectation after
-// costs lately (0 to 1; nothing where its trades lost after their costs). Before costs it carried a market whose trades
-// did not pay their costs: the UK, 13 Dec, its record -1.8% a year after costs, its outlook +0.36% a day before them.
-std::tuple<double, double, double> forwardOf(const std::string& ordersPath, const std::string& tradelogPath, const std::string& since) {
-  ojson book;
-  if (!tryOJson(ordersPath, book)) return {0.0, 0.0, 0.0};
-  const auto& orders = book.contains("orders") ? book["orders"] : ojson::array();
-  const double slots = std::max(1.0, double(book.value("slots", 0) ? book.value("slots", 0) : (orders.empty() ? 1 : int(orders.size()))));
-  double exp = 0;
-  for (const auto& o : orders) {
-    const auto gv = [&](const char* k) { return o.contains(k) && o[k].is_number() ? o[k].get<double>() : 0.0; };
-    exp += gv("expected") / std::max(1.0, gv("holdDays") > 0 ? gv("holdDays") : 1.0);
-  }
-  exp /= slots;
-  std::vector<std::tuple<std::string, double, double>> rows;
-  std::string text;
-  if (tryRead(tradelogPath, text)) {
-    std::istringstream in(text);
-    std::string line;
-    std::getline(in, line);
-    const auto head = split(line, ',');
-    const auto col = [&](const char* k) { return long(std::find(head.begin(), head.end(), k) - head.begin()); };
-    const long cd = col("date"), ce = col("expected"), cf = col("filled"), cr = col("ret"), cc = col("cost");
-    while (std::getline(in, line)) {
-      const auto c = split(line, ',');
-      const double cost = cc < long(c.size()) ? std::atof(c[size_t(cc)].c_str()) : 0.0;  // its round trip (after costs)
-      if (long(c.size()) > std::max({cd, ce, cf, cr}) && c[size_t(cd)] >= since && std::atof(c[size_t(cf)].c_str()) > 0)
-        rows.emplace_back(c[size_t(cd)], std::atof(c[size_t(cr)].c_str()) - cost, std::atof(c[size_t(ce)].c_str()) - cost);
-    }
-  }
-  std::set<std::string> ds;
-  for (const auto& r : rows) ds.insert(std::get<0>(r));
-  std::map<std::string, double> age;
-  std::size_t k = 0;
-  for (const auto& d : ds) age[d] = double(ds.size() - 1 - k++);
-  double got = 0, want = 0;
-  for (const auto& [d, r, e] : rows) got += std::pow(0.5, age[d] / HALF_LIFE) * r, want += std::pow(0.5, age[d] / HALF_LIFE) * e;
-  const double delivered = want > 0 ? std::min(1.0, std::max(0.0, got / want)) : 0.0;
-  return {exp * delivered, exp, delivered};
 }
 
 std::map<std::string, std::vector<double>> ordersOf(const std::string& path) {  // each day's orders' results (unfilled 0)
@@ -811,24 +766,21 @@ int cmdRun(const std::vector<std::string>& args) {
   }
   const std::vector<double> lastMeta(ch.meta.end() - long(std::min<std::size_t>(SPLIT_WINDOW, ch.meta.size())), ch.meta.end());
   const double score = shrunk(lastMeta, HALF_LIFE);
-  const auto [outlook, fexp, fdel] = forwardOf("data/budget/orders-" + std::to_string(nxt) + ".json", "data/budget/trades-" + std::to_string(nxt) + ".csv",
-                                               days.size() >= SPLIT_WINDOW ? days[days.size() - SPLIT_WINDOW] : "");
   double share = 1.0, floor_ = 0.0;
   std::map<std::string, double> alloc;
   if (daily > 0) {  // this market's share of the account's limit
     const auto pub = publishedBudgets(config);
     std::map<std::string, Record> recs;
-    std::map<std::string, double> held, fwd;
+    std::map<std::string, double> held;
     for (const auto& [m, bb] : pub) {
       if (m == market || !fresh(bb)) continue;
       if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
         for (auto it = bb["record"].begin(); it != bb["record"].end(); ++it) recs[m][it.key()] = it.value().get<double>();
-        if (bb.contains("forward") && bb["forward"].is_object()) fwd[m] = bb["forward"].value("outlook", 0.0);
       } else {
         held[m] = bb.value("share", 0.0);
       }
     }
-    recs[market] = record, fwd[market] = outlook;
+    recs[market] = record;
     double room = 1.0;
     for (const auto& [m, v] : held) room -= v;
     room = std::max(0.0, room);
@@ -836,7 +788,7 @@ int cmdRun(const std::vector<std::string>& args) {
     std::map<std::string, double> floors;  // paper_floors: a market's own floor on paper ({"US": 0.3, "UK": 0.1})
     if (paper && acc.contains("paper_floors") && acc["paper_floors"].is_object())
       for (auto it = acc["paper_floors"].begin(); it != acc["paper_floors"].end(); ++it) floors[it.key()] = it.value().get<double>();
-    for (const auto& [m, v] : allocate(recs, acc.value("market_cap", 0.5), floor_, &fwd, 0.5, HALF_LIFE, SPLIT_WINDOW, &floors)) alloc[m] = v * room;
+    for (const auto& [m, v] : allocate(recs, acc.value("market_cap", 0.5), floor_, HALF_LIFE, SPLIT_WINDOW, &floors)) alloc[m] = v * room;
     {  // a share too small for the market's smallest book (one order a slot) given to the others
       std::map<std::string, double> need;
       for (const auto& [m, v] : alloc) {
@@ -925,14 +877,11 @@ int cmdRun(const std::vector<std::string>& args) {
     std::snprintf(line, sizeof line, "budget:   the account's limit %s %s a day across the markets; this market's share %.0f%% (%s %s; its record before costs %+.3f%% a day shrunk)", g(daily).c_str(),
                   cur.c_str(), 100 * share, thousands(total).c_str(), mcur.c_str(), 100 * score);
     lines.push_back(line);
-    std::snprintf(line, sizeof line, "budget:   the outlook: the next session's orders %+.3f%% a day expected (after costs, times their chance to fill), of which the backtest delivered %.0f%% after costs over the last %zu sessions (recent trades counting most): %+.3f%% a day",
-                  100 * fexp, 100 * fdel, SPLIT_WINDOW, 100 * outlook);
-    lines.push_back(line);
     std::vector<std::pair<std::string, double>> sorted(alloc.begin(), alloc.end());
     std::stable_sort(sorted.begin(), sorted.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
     std::string split_;
     for (std::size_t i = 0; i < sorted.size(); ++i) split_ += (i ? ", " : "") + sorted[i].first + " " + f("%.0f", 100 * sorted[i].second) + "%";
-    lines.push_back("budget:   the split that maximises the account's risk-adjusted return (half the records and half the outlook, both after costs, over the last " + std::to_string(SPLIT_WINDOW) +
+    lines.push_back("budget:   the split that maximises the account's risk-adjusted return (their records after costs, the replay's, over the last " + std::to_string(SPLIT_WINDOW) +
                     " sessions, the most recent counting most (half-life " + g(HALF_LIFE) + "); the markets' covariance; at most " + f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" +
                     (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") + "): " + split_);
   }
@@ -1101,7 +1050,7 @@ int cmdRun(const std::vector<std::string>& args) {
   for (int k : slots) slotsJ.push_back(k);
   const ojson expectedJ{{"daily", ed}, {"yearly", ey}, {"ordersPerDay", opd}, {"filled", fr}, {"lastYearDaily", ed1}, {"lastYearYearly", ey1}};
   writeFile("report/budget.json", ojson{{"market", market}, {"date", days.empty() ? "" : days.back()}, {"score", score}, {"share", share}, {"allocation", al}, {"record", rec},
-                                        {"forward", {{"outlook", outlook}, {"expectedDaily", fexp}, {"delivered", fdel}}}, {"total", total}, {"currency", mcur}, {"slots", slotsJ},
+                                        {"total", total}, {"currency", mcur}, {"slots", slotsJ},
                                         {"next", trades}, {"amount", total / trades}, {"chosen", chosen}, {"annual", annual}, {"auto", {{"annual", aAll}, {"sharpe", shAll}}},
                                         {"expected", expectedJ}}
                                       .dump(1));
@@ -1638,40 +1587,27 @@ int cmdTest() {
   const auto check = [](bool ok, const std::string& what) {
     if (!ok) die("test: " + what);
   };
-  auto w = allocate(rec, 0.5, 0, nullptr, 0.5, 60, 250);
+  auto w = allocate(rec, 0.5, 0, 60, 250);
   double sum = 0, mx = 0;
   for (const auto& [m, v] : w) sum += v, mx = std::max(mx, v);
   check(w["APAC"] == 0, "a market with no edge got money");
   check(std::fabs(sum - 1) < 1e-9, "the shares do not add up to the limit");
   check(mx <= 0.5 + 1e-9, "a market over the cap");
   check(w["US"] > w["UK"] && w["US"] > w["EU"], "the independent market did not get more than the two that move together");
-  auto wp = allocate(rec, 0.5, 0.05, nullptr, 0.5, 60, 250);
+  auto wp = allocate(rec, 0.5, 0.05, 60, 250);
   double mn = 1, sp = 0;
   for (const auto& [m, v] : wp) mn = std::min(mn, v), sp += v;
   check(mn >= 0.05 - 1e-9 && std::fabs(sp - 1) < 1e-9, "the paper floor");
   Record neg;
   for (const auto& d : days) neg[d] = -0.001;
-  check(allocate({{"UK", neg}}, 0.5, 0, nullptr, 0.5, 60, 250)["UK"] == 0.0, "no edge anywhere: nothing");
-  auto one = allocate({{"INDEX", rec["US"]}, {"UK", rec["APAC"]}, {"EU", rec["APAC"]}}, 0.5, 0.05, nullptr, 0.5, 60, 250);
+  check(allocate({{"UK", neg}}, 0.5, 0, 60, 250)["UK"] == 0.0, "no edge anywhere: nothing");
+  auto one = allocate({{"INDEX", rec["US"]}, {"UK", rec["APAC"]}, {"EU", rec["APAC"]}}, 0.5, 0.05, 60, 250);
   check(std::fabs(one["INDEX"] - 0.5) < 1e-9 && std::fabs(one["UK"] - 0.05) < 1e-9, "the floors came out of the capped market, not the unused limit");
-  const std::map<std::string, double> fw{{"UK", 0.004}, {"EU", 0.0}};
-  auto w0 = allocate({{"UK", rec["US"]}, {"EU", rec["US"]}}, 1.0, 0, nullptr, 0.5, 60, 250);
-  auto w1 = allocate({{"UK", rec["US"]}, {"EU", rec["US"]}}, 1.0, 0, &fw, 0.5, 60, 250);
-  check(std::fabs(w0["UK"] - w0["EU"]) < 1e-9 && w1["UK"] > w1["EU"], "the outlook does not shift the split");
-  // the outlook's arithmetic (forwardOf)
-  const fs::path d = fs::temp_directory_path() / "ofm_scan_test";
-  fs::create_directories(d);
-  writeFile(d / "o.json", R"({"slots": 2, "orders": [{"expected": 0.006, "holdDays": 3}, {"expected": 0.002, "holdDays": 2}]})");
-  // the trades after their costs (cost: each one's round trip)
-  writeFile(d / "t.csv", "date,ticker,expected,filled,ret,cost\n2026-01-02,A,0.012,1,0.006,0.002\n2026-01-03,B,0.011,1,0.002,0.001\n2026-01-03,C,0.02,0,0,0.001\n2025-01-01,D,0.01,1,0.05,0\n");
-  const auto [out, exp, dl] = forwardOf((d / "o.json").string(), (d / "t.csv").string(), "2026-01-01");
-  const double wa = std::pow(0.5, 1 / HALF_LIFE), want = (wa * 0.004 + 0.001) / (wa * 0.01 + 0.01);
-  check(std::fabs(exp - (0.002 + 0.001) / 2) < 1e-12 && std::fabs(dl - want) < 1e-12 && std::fabs(out - exp * want) < 1e-12, "the outlook's arithmetic");
   // the most recent days count most
   Record late, early;
   for (std::size_t k = 0; k < days.size(); ++k) late[days[k]] = (k >= 190 ? 0.004 : -0.001) + 0.004 * z(rng);
   for (std::size_t k = 0; k < days.size(); ++k) early[days[k]] = late[days[249 - k]];
-  auto wl = allocate({{"UK", late}, {"EU", early}}, 1.0, 0, nullptr, 0.5, 60, 250);
+  auto wl = allocate({{"UK", late}, {"EU", early}}, 1.0, 0, 60, 250);
   check(wl["UK"] > wl["EU"], "recent gains did not count more");
   // the live split looks at the last SPLIT_WINDOW sessions only
   Record turn, fade;
@@ -1687,7 +1623,7 @@ int cmdTest() {
   const Choice c = choose(series);
   check(c.next == 5 && c.days.size() == days.size(), "the walk-forward choice");
   check(shrunk({0.01, -0.01, 0.01, -0.01}) == 0.0, "a mean of no significance not shrunk to 0");
-  std::cout << "allocate: the split maximises the risk-adjusted return, no money without an edge, capped, floored on paper; the outlook shifts it, the recent days count most, the last "
+  std::cout << "allocate: the split maximises the risk-adjusted return, no money without an edge, capped, floored on paper; the recent days count most, the last "
             << SPLIT_WINDOW << " sessions only; the walk-forward choice; OK\n";
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
     const auto L = jsonLines(

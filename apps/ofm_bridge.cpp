@@ -367,11 +367,13 @@ class Bridge {
   }
   Done placeHolds(const std::string& m) {
     return step([&]() -> Done {
-      ojson bk = orders(m);
+      const double shares = book::sharesOfAll();
+      ojson bk = book::withinAccount(orders(m), shares);  // the markets' shares together never more than the account's money
       const std::string old = stale(bk, m);
       if (!marketBuys(m) || !old.empty()) bk["orders"] = ojson::array();  // no new buys: its book's updates only
       const auto r = holds(m, "place", bk);
-      return {r.code == 0, old.empty() ? r.last : old + ": no new buys; " + r.last, !r.lines.empty()};
+      const std::string scaled = shares > 1 ? "the markets' shares add up to " + g(100 * shares) + "% of the account's money: this book's scaled to " + g(100 / shares) + "% of it (no margin); " : "";
+      return {r.code == 0, scaled + (old.empty() ? r.last : old + ": no new buys; " + r.last), !r.lines.empty()};
     });
   }
   Done protectHolds(const std::string& m) {
