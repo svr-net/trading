@@ -624,10 +624,25 @@ int cmdRun(const std::vector<std::string>& args) {
   if (total <= 0 || slots.empty()) die(market + ": a bad budget");
   fs::create_directories("data/budget");
   const ojson acc = config.value("account", ojson::object());
-  const double daily = std::max(0.0, acc.value("daily_max", 0.0) - acc.value("reserve", 0.0));
+  double daily = std::max(0.0, acc.value("daily_max", 0.0) - acc.value("reserve", 0.0));
   const std::string cur = acc.value("currency", std::string("EUR"));
   const bool paper = acc.value("paper", false);
   const auto rates = fxRates(fxPath);
+  {  // no margin: the limit is never more than the account's own money (its net liquidation, the bridge's last read of
+     // it in the store's bridge/cloud/account.json, in EUR), the reserve kept out
+    ojson a;
+    if (daily > 0 && tryOJson("data/eoddata/bridge/cloud/account.json", a) && a.contains("tiles") && a["tiles"].is_array())
+      for (const auto& t : a["tiles"])
+        if (t.value("label", std::string()) == "Net liquidation" && t.contains("value") && t["value"].is_number()) {
+          const std::string c = t.value("currency", std::string("EUR"));
+          if (c == "EUR" || rates.count(c)) {
+            const double own = std::max(0.0, t["value"].get<double>() / (c == "EUR" ? 1.0 : rates.at(c)) - acc.value("reserve", 0.0));
+            if (own < daily)
+              std::cout << "budget:   the account's own money " << thousands(own) << " EUR a day (its net liquidation less the reserve) under the limit " << thousands(daily) << ": no margin\n";
+            daily = std::min(daily, own);
+          }
+        }
+  }
   const std::string mcur = CURRENCY.at(market);
   if (daily > 0) {  // the runs at the whole limit (the record then shares it out)
     if (cur != "EUR" || !rates.count(mcur)) die(market + ": no rate for " + mcur + " (or the limit's currency " + cur + " is not EUR)");

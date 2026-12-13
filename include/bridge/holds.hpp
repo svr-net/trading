@@ -471,6 +471,21 @@ class Holds {
   // still holds gets its newly learnt bracket, one it no longer holds is sold, and a share it holds that is not bought
   // yet is bought at its new limit with its bracket while a slot is free (until kLateCutoffMinutes before the close).
   // Only shares with bars today are asked about, and nothing changes when the rescan does not answer.
+  // The market's money left for a new buy (no margin): its budget (the scan's share of the account, never more than
+  // the account's own) less what its positions hold and its buys working ask. No budget known: no limit here.
+  double moneyLeft() {
+    if (!st_.contains("money") || !st_["money"].is_number()) return INFINITY;
+    const double unit = market_ == "UK" ? 100.0 : 1.0;
+    double used = 0;
+    for (const auto& [sym, p] : held_) {
+      const ojson pos = asMap(map("positions").value(sym, ojson()));
+      used += p.qty * (has(pos, "entry") && num(pos, "entry") > 0 ? num(pos, "entry") / unit : p.avgCost / unit);
+    }
+    for (const auto& t : ib_.openOrders())
+      if (t.action == "BUY" && !t.dead() && t.ref.rfind("ofm-" + market_ + "H", 0) == 0) used += std::max(0.0, t.qty - t.filled) * t.limit / unit;
+    return st_["money"].get<double>() - used;
+  }
+
   void rescanStep() {
     if (!rescan_) return;
     const auto now = clock()();
@@ -602,6 +617,10 @@ class Holds {
       const double takeAt = has(o, "bracketTake") && num(o, "bracketTake") > 0 ? num(o, "bracketTake") * c.scale : NAN;
       const double stopAt = has(o, "bracketStop") && num(o, "bracketStop") > 0 ? num(o, "bracketStop") * c.scale : NAN;
       if (qty < 1 || std::isnan(stopAt)) continue;  // never without a stop
+      if (qty * perShare(withPx, market_) > moneyLeft()) {  // no margin: the market's money held or asked already
+        if (w == working.end()) ++free;
+        continue;
+      }
       const long long holdDays = has(o, "days") && num(o, "days") > 0 ? (long long)num(o, "days") : 1LL;
       std::string how = "at its rescanned limit (a day order)";
       const Fate f = ib_.fate(placeBuy(c.share, NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY"), qty, true, takeAt, stopAt, holdDays, how), 20);
@@ -837,6 +856,10 @@ class Holds {
       }
     }
     st_["slots"] = slots;
+    // the market's money (the scan's budget for it): no buy beyond it, positions and working buys together (no margin)
+    if (book.contains("budget") && book.at("budget").is_object() && book.at("budget").contains("total") && book.at("budget").at("total").is_number() &&
+        book.at("budget").at("total").get<double>() > 0)
+      st_["money"] = book.at("budget").at("total").get<double>();
     // the book's orders (placed now), then its watchlist (not placed: missedBuys buys one at its limit while a slot is free)
     std::vector<std::pair<ojson, bool>> list;
     for (const char* k : {"orders", "watch"})
@@ -880,6 +903,10 @@ class Holds {
       }
       if (qty < 1) {
         if (!watching) lines_.push_back(sym + ": the amount buys no share");
+        continue;
+      }
+      if (!watching && qty * px / (market_ == "UK" ? 100.0 : 1.0) > moneyLeft()) {  // no margin: the rest wait for money (the checks)
+        lines_.push_back(sym + ": the market's money is held or asked already (no margin): not placed now");
         continue;
       }
       NewOrder order;
