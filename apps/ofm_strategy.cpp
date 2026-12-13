@@ -1259,7 +1259,9 @@ int main(int argc, char** argv) {
             return amount >= price && amount >= o.minOrder ? amount / each : 0.0;
           };
           const auto mcc = strat::mcChooseCount(rr, cand.size(), mc.paths, P["mcesl"], group, sizeOf);
-          for (std::size_t q = 0; q < mcc.count; ++q) simBook.push_back(cand[mcc.order[q]]);
+          // the list in the simulation's order, every group's representative: the final step keeps the first count of
+          // them that pay after their costs (the costs only there)
+          for (std::size_t q : mcc.order) simBook.push_back(cand[q]);
           countAt[t] = mcc.count;
         } else {  // greedy: the first k are the book (mcgrow: as many as raise its value)
           const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"], group, P["mcgrow"] > 0);
@@ -1379,7 +1381,8 @@ int main(int argc, char** argv) {
         calibrate(q);
         x.cFill = q.pFill, x.cGain = q.pGain, x.cSig = q.pSig;
       }
-      if (x.net > 0) final.push_back(x);
+      if (x.net > 0 && (!(o.money > 0) || final.size() < countAt[L])) final.push_back(x);  // --money: the first count that pay
+      else if (x.net > 0) watch.push_back(x);  // paying, after the count: the 5-minute checks' to buy while money is free
     }
     // The orders ranked by their expected return after costs (its chance to fill included): the backtests (Nov 2026)
     // found the likeliest gains the smaller ones, so the chances are shown with each order but do not order them.
@@ -1496,7 +1499,8 @@ int main(int argc, char** argv) {
     double free = P["mcgrow"] > 0 ? double(target.size()) * wNew : 1.0;
     if (!(P["mcgrow"] > 0))
       for (const auto& [ci, cc] : carry) free -= rows[cc.row].w;
-    for (std::size_t rank = 0; rank < target.size() && wNew > 0 && free >= wNew - 1e-9; ++rank) {
+    std::size_t kept = 0;  // --money: the list's orders kept (paying after their costs), at most the evening's count
+    for (std::size_t rank = 0; rank < target.size() && wNew > 0 && free >= wNew - 1e-9 && (!(o.money > 0) || kept < countAt[t]); ++rank) {
       const std::size_t i = target[rank];
       if (carry.count(i)) continue;
       Row r;
@@ -1511,6 +1515,7 @@ int main(int argc, char** argv) {
         const auto pr = tradeProbs(t, i, r.cost);
         r.pfB = pr[0] > 0 ? pr[1] / pr[0] : kNaN, r.pgB = pr[1] > 0 ? pr[6] / pr[1] : kNaN;
         if (!(tradeLv(t, i)[2] - (std::isfinite(r.pfB) ? r.pfB : 1.0) * r.cost > 0)) continue;
+        ++kept;
         r.sigPct = of > 1 ? double(rank) / double(of - 1) : 0.0;
         r.sigZ = sigZof(t, i);
         std::tie(r.sigRun, r.sigDist) = stretchOf(t, i);
@@ -1750,10 +1755,13 @@ int main(int argc, char** argv) {
                   100 * r[5] / fl, 100 * r[7] / fl, r[0]);
     }
   }
-  for (const auto& x : orders)
-    std::printf("strategy:   %-12s rank %zu: expected %+.2f%% before costs, costs %.2f%%: %+.2f%% after%s\n", d.tickers[x.i].c_str(), x.rank + 1, 100 * x.gross,
-                100 * costs.roundTrip(x.value, d.tickers[x.i], x.close / unit), 100 * (x.gross - costs.roundTrip(x.value, d.tickers[x.i], x.close / unit)),
-                x.gross - costs.roundTrip(x.value, d.tickers[x.i], x.close / unit) > 0 ? "" : " (dropped)");
+  for (const auto& x : orders) {  // as the final step decided: its learnt expected return, its round trip when it fills
+    const double cost = costs.roundTrip(x.value, d.tickers[x.i], x.close / unit), fill = tradeProbs(L, x.i, cost)[0] > 0 ? tradeProbs(L, x.i, cost)[1] / tradeProbs(L, x.i, cost)[0] : 1.0;
+    const double gross = tradeLv(L, x.i)[2], after = gross - fill * cost;
+    const bool kept = std::any_of(final.begin(), final.end(), [&](const Order& f) { return f.i == x.i; });
+    std::printf("strategy:   %-12s rank %zu: expected %+.2f%% before costs, costs %.2f%% x fill %.0f%%: %+.2f%% after%s\n", d.tickers[x.i].c_str(), x.rank + 1, 100 * gross, 100 * cost,
+                100 * fill, 100 * after, kept ? "" : after > 0 ? " (after the count)" : " (dropped)");
+  }
 
   const strat::View last(d, decided, &in[decided * N], *backend);  // the target's day: its ranks and reasons
   if (!o.jsonOut.empty()) {
