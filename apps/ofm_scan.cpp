@@ -256,13 +256,17 @@ std::map<std::string, double> allocate(const std::map<std::string, Record>& reco
   return w;
 }
 
-// The split's rule learnt: each rule's split from the days before each day of the markets' records, realised on that
-// day (the account's day: the weights times the markets' results); the rule whose splits grew the account most (the sum
-// of the days' log growth; the first on a tie). Returns its split on every day, and each rule's growth a year.
+// The split learnt from the rules: each rule's split from the days before each day of the markets' records, realised
+// on that day (the account's day: the weights times the markets' results); the rules' splits on the records then taken
+// together, each in proportion to the wealth its own splits made over those days (a Bayesian mixture of the rules: the
+// rule that grew the account most weighs most, and a small change in the records moves the split a little instead of
+// from one rule to another; picking the one best rule made the scans' splits jump: 0%, 25% each, then 50/44/6 on 13
+// Dec). Returns the split, each rule's growth a year and its weight; rule: the rule weighing most.
 struct LearntSplit {
   std::map<std::string, double> w;
   Rule rule = Rule::MeanVariance;
   std::vector<std::pair<Rule, double>> growth;  // each rule's walk-forward growth a year
+  std::vector<double> weight;                   // each rule's weight in the split (its walk-forward wealth's share)
   std::size_t days = 0;
 };
 LearntSplit learntSplit(const std::map<std::string, Record>& records, double cap, double floor_, const std::map<std::string, double>* floors) {
@@ -273,7 +277,9 @@ LearntSplit learntSplit(const std::map<std::string, Record>& records, double cap
   if (dates.size() > SPLIT_WINDOW) dates.erase(dates.begin(), dates.end() - long(SPLIT_WINDOW));
   LearntSplit out;
   double best = -1e300;
-  for (Rule rule : {Rule::MeanVariance, Rule::Equal, Rule::InverseVariance, Rule::MeanOverVariance}) {
+  std::vector<double> lgs;
+  const std::vector<Rule> rules{Rule::MeanVariance, Rule::Equal, Rule::InverseVariance, Rule::MeanOverVariance};
+  for (Rule rule : rules) {
     double lg = 0;
     std::size_t n = 0;
     for (std::size_t q = 2; q < dates.size(); ++q) {
@@ -287,10 +293,16 @@ LearntSplit learntSplit(const std::map<std::string, Record>& records, double cap
       lg += std::log1p(std::max(day, -0.99)), ++n;
     }
     out.growth.push_back({rule, n ? std::expm1(lg * 252.0 / double(n)) : 0.0});
+    lgs.push_back(lg);
     if (n && lg > best + 1e-12) best = lg, out.rule = rule;
     out.days = n;
   }
-  out.w = allocate(records, cap, floor_, HALF_LIFE, SPLIT_WINDOW, floors, out.rule);
+  const double top = *std::max_element(lgs.begin(), lgs.end());
+  double z = 0;
+  for (double lg : lgs) out.weight.push_back(std::exp(lg - top)), z += out.weight.back();
+  for (auto& x : out.weight) x /= z;
+  for (std::size_t r = 0; r < rules.size(); ++r)
+    for (const auto& [m, v] : allocate(records, cap, floor_, HALF_LIFE, SPLIT_WINDOW, floors, rules[r])) out.w[m] += out.weight[r] * v;
   return out;
 }
 
@@ -906,9 +918,10 @@ int cmdRun(const std::vector<std::string>& args) {
     for (const auto& [m, v] : ls.w) alloc[m] = v * room;
     {
       std::string each;
-      for (const auto& [r, gr] : ls.growth) each += std::string(each.empty() ? "" : "; ") + ruleName(r) + " " + f("%+.1f%%", 100 * gr);
-      splitRule = "budget:   the split's rule learnt on the markets' records (each rule's split from the days before, realised on the next, " + std::to_string(ls.days) +
-                  " days, a year's growth): " + each + "; used: " + ruleName(ls.rule);
+      for (std::size_t r = 0; r < ls.growth.size(); ++r)
+        each += std::string(each.empty() ? "" : "; ") + ruleName(ls.growth[r].first) + " " + f("%+.1f%%", 100 * ls.growth[r].second) + " (weight " + f("%.0f%%", 100 * ls.weight[r]) + ")";
+      splitRule = "budget:   the split learnt on the markets' records (each rule's split from the days before, realised on the next, " + std::to_string(ls.days) +
+                  " days, a year's growth; the rules together, each weighted by the wealth it made): " + each;
     }
     {  // a share too small for the market's smallest book (one order a slot) given to the others
       std::map<std::string, double> need;
@@ -1025,6 +1038,9 @@ int cmdRun(const std::vector<std::string>& args) {
       if (hs.contains(k) && hs[k].is_array())
         for (const auto& r : hs[k])
           if (r.contains("ticker") && r["ticker"].is_string()) heldList += (heldList.empty() ? "" : ",") + r["ticker"].get<std::string>();
+  // the orders are made whether this market's own split gives it money or not, at its money or else at the run's (the
+  // money its record was judged on): the bridge sizes every market on the newest scan's split, which may fund it
+  const double money = total > 0 ? total : runTotal;
   const auto finalRuns = [&](const std::vector<int>& kks) {
     std::map<int, double> out;
     const std::size_t w = widthOf(kks.size());
@@ -1037,9 +1053,9 @@ int cmdRun(const std::vector<std::string>& args) {
         auto env = senv;
         env["X_NPICK"] = Kk, env["OFM_THREADS"] = threadsOf(std::min(w, kks.size()));
         std::vector<std::string> cmd = engine;
-        const auto wa = withCapital(finalArgs, total / kk, "final-" + Kk);
+        const auto wa = withCapital(finalArgs, money / kk, "final-" + Kk);
         cmd.insert(cmd.end(), wa.begin(), wa.end());
-        if (learnt) cmd.push_back("--money"), cmd.push_back(g(total));
+        if (learnt) cmd.push_back("--money"), cmd.push_back(g(money));
         cmd.insert(cmd.end(), {"--json", "data/budget/final-" + Kk + ".json", "--orders", "data/budget/final-orders-" + Kk + ".json", "--net", "data/budget/net-" + Kk + ".bin",
                                "--levels", "data/budget/levels-" + Kk + ".json", "--levels-for", heldList});
         running.emplace_back(kk, spawn(cmd, env, "data/budget/final-" + Kk + ".txt"));
@@ -1057,7 +1073,7 @@ int cmdRun(const std::vector<std::string>& args) {
     }
     return out;
   };
-  if (total > 0) {
+  if (money > 0) {
     const bool fit = !learnt && b.value("fit_costs", true);
     std::vector<int> tries{nxt};
     for (int kk = nxt; fit && kk > 1;) tries.push_back(kk = (kk + 1) / 2 == kk ? kk - 1 : (kk + 1) / 2);
@@ -1069,12 +1085,12 @@ int cmdRun(const std::vector<std::string>& args) {
       const double v = values.at(kk);
       if (v < 0) {
         std::cout << readFile("data/budget/final-" + std::to_string(kk) + ".txt");
-        die("the live strategy " + s["name"].get<std::string>() + "'s final run at " + thousands(total / kk) + " a trade failed");
+        die("the live strategy " + s["name"].get<std::string>() + "'s final run at " + thousands(money / kk) + " a trade failed");
       }
       ojson r;
       std::size_t n = 0;
       if (tryOJson("data/budget/final-" + std::to_string(kk) + ".json", r) && r.contains("orders")) n = r["orders"].size();
-      tried += (tried.empty() ? "" : ", ") + std::to_string(kk) + " of " + thousands(total / kk) + ": " + std::to_string(n) + " order" + (n == 1 ? "" : "s") + " " + f("%+.2f", v);
+      tried += (tried.empty() ? "" : ", ") + std::to_string(kk) + " of " + thousands(money / kk) + ": " + std::to_string(n) + " order" + (n == 1 ? "" : "s") + " " + f("%+.2f", v);
       if (v > bestV + 1e-9) bestV = v, best = kk;
     }
     if (tries.size() > 1)
@@ -1087,29 +1103,17 @@ int cmdRun(const std::vector<std::string>& args) {
     fs::copy_file("data/budget/final-orders-" + Kb + ".json", "data/budget/orders-" + Kb + ".json", fs::copy_options::overwrite_existing);
     fs::copy_file("data/budget/final-" + Kb + ".txt", "data/budget/report-" + Kb + ".txt", fs::copy_options::overwrite_existing);
     if (publish) {
-      auto ra = withCapital(finalArgs, total / nxt, "final-" + Kb);
-      if (learnt) ra.push_back("--money"), ra.push_back(g(total));
+      auto ra = withCapital(finalArgs, money / nxt, "final-" + Kb);
+      if (learnt) ra.push_back("--money"), ra.push_back(g(money));
       writeRescan(checksArgs(engine, ra), "data/budget/net-" + Kb + ".bin", nxt);
-    }
-  } else if (publish && runTotal > 0) {  // no money: the checks still look after what is held (its brackets, its sale),
-                                         // with the model the record was judged on (its run's last evening's network)
-    const std::string K0 = std::to_string(nxt), bk = "data/budget/books-" + K0;
-    std::string net;
-    if (fs::is_directory(bk))
-      for (const auto& e : fs::directory_iterator(bk))
-        if (e.path().extension() == ".net" && e.path().string() > net) net = e.path().string();
-    if (!net.empty()) {
-      auto ra = withCapital(finalArgs, runTotal / nxt, "final-" + K0);
-      if (learnt) ra.push_back("--money"), ra.push_back(g(runTotal));
-      writeRescan(checksArgs(engine, ra), net, nxt);
     }
   }
   const std::string K = std::to_string(nxt);  // the run whose orders are the book (its files)
   // the book's number of orders: the run's count, or the one the engine learnt for the next session
   int trades = nxt;
-  if (ojson fb; learnt && total > 0 && tryOJson("data/budget/orders-" + K + ".json", fb)) trades = std::max(1, fb.value("slots", nxt));
+  if (ojson fb; learnt && money > 0 && tryOJson("data/budget/orders-" + K + ".json", fb)) trades = std::max(1, fb.value("slots", nxt));
   lines.push_back("budget:   next session: " + std::to_string(trades) + " trades of " + thousands(total / trades) + (learnt ? " (the number learnt)" : "") +
-                  (total <= 0 ? " (no orders: no positive record)" : "") + (paper ? " (paper account)" : ""));
+                  (total <= 0 ? " (no money in its own split: its orders kept for the newest split)" : "") + (paper ? " (paper account)" : ""));
   fs::copy_file("data/budget/report-" + K + ".json", "report/ofm.json", fs::copy_options::overwrite_existing);
   {
     std::string t;
@@ -1161,10 +1165,13 @@ int cmdRun(const std::vector<std::string>& args) {
     if (book.contains(list))
       for (auto& o : book[list]) {
         const double cap = o.contains("maxCapital") && o["maxCapital"].is_number() && o["maxCapital"].get<double>() > 0 ? o["maxCapital"].get<double>() : 1e300;
-        o["capital"] = std::min(total / split, cap);
+        o["capital"] = std::min(money / split, cap);
       }
-  if (total <= 0) book["orders"] = ojson::array(), book["watch"] = ojson::array();
+  if (total <= 0)  // no money in its own split: no buys from this book as it is; its orders kept apart for the bridge,
+                   // which places them only when the newest split gives this market money
+    book["unfunded"] = book.value("orders", ojson::array()), book["orders"] = ojson::array(), book["watch"] = ojson::array();
   book["budget"] = {{"total", total}, {"trades", split}, {"amount", total / split}, {"share", share}};
+  if (daily > 0) book["budget"]["full"] = daily * rates.at(mcur);  // the whole account's money in this market's currency
   if (!alloc.empty()) {  // the whole split this scan learnt, and when: the bridge sizes every market on the newest one
     ojson sp = ojson::object();
     for (const auto& [m, v] : alloc) sp[m] = v;
@@ -1199,7 +1206,11 @@ int cmdRun(const std::vector<std::string>& args) {
   if (tryOJson("report/ofm.json", rj)) {  // the page's report carries the expected return, the budget and the edge
     rj["expected"] = expectedJ;
     rj["budget"] = {{"total", total}, {"trades", trades}, {"amount", total / trades}, {"share", share}, {"currency", mcur}};
-    rj["orders"] = deskOrders(rj.value("orders", ojson::array()), book.value("orders", ojson::array()), total);
+    for (const char* k : {"full", "split", "at"})
+      if (book["budget"].contains(k)) rj["budget"][k] = book["budget"][k];
+    const ojson report = rj.value("orders", ojson::array());
+    rj["orders"] = deskOrders(report, book.value("orders", ojson::array()), total);
+    if (book.contains("unfunded")) rj["unfunded"] = deskOrders(report, book["unfunded"], money);  // the page funds them as the bridge does
     writeFile("report/ofm.json", rj.dump());
   }
   std::cout << "strategies: " << market << " live " << s["name"].get<std::string>() << " (budget " << g(total) << ", " << trades << " trades of " << g(total / trades) << "): " << describe << "\n";
@@ -1783,6 +1794,18 @@ int cmdTest() {
     for (const auto& [r, gr] : ls.growth) most = std::max(most, gr);
     const auto used = std::find_if(ls.growth.begin(), ls.growth.end(), [&](const auto& x) { return x.first == ls.rule; });
     check(ls.growth.size() == 4 && used != ls.growth.end() && used->second == most && ls.days == days.size() - 2, "the split's rule learnt walk-forward");
+    {  // the split: the rules' splits weighted by their walk-forward wealth (weights summing to 1, the best the heaviest)
+      double sw = 0, wsum = 0;
+      std::size_t heaviest = 0;
+      for (std::size_t r = 0; r < ls.weight.size(); ++r) sw += ls.weight[r], heaviest = ls.weight[r] > ls.weight[heaviest] ? r : heaviest;
+      std::map<std::string, double> mix;
+      const std::vector<Rule> rules{Rule::MeanVariance, Rule::Equal, Rule::InverseVariance, Rule::MeanOverVariance};
+      for (std::size_t r = 0; r < rules.size(); ++r)
+        for (const auto& [m, v] : allocate(rec, 0.5, 0, HALF_LIFE, SPLIT_WINDOW, nullptr, rules[r])) mix[m] += ls.weight[r] * v;
+      bool same = mix.size() == ls.w.size();
+      for (const auto& [m, v] : mix) same = same && std::fabs(ls.w.at(m) - v) < 1e-12, wsum += v;
+      check(std::fabs(sw - 1) < 1e-12 && rules[heaviest] == ls.rule && same && wsum <= 1 + 1e-9, "the split: the rules weighted by the wealth each made");
+    }
   }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
             << SPLIT_WINDOW << " sessions only; the walk-forward choice; OK\n";

@@ -57,6 +57,9 @@ const data = {
     orders: [{ ...order('AAA', true, 10000), rank: 1, of: 40, sigma: 0.02, fill: 0.3, ifFilled: 0.01, cost: 0.002, probs: { final: 0.2, take: 0.3, stop: 0.2 } }] }),
   '/data/eu.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 100, trades: 2, amount: 50, share: 0.35, currency: 'EUR' },
     orders: [order('EEA', true, 60), order('EEB', false, 50), order('EEC', true, 30)] }),
+  // APAC's own scan gave it no money (its orders kept apart), the newest split (its own, the only one) 20%: placed
+  '/data/apac.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 2, amount: 0, share: 0, full: 10000, currency: 'AUD', at: '2026-12-13T22:00:00Z', split: { APAC: 0.2, UK: 0.5 } },
+    orders: [], unfunded: [order('PPP', true, 3000), order('QQQ', true, 3000)] }),
 };
 const outside = [];
 
@@ -98,6 +101,10 @@ await step('Activity: a data step says it downloaded bars, not that it traded', 
 await step('the next session as the bridge has it: no orders without money, the money placing what fits, the rest waiting', async () => {
   await page.waitForFunction(() => { const us = document.querySelector('#markets button[data-m="US"]').textContent, eu = document.querySelector('#markets button[data-m="EU"]').textContent;
     return /0 next/.test(us) && !/waiting/.test(us) && /2 next · 1 waiting/.test(eu); }, null, { timeout: 15000 });
+  // a market sized on the newest split: its kept orders placed at its share of the whole (20% of 10,000: 1,000 each)
+  await page.waitForFunction(() => /2 next/.test(document.querySelector('#markets button[data-m="APAC"]').textContent) && !/waiting/.test(document.querySelector('#markets button[data-m="APAC"]').textContent), null, { timeout: 15000 });
+  await page.click('#markets button[data-m="APAC"]');
+  await page.waitForFunction(() => { const t = document.getElementById('next').textContent, n = document.getElementById('next-note').textContent; return /PPP/.test(t) && /QQQ/.test(t) && /1,000/.test(t) && /2,000/.test(n); }, null, { timeout: 10000 });
   await page.click('#markets button[data-m="US"]');
   await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /no money for this market/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="EU"]');
