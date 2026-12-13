@@ -38,6 +38,7 @@
 
 #include "eod/common.hpp"
 #include "eod/http.hpp"
+#include "strategy/groups.hpp"
 
 extern char** environ;
 
@@ -621,6 +622,9 @@ int cmdRun(const std::vector<std::string>& args) {
   std::sort(slots.begin(), slots.end());
   slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
   if (total <= 0 || slots.empty()) die(market + ": a bad budget");
+  // budget.orders_per_slot: the orders a book of k slots places, k of them each its slot's money (most do not fill:
+  // the UK's replay of 13 Dec, 3 a slot with the groups learnt from the data, never held more than about 1.3 books)
+  const int perSlot = std::max(1, b.value("orders_per_slot", 1));
   fs::create_directories("data/budget");
   const ojson acc = config.value("account", ojson::object());
   const double daily = std::max(0.0, acc.value("daily_max", 0.0) - acc.value("reserve", 0.0));
@@ -664,7 +668,7 @@ int cmdRun(const std::vector<std::string>& args) {
       while (next < slots.size() && running.size() < width) {
         const int k = slots[next++];
         auto env = senv;
-        env["X_NPICK"] = std::to_string(k), env["X_TRADELOG"] = "data/budget/trades-" + std::to_string(k) + ".csv";
+        env["X_NPICK"] = std::to_string(perSlot * k), env["X_TRADELOG"] = "data/budget/trades-" + std::to_string(k) + ".csv";
         env["OFM_THREADS"] = threadsOf(std::min(width, slots.size()));
         std::vector<std::string> cmd = engine;
         const auto wa = withCapital(argsM, twoFigures(total / k), std::to_string(k));
@@ -683,7 +687,10 @@ int cmdRun(const std::vector<std::string>& args) {
     }
   }
   std::map<int, Record> series;
-  for (int k : slots) series[k] = daysOf("data/budget/trades-" + std::to_string(k) + ".csv.days");
+  for (int k : slots) {  // the engine's daily result is on its orders' money (orders x their size): on the book's (k slots), the same days
+    series[k] = daysOf("data/budget/trades-" + std::to_string(k) + ".csv.days");
+    for (auto& [d, v] : series[k]) v *= perSlot;
+  }
   Choice ch = choose(series);
   const auto& days = ch.days;
   int nxt = ch.next;
@@ -842,7 +849,7 @@ int cmdRun(const std::vector<std::string>& args) {
         const int kk = kks[next++];
         const std::string Kk = std::to_string(kk);
         auto env = senv;
-        env["X_NPICK"] = Kk, env["OFM_THREADS"] = threadsOf(std::min(w, kks.size()));
+        env["X_NPICK"] = std::to_string(perSlot * kk), env["OFM_THREADS"] = threadsOf(std::min(w, kks.size()));
         std::vector<std::string> cmd = engine;
         const auto wa = withCapital(finalArgs, total / kk, "final-" + Kk);
         cmd.insert(cmd.end(), wa.begin(), wa.end());
@@ -891,7 +898,7 @@ int cmdRun(const std::vector<std::string>& args) {
     fs::copy_file("data/budget/final-" + Kb + ".json", "data/budget/report-" + Kb + ".json", fs::copy_options::overwrite_existing);
     fs::copy_file("data/budget/final-orders-" + Kb + ".json", "data/budget/orders-" + Kb + ".json", fs::copy_options::overwrite_existing);
     fs::copy_file("data/budget/final-" + Kb + ".txt", "data/budget/report-" + Kb + ".txt", fs::copy_options::overwrite_existing);
-    if (publish) writeRescan(withCapital(finalArgs, total / nxt, "final-" + Kb), "data/budget/net-" + Kb + ".bin", nxt);
+    if (publish) writeRescan(withCapital(finalArgs, total / nxt, "final-" + Kb), "data/budget/net-" + Kb + ".bin", perSlot * nxt);
   }
   lines.push_back("budget:   next session: " + std::to_string(nxt) + " trades of " + thousands(total / nxt) + (total <= 0 ? " (no orders: no positive record)" : "") + (paper ? " (paper account)" : ""));
   const std::string K = std::to_string(nxt);
@@ -1550,6 +1557,17 @@ int cmdTest() {
     check(moved.at("US") == 0.0 && std::fabs(moved.at("UK") + moved.at("EU") + moved.at("INDEX") - 1.0) < 1e-12 && std::fabs(moved.at("UK") / moved.at("EU") - 0.5 / 0.3) < 1e-9,
           "split: a share too small for one order a slot given to the others in proportion");
     std::cout << "split: the paper account's own days blended into each market's record; a share too small for its book given to the others; OK\n";
+  }
+  {  // the groups from the data: two pairs that move alike apart from the common move, one share on its own
+    std::vector<std::vector<double>> r(5, std::vector<double>(120));
+    std::mt19937 gen(3);
+    std::normal_distribution<double> nz(0, 0.01);
+    for (std::size_t t = 0; t < 120; ++t) {
+      const double m = nz(gen), p = nz(gen), q = nz(gen);
+      r[0][t] = m + p + 0.3 * nz(gen), r[1][t] = m + p + 0.3 * nz(gen), r[2][t] = m + q + 0.3 * nz(gen), r[3][t] = m + q + 0.3 * nz(gen), r[4][t] = m + nz(gen);
+    }
+    const auto gr = strat::groupsAlike(r);
+    check(gr[0] == gr[1] && gr[2] == gr[3] && gr[0] != gr[2] && gr[4] != gr[0] && gr[4] != gr[2], "the groups from the data: shares alike beyond the common move together, a share unlike any alone");
   }
   check(twoFigures(9587) == 9600 && twoFigures(14448) == 14000 && twoFigures(735.4) == 740 && twoFigures(0) == 0 && twoFigures(73427.0 / 10) == 7300,
         "the budget runs' order size to two figures (a day's exchange rate keeps it, and the learn cache)");

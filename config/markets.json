@@ -16,7 +16,7 @@
           "minvalue": 100000,
           "hold": 2,
           "recovery": 1,
-          "groups": 1
+          "groups": 2
         }
       },
       "shadows": [],
@@ -26,7 +26,8 @@
         "slots": [
           5,
           10
-        ]
+        ],
+        "orders_per_slot": 3
       }
     },
     "EU": {

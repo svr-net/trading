@@ -84,4 +84,61 @@ inline std::vector<int> groupsOf(const std::vector<std::vector<double>>& rets, s
   return g;
 }
 
+// The candidates' groups from the data alone: two candidates are alike when their returns, the day's move common to
+// all the candidates taken out, are correlated beyond chance (over 2 standard errors, 2 / sqrt(days)); a group holds
+// only candidates alike pairwise (complete linkage: no chain of looser links), so the number of groups, and of
+// orders, is as many as the day's candidates are distinct. Its group, 0..groups-1.
+inline std::vector<int> groupsAlike(const std::vector<std::vector<double>>& rets) {
+  const std::size_t n = rets.size();
+  std::vector<int> g(n);
+  for (std::size_t c = 0; c < n; ++c) g[c] = int(c);
+  if (n < 2) return g;
+  const std::size_t T = rets[0].size();
+  std::vector<double> common(T, 0.0), cnt(T, 0.0);
+  for (const auto& r : rets)
+    for (std::size_t t = 0; t < T && t < r.size(); ++t)
+      if (std::isfinite(r[t])) common[t] += r[t], cnt[t] += 1;
+  for (std::size_t t = 0; t < T; ++t) common[t] = cnt[t] > 0 ? common[t] / cnt[t] : 0.0;
+  std::vector<double> rho(n * n, 0.0), bar(n * n, 1.0);  // the residuals' correlation, its bar (2 / sqrt(days))
+  for (std::size_t a = 0; a < n; ++a)
+    for (std::size_t b = a + 1; b < n; ++b) {
+      double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, m = 0;
+      for (std::size_t t = 0; t < T && t < rets[a].size() && t < rets[b].size(); ++t) {
+        if (!std::isfinite(rets[a][t]) || !std::isfinite(rets[b][t])) continue;
+        const double x = rets[a][t] - common[t], y = rets[b][t] - common[t];
+        sa += x, sb += y, saa += x * x, sbb += y * y, sab += x * y, m += 1;
+      }
+      if (m < 20) continue;
+      const double va = saa / m - (sa / m) * (sa / m), vb = sbb / m - (sb / m) * (sb / m);
+      if (!(va > 0 && vb > 0)) continue;
+      rho[a * n + b] = rho[b * n + a] = (sab / m - (sa / m) * (sb / m)) / std::sqrt(va * vb);
+      bar[a * n + b] = bar[b * n + a] = 2 / std::sqrt(m);
+    }
+  // complete linkage: merge the two groups whose least alike pair is the most alike, while that pair is over its bar
+  std::vector<std::vector<std::size_t>> groups(n);
+  for (std::size_t c = 0; c < n; ++c) groups[c] = {c};
+  for (;;) {
+    double best = 0;
+    std::size_t ga = 0, gb = 0;
+    bool any = false;
+    for (std::size_t x = 0; x < groups.size(); ++x)
+      for (std::size_t y = x + 1; y < groups.size(); ++y) {
+        double least = std::numeric_limits<double>::max();
+        bool alike = true;
+        for (std::size_t a : groups[x])
+          for (std::size_t b : groups[y]) {
+            const double z = rho[a * n + b] - bar[a * n + b];  // how far over its bar
+            alike = alike && z > 0, least = std::min(least, z);
+          }
+        if (alike && (!any || least > best)) best = least, ga = x, gb = y, any = true;
+      }
+    if (!any) break;
+    groups[ga].insert(groups[ga].end(), groups[gb].begin(), groups[gb].end());
+    groups.erase(groups.begin() + long(gb));
+  }
+  for (std::size_t q = 0; q < groups.size(); ++q)
+    for (std::size_t c : groups[q]) g[c] = int(q);
+  return g;
+}
+
 }  // namespace strat

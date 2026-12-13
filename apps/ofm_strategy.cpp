@@ -1217,7 +1217,8 @@ int main(int argc, char** argv) {
           std::vector<std::vector<double>> rets(cand.size());
           for (std::size_t q = 0; q < cand.size(); ++q)
             for (std::size_t u = t0; u <= t; ++u) rets[q].push_back(d.ret[u * N + cand[q]]);
-          group = strat::groupsOf(rets, std::min(k, cand.size()));
+          // groups 1: as many as the book has slots; 2: as many as the data say the candidates are distinct
+          group = P["groups"] >= 2 ? strat::groupsAlike(rets) : strat::groupsOf(rets, std::min(k, cand.size()));
         }
         const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"], group);  // greedy: the first k are the book
         for (std::size_t q : ch) simBook.push_back(cand[q]);
