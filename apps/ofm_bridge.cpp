@@ -368,11 +368,15 @@ class Bridge {
   Done placeHolds(const std::string& m) {
     return step([&]() -> Done {
       const double shares = book::sharesOfAll();
-      ojson bk = book::withinAccount(orders(m), shares);  // the markets' shares together never more than the account's money
+      const auto split = book::latestSplit();
+      ojson bk = book::withinAccount(orders(m), shares, m, split);  // every market on the newest split: together never more than the account's money
       const std::string old = stale(bk, m);
       if (!marketBuys(m) || !old.empty()) bk["orders"] = ojson::array();  // no new buys: its book's updates only
       const auto r = holds(m, "place", bk);
-      const std::string scaled = shares > 1 ? "the markets' shares add up to " + g(100 * shares) + "% of the account's money: this book's scaled to " + g(100 / shares) + "% of it (no margin); " : "";
+      const double f = bk.contains("withinAccount") ? bk["withinAccount"].get<double>() : 1.0;
+      const std::string scaled = f == 1.0 ? ""
+                                 : !split.empty() ? "this book's money scaled by " + g(f) + " to the newest split's share (" + g(100 * (split.count(m) ? split.at(m) : 0.0)) + "%, every market on one split; no margin); "
+                                                  : "the markets' shares add up to " + g(100 * shares) + "% of the account's money: this book's scaled to " + g(100 / shares) + "% of it (no margin); ";
       return {r.code == 0, scaled + (old.empty() ? r.last : old + ": no new buys; " + r.last), !r.lines.empty()};
     });
   }

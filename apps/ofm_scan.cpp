@@ -25,6 +25,8 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <ctime>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -1163,6 +1165,17 @@ int cmdRun(const std::vector<std::string>& args) {
       }
   if (total <= 0) book["orders"] = ojson::array(), book["watch"] = ojson::array();
   book["budget"] = {{"total", total}, {"trades", split}, {"amount", total / split}, {"share", share}};
+  if (!alloc.empty()) {  // the whole split this scan learnt, and when: the bridge sizes every market on the newest one
+    ojson sp = ojson::object();
+    for (const auto& [m, v] : alloc) sp[m] = v;
+    book["budget"]["split"] = sp;
+    const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm u{};
+    gmtime_r(&now, &u);
+    char at[32];
+    std::strftime(at, sizeof at, "%Y-%m-%dT%H:%M:%SZ", &u);
+    book["budget"]["at"] = at;
+  }
   writeFile("data/budget/orders-" + K + ".json", book.dump());
   if (publish) {
     writeFile("data/eoddata/orders/" + market + ".json", book.dump());
