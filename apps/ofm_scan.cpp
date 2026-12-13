@@ -731,7 +731,7 @@ int cmdRun(const std::vector<std::string>& args) {
     std::vector<std::pair<int, Proc>> rp;
     for (int k : slots) {
       const std::string K = std::to_string(k);
-      rp.emplace_back(k, spawn({replayBin, "--market", market, "--books", "data/budget/books-" + K, "--intraday", intraday, "--csv", csvPath, "--capital", g(total / k), "--slots",
+      rp.emplace_back(k, spawn({replayBin, "--market", market, "--books", "data/budget/books-" + K, "--intraday", intraday, "--csv", csvPath, "--capital", g(twoFigures(total / k)), "--slots",
                                 K, "--out", "data/budget/replay-" + K + ".csv"},
                                {}, "data/budget/replay-" + K + ".txt"));
     }
