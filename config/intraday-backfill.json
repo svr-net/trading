@@ -1490,6 +1490,36 @@
     "SGX:VC2",
     "SGX:Z25"
    ]
+  },
+  "INDEX": {
+   "days": 756,
+   "tickers": [
+    "FRA:EXH1",
+    "FRA:EXH3",
+    "FRA:EXH4",
+    "FRA:EXS1",
+    "FRA:EXS3",
+    "FRA:EXSA",
+    "FRA:EXV1",
+    "FRA:EXV2",
+    "FRA:EXV3",
+    "FRA:EXV4",
+    "FRA:EXV6",
+    "FRA:EXX7",
+    "FRA:IUSN",
+    "FRA:QDVE",
+    "FRA:SXR1",
+    "FRA:SXR8",
+    "FRA:SXRV",
+    "FRA:VFEM",
+    "FRA:VJPN",
+    "FRA:VUSA",
+    "FRA:VWCE",
+    "FRA:XDWD",
+    "FRA:XESC",
+    "FRA:XMME",
+    "FRA:ZPRR"
+   ]
   }
  }
 }

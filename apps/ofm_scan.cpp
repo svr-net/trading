@@ -1366,7 +1366,7 @@ int cmdCharts(const std::vector<std::string>& a) {
   if (a.size() < 3) die("charts STORE SITE [INTRADAY]");
   const std::string store = a[1], site = a[2], intraday = a.size() > 3 ? a[3] : "";
   const std::map<std::string, std::vector<std::string>> exchanges{
-      {"UK", {"LSE"}}, {"EU", {"AMS", "PAR", "BRU"}}, {"US", {"NASDAQ", "NYSE"}}, {"APAC", {"ASX", "SGX"}}, {"INDEX", {"INDEX", "EUREX"}}};
+      {"UK", {"LSE"}}, {"EU", {"AMS", "PAR", "BRU"}}, {"US", {"NASDAQ", "NYSE"}}, {"APAC", {"ASX", "SGX"}}, {"INDEX", {"FRA", "INDEX", "EUREX"}}};
   if (!intraday.empty()) fs::create_directories(site + "/store/charts5");
   const auto r5 = [](double x) { return std::round(x * 1e5) / 1e5; };
   const auto code = [](std::string t) {
@@ -1534,7 +1534,7 @@ int cmdLowFirst(const std::vector<std::string>& a) {
   if (a.size() < 4) die("lowfirst STOCKS INTRADAY MARKET");
   const std::string path = a[1], ix = a[2], market = a[3];
   const std::map<std::string, std::vector<std::string>> exchanges{
-      {"UK", {"LSE"}}, {"EU", {"AMS", "PAR", "BRU"}}, {"US", {"NASDAQ", "NYSE"}}, {"APAC", {"ASX", "SGX"}}, {"INDEX", {"INDEX", "EUREX"}}};
+      {"UK", {"LSE"}}, {"EU", {"AMS", "PAR", "BRU"}}, {"US", {"NASDAQ", "NYSE"}}, {"APAC", {"ASX", "SGX"}}, {"INDEX", {"FRA", "INDEX", "EUREX"}}};
   const std::vector<std::string> mine = exchanges.count(market) ? exchanges.at(market) : std::vector<std::string>{};
   std::istringstream in(readFile(path));
   std::string header;
