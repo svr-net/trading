@@ -102,7 +102,7 @@
      "minvalue": 100000,
      "hold": 2,
      "recovery": 1,
-     "groups": 1
+     "groups": 4
     }
    }
   ]
