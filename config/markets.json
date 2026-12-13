@@ -53,9 +53,8 @@
         "fit_costs": false,
         "total": 100000,
         "slots": [
-          2,
-          3,
-          5
+          5,
+          10
         ]
       }
     },
