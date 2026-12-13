@@ -19,6 +19,11 @@ export const ago = (iso) => {
   const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
   return s < 90 ? `${s} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 129600 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`;
 };
+// A run as words: a data step (the bridge downloading bars or spreads from IBKR, no trading) says so.
+const DATA_STEPS = { intraday: '5-minute bars', bars: 'daily bars', spreads: 'quoted spreads' };
+export const stepText = (r) => (DATA_STEPS[r.step]
+  ? `${r.ok ? 'downloaded' : 'failed to download'}${r.market ? ` ${r.market}` : ''} ${DATA_STEPS[r.step]}`
+  : `${r.ok ? 'ran' : 'failed'} ${r.step}${r.market ? ` ${r.market}` : ''}`);
 // The pill: the bridge's last run; none listed, when the bridge last wrote the desk (seen: the account's time).
 export function pill(c, list, why2 = '', seen = '') {
   if (list == null) { c.dataset.state = 'bad'; c.textContent = `the desk's data not read${why2 ? `: ${why2}` : ''}`; return; }
@@ -30,5 +35,5 @@ export function pill(c, list, why2 = '', seen = '') {
     return;
   }
   c.dataset.state = !last ? 'unknown' : last.ok ? 'ok' : 'bad';
-  c.textContent = last ? `bridge ${last.ok ? 'ran' : 'failed'} ${last.step}${last.market ? ` ${last.market}` : ''} · ${ago(last.at)}` : 'the bridge has not run yet';
+  c.textContent = last ? `bridge ${stepText(last)} · ${ago(last.at)}` : 'the bridge has not run yet';
 }
