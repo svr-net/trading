@@ -102,6 +102,20 @@ int main() {
   const auto sc = bridge::book::withinAccount(bk, 1.25), same = bridge::book::withinAccount(bk, 0.9);
   check(sc["budget"]["total"] == 16000.0 && sc["budget"]["share"] == 0.4 && sc["orders"][0]["capital"] == 3200.0 && sc["watch"][0]["capital"] == 2400.0 && same == bk,
         "the markets' shares over the whole scaled to it, at or under it the book as it is");
+  // every market on the newest scan's split: its own scan gave it 0.5, the newest split 0.25 (or 0.6 of a whole 1.2)
+  const auto down = bridge::book::withinAccount(bk, 0.9, "UK", {{"UK", 0.25}, {"EU", 0.75}});
+  const auto over = bridge::book::withinAccount(bk, 0.9, "UK", {{"UK", 0.6}, {"EU", 0.6}});
+  const auto none = bridge::book::withinAccount(bk, 0.9, "UK", {{"EU", 1.0}});
+  check(down["budget"]["total"] == 10000.0 && down["orders"][0]["capital"] == 2000.0 && over["budget"]["share"] == 0.5 && over == bridge::book::withinAccount(bk, 0.9, "UK", {{"UK", 0.5}, {"EU", 0.5}}) &&
+            none["orders"].empty() && none["watch"].empty() && none["budget"]["total"] == 0.0,
+        "every market sized to the newest split: scaled to its share there, a whole over 1 scaled to it, none: no buys");
+  put(root / "UK.json", R"({"budget":{"share":0.5,"at":"2026-12-13T20:00:00Z","split":{"UK":0.5,"EU":0.5}}})");
+  put(root / "EU.json", R"({"budget":{"share":0.3,"at":"2026-12-13T21:00:00Z","split":{"UK":0.7,"EU":0.3}}})");
+  ::setenv("ORDERS_FILE_EU", (root / "EU.json").c_str(), 1);
+  for (const char* m : {"ORDERS_FILE_US", "ORDERS_FILE_APAC", "ORDERS_FILE_INDEX"}) ::setenv(m, (root / "none.json").c_str(), 1);
+  const auto ls = bridge::book::latestSplit();
+  check(ls.size() == 2 && ls.at("UK") == 0.7 && ls.at("EU") == 0.3, "the newest scan's split read from the books");
+  for (const char* m : {"ORDERS_FILE_EU", "ORDERS_FILE_US", "ORDERS_FILE_APAC", "ORDERS_FILE_INDEX"}) ::unsetenv(m);
   fs::remove_all(root);
   std::cout << "mirror: the state's files, a snapshot restored only inside the folder, data files into the store, a reset archived in the store first; book: history by day and market, share counts, the markets together never over the account; OK\n";
 }

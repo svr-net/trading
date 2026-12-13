@@ -67,13 +67,13 @@ inline ojson orders(const std::string& market) {
   return book;
 }
 
-// The account's money is every market's together and none beyond it (no margin): each market's scan decides its own
-// share from the others' last ones, so the published shares can add up to more than the whole (13 Dec: 117%). Then each
-// book's money and its orders' amounts are scaled down in proportion (sum: the markets' published shares), so that
-// together they are the whole; at or under it, the book as it is.
-inline ojson withinAccount(ojson book, double sum) {
-  if (!(sum > 1)) return book;
-  const double f = 1.0 / sum;
+// The account's money is every market's together and none beyond it (no margin). Each market's scan learns the split
+// from every market's record as it stands when it runs, so scans at different times see different records and their own
+// shares need not add up (13 Dec: 117%, then 83% with money left idle). So every market takes its share from one split:
+// the newest scan's (budget.split, budget.at), its money and its orders' amounts scaled from the share its own scan gave
+// it to that one (a market the newest split gives nothing: no buys). Books written before scans carried their split:
+// the shares added up (sum) and scaled down only when over the whole.
+inline ojson scaled(ojson book, double f) {
   if (book.contains("budget") && book["budget"].is_object())
     for (const char* k : {"total", "amount", "share"})
       if (book["budget"].contains(k) && book["budget"][k].is_number()) book["budget"][k] = num(book["budget"][k]) * f;
@@ -83,6 +83,37 @@ inline ojson withinAccount(ojson book, double sum) {
         if (o.is_object() && o.contains("capital") && o["capital"].is_number()) o["capital"] = num(o["capital"]) * f;
   book["withinAccount"] = f;
   return book;
+}
+inline ojson withinAccount(ojson book, double sum, const std::string& market = "", const std::map<std::string, double>& split = {}) {
+  const double own = book.contains("budget") && book["budget"].is_object() ? num(book["budget"].value("share", ojson())) : 0.0;
+  if (!split.empty() && !market.empty() && own > 0) {
+    double whole = 0;
+    for (const auto& [m, v] : split) whole += std::max(0.0, v);
+    const double target = split.count(market) ? std::max(0.0, split.at(market)) / std::max(1.0, whole) : 0.0;
+    if (!(target > 0)) {  // the newest split gives this market nothing: no buys (an amount of 0 would mean the default)
+      book["orders"] = ojson::array(), book["watch"] = ojson::array();
+      return scaled(std::move(book), 0.0);
+    }
+    return std::abs(target / own - 1) < 1e-12 ? book : scaled(std::move(book), target / own);
+  }
+  return sum > 1 ? scaled(std::move(book), 1.0 / sum) : book;
+}
+// The newest scan's split of the account's money across the markets (none: no book carries one yet).
+inline std::map<std::string, double> latestSplit() {
+  std::string at;
+  std::map<std::string, double> out;
+  for (const auto& m : MARKETS) try {
+      const ojson b = ojson::parse(csv::slurp(fetch(m).string()));
+      if (!b.contains("budget") || !b["budget"].is_object()) continue;
+      const ojson& bb = b["budget"];
+      if (!bb.contains("split") || !bb["split"].is_object() || !bb.contains("at") || !bb["at"].is_string() || bb["at"].get<std::string>() <= at) continue;
+      at = bb["at"].get<std::string>();
+      out.clear();
+      for (auto it = bb["split"].begin(); it != bb["split"].end(); ++it)
+        if (it.value().is_number()) out[it.key()] = it.value().get<double>();
+    } catch (...) {
+    }
+  return out;
 }
 // The markets' published shares of the account's money, added up (a market whose book cannot be read: none).
 inline double sharesOfAll() {
