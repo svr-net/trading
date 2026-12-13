@@ -856,10 +856,10 @@ class Holds {
       }
     }
     st_["slots"] = slots;
-    // the market's money (the scan's budget for it): no buy beyond it, positions and working buys together (no margin)
-    if (book.contains("budget") && book.at("budget").is_object() && book.at("budget").contains("total") && book.at("budget").at("total").is_number() &&
-        book.at("budget").at("total").get<double>() > 0)
-      st_["money"] = book.at("budget").at("total").get<double>();
+    // the market's money (the newest split's share of the account): no buy beyond it, positions and working buys
+    // together (no margin); a budget of none: no new buys at all (the checks too), not "no limit"
+    if (book.contains("budget") && book.at("budget").is_object() && book.at("budget").contains("total") && book.at("budget").at("total").is_number())
+      st_["money"] = std::max(0.0, book.at("budget").at("total").get<double>());
     // the book's orders (placed now), then its watchlist (not placed: missedBuys buys one at its limit while a slot is free)
     std::vector<std::pair<ojson, bool>> list;
     for (const char* k : {"orders", "watch"})

@@ -84,8 +84,35 @@ inline ojson scaled(ojson book, double f) {
   book["withinAccount"] = f;
   return book;
 }
+// With the whole account's money in the market's currency (budget.full), a book is sized on the newest split directly:
+// its money that share of the whole, each order's amount its money over the book's number of orders (at most an
+// order's own cap), and a book whose own scan gave it nothing places its orders kept apart (unfunded) when the newest
+// split funds it.
+inline ojson onSplit(ojson book, double target) {
+  const double own = num(book["budget"].value("share", ojson()));  // no reference kept: adding a key moves the object's items
+  if (!(target > 0)) {
+    book["orders"] = ojson::array(), book["watch"] = ojson::array();
+    for (const char* k : {"total", "amount", "share"}) book["budget"][k] = 0.0;
+    book["withinAccount"] = 0.0;
+    return book;
+  }
+  if ((!book.contains("orders") || book["orders"].empty()) && book.contains("unfunded") && book["unfunded"].is_array()) book["orders"] = book["unfunded"];
+  const double total = target * num(book["budget"]["full"]), trades = std::max(1.0, num(book["budget"].value("trades", ojson(1.0)))), amount = total / trades;
+  for (const char* list : {"orders", "watch"})
+    if (book.contains(list) && book[list].is_array())
+      for (auto& o : book[list])
+        if (o.is_object()) o["capital"] = o.contains("maxCapital") && num(o["maxCapital"]) > 0 ? std::min(amount, num(o["maxCapital"])) : amount;
+  book["budget"]["total"] = total, book["budget"]["amount"] = amount, book["budget"]["share"] = target;
+  book["withinAccount"] = own > 0 ? target / own : 1.0;
+  return book;
+}
 inline ojson withinAccount(ojson book, double sum, const std::string& market = "", const std::map<std::string, double>& split = {}) {
   const double own = book.contains("budget") && book["budget"].is_object() ? num(book["budget"].value("share", ojson())) : 0.0;
+  if (!split.empty() && !market.empty() && book.contains("budget") && book["budget"].is_object() && num(book["budget"].value("full", ojson())) > 0) {
+    double whole = 0;
+    for (const auto& [m, v] : split) whole += std::max(0.0, v);
+    return onSplit(std::move(book), split.count(market) ? std::max(0.0, split.at(market)) / std::max(1.0, whole) : 0.0);
+  }
   if (!split.empty() && !market.empty() && own > 0) {
     double whole = 0;
     for (const auto& [m, v] : split) whole += std::max(0.0, v);

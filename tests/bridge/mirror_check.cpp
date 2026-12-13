@@ -109,6 +109,14 @@ int main() {
   check(down["budget"]["total"] == 10000.0 && down["orders"][0]["capital"] == 2000.0 && over["budget"]["share"] == 0.5 && over == bridge::book::withinAccount(bk, 0.9, "UK", {{"UK", 0.5}, {"EU", 0.5}}) &&
             none["orders"].empty() && none["watch"].empty() && none["budget"]["total"] == 0.0,
         "every market sized to the newest split: scaled to its share there, a whole over 1 scaled to it, none: no buys");
+  // with the whole account's money (full): the money the newest split's share of it, each order its part (at most its
+  // cap); a book its own scan gave nothing places its kept orders when the newest split funds it
+  const auto fb = nlohmann::ordered_json::parse(R"({"budget":{"total":0,"trades":2,"amount":0,"share":0,"full":40000},"orders":[],"unfunded":[{"ticker":"A","capital":5000},{"ticker":"B","capital":5000,"maxCapital":3000}]})");
+  const auto funded = bridge::book::withinAccount(fb, 0.9, "UK", {{"UK", 0.25}, {"EU", 0.5}});
+  const auto unfunded = bridge::book::withinAccount(fb, 0.9, "UK", {{"EU", 1.0}});
+  check(funded["orders"].size() == 2 && funded["budget"]["total"] == 10000.0 && funded["orders"][0]["capital"] == 5000.0 && funded["orders"][1]["capital"] == 3000.0 &&
+            unfunded["orders"].empty() && unfunded["budget"]["total"] == 0.0,
+        "on the newest split with the whole account's money: funded, the kept orders placed at their part; not funded, none");
   put(root / "UK.json", R"({"budget":{"share":0.5,"at":"2026-12-13T20:00:00Z","split":{"UK":0.5,"EU":0.5}}})");
   put(root / "EU.json", R"({"budget":{"share":0.3,"at":"2026-12-13T21:00:00Z","split":{"UK":0.7,"EU":0.3}}})");
   ::setenv("ORDERS_FILE_EU", (root / "EU.json").c_str(), 1);

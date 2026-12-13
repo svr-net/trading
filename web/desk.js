@@ -63,9 +63,27 @@ function session(m, now = new Date()) {
 }
 // The next session's orders as the bridge has them: none when the market has no money; each placed at the open while
 // the market's money lasts (in rank order, no margin) or waiting for money to free up (the scan marks which).
+// the newest scan's split of the account's money (each scan learns it from every market's record as it stands then;
+// the bridge sizes every market on the newest one, and so does the page)
+function newestSplit() {
+  let best = null;
+  for (const nx of Object.values(state.next)) { const b = nx?.budget; if (b?.split && b.at && (!best || b.at > best.at)) best = b; }
+  return best;
+}
+// a market's next session as the bridge places it: on the newest split when its book carries the whole account's
+// money (its money that share of it, each order its part; its kept orders when its own scan gave it none)
 function nextOf(m) {
   const nx = state.next[m];
   if (!nx) return null;
+  const sp = newestSplit();
+  if (sp && nx.budget?.full > 0) {
+    const whole = Math.max(1, Object.values(sp.split).reduce((a, v) => a + Math.max(0, v), 0)), share = Math.max(0, sp.split[m] || 0) / whole;
+    const total = share * nx.budget.full, trades = Math.max(1, nx.budget.trades || 1), amount = total / trades;
+    const list = share > 0 ? ((nx.orders || []).length ? nx.orders : nx.unfunded || []) : [];
+    let used = 0;
+    const orders = list.map((o) => { const c = o.maxCapital > 0 ? Math.min(amount, o.maxCapital) : amount, placed = used + c <= total * (1 + 1e-9); if (placed) used += c; return { ...o, capital: c, placed }; });
+    return { ...nx, budget: { ...nx.budget, total, amount, share }, money: total > 0, orders, placed: orders.filter((o) => o.placed).length, waiting: orders.filter((o) => !o.placed).length };
+  }
   const money = nx.budget ? nx.budget.total > 0 : true;
   const orders = money ? (nx.orders || []) : [];
   return { ...nx, money, orders, placed: orders.filter((o) => o.placed !== false).length, waiting: orders.filter((o) => o.placed === false).length };
@@ -227,8 +245,8 @@ const PARAMS = {
 const code = (x) => x.split(':').pop().replace(' ', '.');
 function renderParams(markets, ticker) {
   const heldRow = (x) => (heldOf(x) || []).find((p) => code(p.ticker) === code(ticker));
-  const m = markets.find((x) => (state.next[x]?.orders || []).some((o) => code(o.ticker) === code(ticker)) || heldRow(x)) || markets[0];
-  const nx = state.next[m] || {}, o = (nx.orders || []).find((x) => code(x.ticker) === code(ticker)), h = heldRow(m);
+  const m = markets.find((x) => (nextOf(x)?.orders || []).some((o) => code(o.ticker) === code(ticker)) || heldRow(x)) || markets[0];
+  const nx = nextOf(m) || {}, o = (nx.orders || []).find((x) => code(x.ticker) === code(ticker)), h = heldRow(m);
   const sd = (v) => (v == null ? '' : ` (${num(v, 2)} σ)`);
   const rows = [];
   const add = (k, v) => rows.push([[k], [v, 'num']]);
