@@ -3,7 +3,7 @@
 // by that session's 5-minute bars, from the book the engine would have published the evening before (ofm_strategy
 // --books). The account's result after costs, day by day, by halves.
 //
-//   ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from yyyy-mm-dd] [--capital 1000] [--slots 10]
+//   ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from yyyy-mm-dd] [--to yyyy-mm-dd] [--capital 1000] [--slots 10]
 //              [--out days.csv] [--fills fills.csv] [--rescan ARGS.json --learn-cache DIR [--every MINUTES]]
 //
 // --out: date,ret,bars: each session's result on the book's money (--slots of --capital) and how many of its orders
@@ -306,7 +306,8 @@ std::string arg(const std::vector<std::string>& a, const std::string& k, const s
 
 int main(int argc, char** argv) {
   const std::vector<std::string> a(argv + 1, argv + argc);
-  const std::string market = arg(a, "market"), booksDir = arg(a, "books"), ix = arg(a, "intraday"), csv = arg(a, "csv"), from = arg(a, "from"), out = arg(a, "out");
+  const std::string market = arg(a, "market"), booksDir = arg(a, "books"), ix = arg(a, "intraday"), csv = arg(a, "csv"), from = arg(a, "from"), to = arg(a, "to"),
+                    out = arg(a, "out");
   const double capital = std::atof(arg(a, "capital", "1000").c_str());
   const int slots = std::max(1, std::atoi(arg(a, "slots", "10").c_str()));
   if (market.empty() || booksDir.empty() || ix.empty() || csv.empty()) die("usage: ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from day] [--capital N] [--slots K] [--out days.csv]");
@@ -400,6 +401,7 @@ int main(int argc, char** argv) {
   for (std::size_t x = 1; x < days.size(); ++x) {
     const std::string& d = days[x];
     if (!from.empty() && d < from) continue;
+    if (!to.empty() && d > to) break;
     const auto bk = books.find(days[x - 1]);
     if (bk == books.end()) continue;
     sim.startSession(d);

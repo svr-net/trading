@@ -729,21 +729,63 @@ int cmdRun(const std::vector<std::string>& args) {
   std::map<int, std::size_t> replayed;  // the days each run's record took from the replay
   for (int k : slots) series[k] = daysOf("data/budget/trades-" + std::to_string(k) + ".csv.days");
   const std::map<int, Record> engineOwn = series;  // the engine's own backtest, shown beside the replay
-  if (replayOn) {  // the replays, all at once (each a process; a failed one leaves the engine's record, said)
-    std::vector<std::pair<int, Proc>> rp;
+  if (replayOn) {  // the replays (each a process; a failed one leaves the engine's record, said)
+    // The live system: the evening's book placed by the bridge's own code, and its 5-minute checks run as the bridge
+    // runs them (the engine's rescan on the session so far: buys, limits and brackets moved, sales), each session's
+    // checks with that evening's network. A year of sessions in blocks, one a core, all at once (a block starts with
+    // nothing held: a position carried over a block's edge is left out).
+    const std::string engineAbs = [&] {  // the engine's path (the checks start it from the session's own folder)
+      if (engineBin.find('/') != std::string::npos) return fs::absolute(engineBin).string();
+      std::istringstream ps(std::getenv("PATH") ? std::getenv("PATH") : "");
+      for (std::string d; std::getline(ps, d, ':');)
+        if (fs::exists(fs::path(d) / engineBin)) return (fs::path(d) / engineBin).string();
+      return engineBin;
+    }();
+    const char* lcDir = std::getenv("OFM_LEARN_CACHE");
+    const std::size_t blocks = std::max(1u, std::thread::hardware_concurrency());
+    std::vector<std::tuple<int, std::size_t, Proc>> rp;
     for (int k : slots) {
       const std::string K = std::to_string(k);
-      rp.emplace_back(k, spawn({replayBin, "--market", market, "--books", "data/budget/books-" + K, "--intraday", intraday, "--csv", csvPath, "--capital", g(learnt ? total : twoFigures(total / k)), "--slots",
-                                learnt ? "1" : K, "--out", "data/budget/replay-" + K + ".csv"},
-                               {}, "data/budget/replay-" + K + ".txt"));
+      // the checks' engine arguments: the budget run's, its files' paths absolute (the checks run in their own folders)
+      std::vector<std::string> ra = withCapital(argsM, twoFigures(total / k), K);
+      if (learnt) ra.push_back("--money"), ra.push_back(g(total));
+      for (std::size_t q = 0; q + 1 < ra.size(); ++q)
+        if (ra[q] == "--csv") ra.erase(ra.begin() + long(q), ra.begin() + long(q) + 2), --q;
+        else if (ra[q] == "--venues" || ra[q] == "--stamp-free" || ra[q] == "--spreads") ra[q + 1] = fs::absolute(ra[q + 1]).string();
+      writeFile("data/budget/rescan-args-" + K + ".json", ojson(ra).dump());
+      std::vector<std::string> sessions;
+      for (const auto& [d, v] : series[k]) sessions.push_back(d);
+      const std::size_t inBlock = (sessions.size() + blocks - 1) / std::max<std::size_t>(1, blocks);
+      for (std::size_t bl = 0; bl * inBlock < sessions.size(); ++bl) {
+        const std::string B = K + "-" + std::to_string(bl);
+        std::vector<std::string> cmd{replayBin, "--market", market, "--books", "data/budget/books-" + K, "--intraday", intraday, "--csv", csvPath,
+                                     "--capital", g(learnt ? total : twoFigures(total / k)), "--slots", learnt ? "1" : K, "--from", sessions[bl * inBlock],
+                                     "--to", sessions[std::min(sessions.size(), (bl + 1) * inBlock) - 1], "--out", "data/budget/replay-" + B + ".csv"};
+        if (lcDir) cmd.insert(cmd.end(), {"--rescan", "data/budget/rescan-args-" + K + ".json", "--learn-cache", lcDir});
+        rp.emplace_back(k, bl, spawn(cmd, {{"OFM_ENGINE", engineAbs}, {"OFM_THREADS", "1"}}, "data/budget/replay-" + B + ".txt"));
+      }
     }
-    for (auto& [k, p] : rp) {
-      const std::string K = std::to_string(k);
+    std::map<int, std::string> merged;  // each run's replay, its blocks' days together
+    std::set<int> failed;
+    for (auto& [k, bl, p] : rp) {
+      const std::string B = std::to_string(k) + "-" + std::to_string(bl);
       if (const int code = waitFor(p)) {
-        std::cout << "budget:   " << k << " trades: the replay failed (" << code << "): the engine's own record\n" << readFile("data/budget/replay-" + K + ".txt");
+        std::cout << "budget:   " << k << " trades: a block of the replay failed (" << code << "): the engine's own record\n" << readFile("data/budget/replay-" + B + ".txt");
+        failed.insert(k);
         continue;
       }
+      std::istringstream in(readFile("data/budget/replay-" + B + ".csv"));
+      std::string line;
+      std::getline(in, line);
+      while (std::getline(in, line)) merged[k] += line + "\n";
+    }
+    for (int k : slots) {
+      if (failed.count(k)) continue;
+      const std::string K = std::to_string(k);
+      writeFile("data/budget/replay-" + K + ".csv", "date,ret,bars\n" + merged[k]);
       series[k] = withReplay(series[k], "data/budget/replay-" + K + ".csv", replayed[k]);
+      std::cout << "budget:   " << k << " trades: the replay with the 5-minute checks (the bridge's own code, the engine's rescan every 5 minutes), "
+                << replayed[k] << " sessions, in " << blocks << " blocks at once" << (lcDir ? "" : " (no learn cache: without the checks)") << "\n";
     }
   }
   Choice ch = choose(series);
@@ -843,11 +885,8 @@ int cmdRun(const std::vector<std::string>& args) {
       const auto [ea, es] = stats(e);
       char own[160];
       std::snprintf(own, sizeof own, " (the engine's own backtest: %+.1f%% a year, Sharpe %.2f)", 100 * ea, es);
-      lines.push_back("budget:      the replay (the bridge's own code on the 5-minute bars) on " + std::to_string(replayed[k]) + " of its sessions" +
+      lines.push_back("budget:      the replay (the bridge's own code on the 5-minute bars, its 5-minute checks too) on " + std::to_string(replayed[k]) + " of its sessions" +
                       (replayed[k] ? "; the engine's own record on the days without bars" : ": no 5-minute bars, the engine's own record") + own);
-      std::istringstream rl(readFile("data/budget/replay-" + std::to_string(k) + ".txt"));
-      for (std::string l; std::getline(rl, l);)
-        if (l.rfind("replay ", 0) == 0) lines.push_back("budget:      " + l);
     }
     annual[std::to_string(k)] = an, chosen[std::to_string(k)] = cnt;
   }

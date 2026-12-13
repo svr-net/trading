@@ -98,15 +98,25 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
   std::vector<std::string> args = nlohmann::json::parse(std::ifstream(dir / "args.json")).get<std::vector<std::string>>();
   const auto csv = std::find(args.begin(), args.end(), "--csv");
   if (csv == args.end() || csv + 1 == args.end()) return nullptr;
-  {  // the evening's bars and the session so far
+  {  // the evening's bars of the shares checked (only theirs: the whole market's two years read at every check took most
+     // of its time) and the session so far
     std::ifstream in(dir / *(csv + 1));
     std::string header;
     std::getline(in, header);
     std::vector<std::string> cols;
     std::istringstream hs(header);
     for (std::string c; std::getline(hs, c, ',');) cols.push_back(c);
+    const std::size_t tcol = std::size_t(std::find(cols.begin(), cols.end(), "ticker") - cols.begin());
     std::ofstream out(dir / "now.csv");
-    out << header << "\n" << in.rdbuf();
+    out << header << "\n";
+    for (std::string line; std::getline(in, line);) {
+      std::size_t a = 0;
+      for (std::size_t k = 0; k < tcol && a != std::string::npos; ++k)
+        if ((a = line.find(',', a)) != std::string::npos) ++a;
+      if (a == std::string::npos) continue;
+      const std::size_t z = line.find(',', a);
+      if (bars.count(line.substr(a, z == std::string::npos ? std::string::npos : z - a))) out << line << "\n";
+    }
     std::ofstream uni(dir / "now.txt");
     for (const auto& [tk, b] : bars)
       if (!b.empty()) out << row(cols, day, tk, b), uni << tk << "\n";
