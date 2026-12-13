@@ -752,7 +752,7 @@ int main(int argc, char** argv) {
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-14";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs
+    const std::string ver = "tradelv-15";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
@@ -806,14 +806,18 @@ int main(int argc, char** argv) {
     const std::size_t nA = tA.size(), nB = tB.size(), nX = nA * nB, nEn = tE.size(), nH = holdN, nXH = nX * nH;
     // the grid's sums, one per (mode, limit, holding period, take, stop), each over the replayed days in turn; the days
     // filled, one per (mode, limit, holding period): the same for every bracket. y: a day's results, q: their squares.
+    // Two folds, the days alternating between them (fold f at f * G): the trade chosen on all of them, its expected
+    // return measured out of sample: each fold's choice on the other fold's days (the best of hundreds of choices on the
+    // days it was chosen on is mostly their luck: in the UK, 13 Dec, +0.36% a day expected, about nothing delivered).
+    const std::size_t G = 2 * nEn * nXH, GF = 2 * nEn * nH;
     auto &sm = w.sm, &s2 = w.s2, &sd = w.sd, &fc = w.fc, &yB = w.yB, &yL = w.yL, &qB = w.qB, &qL = w.qL, &dB = w.dB, &dL = w.dL;
-    sm.assign(2 * nEn * nXH, 0.0), s2.assign(2 * nEn * nXH, 0.0), sd.assign(2 * nEn * nXH, 0.0), fc.assign(2 * nEn * nH, 0.0);
+    sm.assign(2 * G, 0.0), s2.assign(2 * G, 0.0), sd.assign(2 * G, 0.0), fc.assign(2 * GF, 0.0);
     auto& sn = w.sn;
-    sn.assign(2 * nEn * nXH, 0.0);
+    sn.assign(2 * G, 0.0);
     yB.assign(nXH, 0.0), yL.assign(nXH, 0.0), qB.assign(nXH, 0.0), qL.assign(nXH, 0.0), dB.assign(nXH, 1.0), dL.assign(nXH, 1.0);
-    auto& nh = w.nh;  // the replayed days each holding period has (its last session at most t)
+    auto& nh = w.nh;  // the replayed days each holding period has (its last session at most t), each fold's
     auto &nw = w.nw, &nw2 = w.nw2;  // their weights' sum and sum of squares (halflife: the recent days weigh most)
-    nh.assign(nH, 0.0), nw.assign(nH, 0.0), nw2.assign(nH, 0.0);
+    nh.assign(2 * nH, 0.0), nw.assign(2 * nH, 0.0), nw2.assign(2 * nH, 0.0);
     // Every (take, stop) bought on day q at E (late: during the day, under the open), held 1 to holdN sessions under
     // the bracket fixed at its buy (y: the holding periods one after another, each the result once sold): a later
     // session's open through the stop sells at the open (with the stop's slip), its open over the take-profit at the
@@ -857,21 +861,22 @@ int main(int argc, char** argv) {
       if (!(c > 0 && std::isfinite(s) && s > 0 && O > 0 && H > 0 && Lw > 0 && C > 0)) continue;
       if (staleOpenLv && O == d.C[(q - 1) * N + i]) continue;  // no known open that day
       const double wq = halfLife > 0 ? std::exp(-0.6931471805599453 * double(t - q) / halfLife) : 1.0;  // the day's weight
+      const std::size_t fold = q % 2, fo = fold * G, ff = fold * GF;  // the day's fold
       // the day into one (mode, limit)'s sums: each holding period whose last session is known, its brackets in one
       // contiguous sweep (the fused kernel: no branch or division inside, so it vectorises)
       // f: the part of the order this day filled (its result counts for that part; the rest of the slot earns nothing)
       const auto add = [&](std::size_t off, const std::vector<double>& y, const std::vector<double>& y2, const std::vector<double>& held, double f) {
         const double wf = wq * f;
         for (std::size_t h = 0; h < nH && q + h <= t; ++h) {
-          double* __restrict m1 = &sm[off + h * nX];
-          double* __restrict m2 = &s2[off + h * nX];
-          double* __restrict md_ = &sd[off + h * nX];
-          double* __restrict mn = &sn[off + h * nX];
+          double* __restrict m1 = &sm[fo + off + h * nX];
+          double* __restrict m2 = &s2[fo + off + h * nX];
+          double* __restrict md_ = &sd[fo + off + h * nX];
+          double* __restrict mn = &sn[fo + off + h * nX];
           const double* __restrict ya = &y[h * nX];
           const double* __restrict yq = &y2[h * nX];
           const double* __restrict ha = &held[h * nX];
           for (std::size_t x = 0; x < nX; ++x) m1[x] += wf * ya[x], m2[x] += wf * yq[x], md_[x] += wf * ha[x], mn[x] += wf * (ya[x] < 0 ? yq[x] : 0.0);
-          fc[off / nX + h] += wf;
+          fc[ff + off / nX + h] += wf;
         }
       };
       const double fa = auctionPart(q, i);  // the part the opening auction fills
@@ -888,47 +893,62 @@ int main(int argc, char** argv) {
         }
       }
       for (std::size_t h = 0; h < nH; ++h)
-        if (q + h <= t) nh[h] += 1, nw[h] += wq, nw2[h] += wq * wq;
+        if (q + h <= t) nh[fold * nH + h] += 1, nw[fold * nH + h] += wq, nw2[fold * nH + h] += wq * wq;
     }
-    if (nh[0] < 20) return out;
-    double best = -1e300;
-    std::size_t bk = 0;
-    for (std::size_t kq = 0; kq < sm.size(); ++kq) {
+    // a choice's sums: fold 0, fold 1, or both (f 2)
+    const auto at = [&](const std::vector<double>& v, std::size_t x, std::size_t f) { return f < 2 ? v[f * G + x] : v[x] + v[G + x]; };
+    const auto atH = [&](const std::vector<double>& v, std::size_t h, std::size_t f) { return f < 2 ? v[f * nH + h] : v[h] + v[nH + h]; };
+    if (atH(nh, 0, 2) < 20) return out;
+    // a choice's score on fold f's days (f 2: all), -1e300 where it is no choice there
+    const auto scoreOf = [&](std::size_t kq, std::size_t f) -> double {
       const std::size_t hq = kq % nXH / nX, bq = kq % nX % nB;
       // never without a stop, held over the night or not (a position is protected from its fill: without one a trade
       // lost up to 27% overnight in the UK's backtest, and on 8 Dec MOON, bought for the day without one, fell 17% in
       // its first hour), and at most stopmax daily volatilities under the buy's limit
-      if (!(tB[bq] > 0 && tB[bq] * s0 < 1)) continue;
-      if (stopMax > 0 && tB[bq] > stopMax) continue;
-      if (nh[hq] < 20) continue;
+      if (!(tB[bq] > 0 && tB[bq] * s0 < 1)) return -1e300;
+      if (stopMax > 0 && tB[bq] > stopMax) return -1e300;
+      if (atH(nh, hq, f) < (f < 2 ? 10 : 20)) return -1e300;
       // the weighted days: their mean over the weights, its error over the effective number of days (equal weights:
       // the plain mean and the days' count)
-      const double n = nw[hq], nEff = nw2[hq] > 0 ? n * n / nw2[hq] : 0.0;
+      const double n = atH(nw, hq, f), n2 = atH(nw2, hq, f), nEff = n2 > 0 ? n * n / n2 : 0.0;
       // the record per session its slot is taken (a trade held 5 sessions against 5 trades of one): a filled
       // trade's sessions on average, 1 when it never filled
-      const double nf = fc[kq / nX];
-      const double per = nf > 0 ? std::max(1.0, sd[kq] / nf) : 1.0;
-      const double m = sm[kq] / n, v = std::max(0.0, s2[kq] / n - m * m);
+      const double nf = f < 2 ? fc[f * GF + kq / nX] : fc[kq / nX] + fc[GF + kq / nX];
+      const double per = nf > 0 ? std::max(1.0, at(sd, kq, f) / nf) : 1.0;
+      const double m = at(sm, kq, f) / n, v = std::max(0.0, at(s2, kq, f) / n - m * m);
       double sc = (m - std::sqrt(v / nEff)) / per;
       if (recovery) {  // the recovery period, shortest best (a bracket that gains only)
-        if (!(sc > 0)) continue;
+        if (!(sc > 0)) return -1e300;
         const double loss = -std::log((1 - tB[bq] * s0) * (1 - stopSlip * s0));  // the stop's distance under the buy's limit
-        sc = -(loss / sc);
-        if (sc > best) best = sc, bk = kq;
-        continue;
+        return -(loss / sc);
       }
       if (downside) {  // the record over the downside deviation (only a record that gains is a choice)
-        if (!(sc > 0)) continue;
-        sc /= std::sqrt(std::max(sn[kq] / n, 1e-12));
+        if (!(sc > 0)) return -1e300;
+        sc /= std::sqrt(std::max(at(sn, kq, f) / n, 1e-12));
       }
-      if (sc > best) best = sc, bk = kq;
+      return sc;
+    };
+    double best = -1e300, bestF[2] = {-1e300, -1e300};
+    std::size_t bk = 0, bkF[2] = {0, 0};
+    for (std::size_t kq = 0; kq < G; ++kq) {
+      if (const double sc = scoreOf(kq, 2); sc > best) best = sc, bk = kq;
+      for (std::size_t f = 0; f < 2; ++f)
+        if (const double sc = scoreOf(kq, f); sc > bestF[f]) bestF[f] = sc, bkF[f] = kq;
     }
     if (best == -1e300) return out;  // no choice allowed (none with a stop): no trade
+    // the expected return out of sample: each fold's choice on the other fold's days (one fold without a choice: none)
+    double oos = 0, ow = 0;
+    for (std::size_t f = 0; f < 2; ++f) {
+      if (bestF[f] == -1e300) continue;
+      const std::size_t g = 1 - f, hq = bkF[f] % nXH / nX;
+      const double n = atH(nw, hq, g);
+      if (n > 0) oos += at(sm, bkF[f], g), ow += n;
+    }
     const std::size_t md = bk / nXH / nEn, e = bk / nXH % nEn, hz = bk % nXH / nX, kx = bk % nX, a = kx / nB, b = kx % nB;
     out[3] = c0 * (1 + tE[e] * s0);  // the buy's limit, the bracket's base
     out[0] = tA[a] > 0 ? out[3] * (1 + tA[a] * s0) : 0.0;
     out[1] = tB[b] > 0 && tB[b] * s0 < 1 ? out[3] * (1 - tB[b] * s0) : 0.0;
-    out[2] = std::expm1(sm[bk] / nw[hz]);
+    out[2] = ow > 0 ? std::expm1(oos / ow) : 0.0;  // its expected return, out of sample (no estimate: none)
     out[4] = md == 1 ? 1.0 : 0.0;
     out[5] = double(md), out[6] = double(e), out[7] = double(kx), out[8] = double(hz + 1);
     return out;
