@@ -9,7 +9,8 @@ name: Pages
 #   desk/history.json        each market's history by day, ready to show (the C++ tools' ofm_scan desk, from the
 #                            bridge's records)
 #   charts/<MARKET>.json     the shares on the desk (positions, held, today's, the next session's
-#                            orders): their last 90 daily bars as moves from the last close (no prices; ofm_scan charts)
+#                            orders): their last 90 daily bars as moves from the last close, each day's learnt
+#                            bracket with them (the scan's levels/<MARKET>.json; no prices; ofm_scan charts)
 #   charts5/<MARKET>.json    the same shares' last 3 sessions of 5-minute bars the same way (svr-net/eod-intraday)
 on:
   push:
@@ -63,7 +64,7 @@ jobs:
           cp -r web site
           # only these paths' contents from the store (a sparse, blobless clone)
           git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod
-          git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json
+          git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json /levels/
           mkdir -p site/store/bridge site/store/desk site/store/charts site/store/charts5
           cp -r eod/bridge/cloud site/store/bridge/
           # the inputs' keys (only to know whether the history and the charts change; the C++ tools make them): the
@@ -78,7 +79,7 @@ jobs:
           ix=$( (git ls-remote "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod-intraday.git" HEAD 2>/dev/null || true) | cut -c1-12)
           [ -n "$ix" ] || echo "::warning::EOD_TOKEN here cannot read svr-net/eod-intraday: no 5-minute charts (the github-pages environment's EOD_TOKEN, if it has one, needs that repository too)"
           echo "$ix" > ix.txt
-          ck=$( { cat tickers.txt; echo "$ix"; for mo in $months; do git -C eod ls-tree -r HEAD ibkr | grep "/daily/$mo.csv" || true; done; } | sha256sum | cut -c1-16)
+          ck=$( { cat tickers.txt; echo "$ix"; git -C eod ls-tree -r HEAD levels || true; for mo in $months; do git -C eod ls-tree -r HEAD ibkr | grep "/daily/$mo.csv" || true; done; } | sha256sum | cut -c1-16)
           jq -n --arg h "$hk" --arg c "$ck" '{history: $h, charts: $c}' > site/store/desk/keys.json
           build=true
           if [ "${{ github.event_name }}" != push ] && live=$(curl -fsS --max-time 20 "$LIVE/desk/keys.json") &&

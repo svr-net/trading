@@ -15,16 +15,23 @@ awk -F, -v c="$cut" 'NR == 1 || $1 < c' "$W/full.csv" > "$W/cut.csv"
 backs=$("$BIN" --list | awk '/^back ends:/ { s = 1; next } s { print $1 }')
 # the live parameters (the traded value floor scaled to the generated market)
 LIVE="--param stopslip=0.1 --param staleopen=1 --param mcnnstep=5 --param mcesl=0.1 --param minvalue=1000 --param hold=2"
+# every run at once (each back end's, and the shorter market's): the checks take the longest run's time, not their sum
+pids=""
+for b in $backs; do
+  X_TRADELOG="$W/$b.log" "$BIN" --csv "$W/full.csv" --costs US --backend "$b" $LIVE --json "$W/$b.json" --orders "$W/$b.orders" --trace "$W/$b.tr" --levels "$W/$b.levels" > "$W/$b.out" &
+  pids="$pids $!"
+done
+"$BIN" --csv "$W/cut.csv" --costs US $LIVE --trace "$W/cut.tr" > /dev/null &
+pids="$pids $!"
+for p in $pids; do wait "$p" || { echo "FAIL: a run of the checks failed"; exit 1; }; done
 first=""
 for b in $backs; do
-  X_TRADELOG="$W/$b.log" "$BIN" --csv "$W/full.csv" --costs US --backend "$b" $LIVE --json "$W/$b.json" --orders "$W/$b.orders" --trace "$W/$b.tr" > "$W/$b.out"
   sed 's/"backend":"[a-z]*"//' "$W/$b.json" > "$W/$b.cmp"
   if [ -z "$first" ]; then first=$b; continue; fi
-  for x in cmp tr orders log; do
+  for x in cmp tr orders log levels; do
     cmp -s "$W/$first.$x" "$W/$b.$x" || { echo "FAIL: the back ends $first and $b differ ($x)"; exit 1; }
   done
 done
-"$BIN" --csv "$W/cut.csv" --costs US $LIVE --trace "$W/cut.tr" > /dev/null
 n=$(wc -l < "$W/cut.tr")
 [ "$n" -gt 10 ] || { echo "FAIL: only $n orders on the shorter market"; exit 1; }
 head -n "$n" "$W/$first.tr" | cmp -s - "$W/cut.tr" || { echo "FAIL: an order changed with later data (look-ahead)"; exit 1; }
@@ -41,4 +48,7 @@ jq -e 'all(.orders[]; .bracketStop != null and .bracketStop > 0)' "$W/$first.ord
 jq -e '([.orders[].ticker]) as $o | all(.watch[]; .bracketStop != null and .bracketStop > 0 and .expected > 0 and .cost > 0 and (.ticker as $t | $o | index($t) | not))
        and ([.watch[] | .expected] as $e | $e == ($e | sort | reverse))' "$W/$first.orders" > /dev/null \
   || { echo "FAIL: the watchlist: an entry without a stop or an expected gain, out of order, or one of the orders"; jq -c '.watch[] | {ticker, expected, bracketStop}' "$W/$first.orders"; exit 1; }
+# the desk's learnt brackets day by day: every order's, each day's take-profit over its buy and its stop under it
+jq -e --slurpfile o "$W/$first.orders" '([$o[0].orders[].ticker] - keys) == [] and all(.[][]; (.[2] == null or .[3] == null or .[1] == null) or (.[2] > .[1] and .[3] < .[1]))' "$W/$first.levels" > /dev/null \
+  || { echo "FAIL: the learnt brackets: an order without its days, or a take-profit under its buy or a stop over it"; exit 1; }
 echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop; the watchlist ($(jq '.watch | length' "$W/$first.orders") shares) each with a stop and a gain after costs, none of the orders"

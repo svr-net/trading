@@ -935,6 +935,13 @@ int cmdRun(const std::vector<std::string>& args) {
   // trades among equals. Nothing before the final order list sees a cost: the backtests are the same.
   // Each size's final run an actor of its own, all at once as the memory allows; each one's expected profit after
   // costs of its final orders at total/kk each (-1: failed).
+  // the desk's held shares (the bridge's state in the store): their learnt brackets day by day too, for the charts
+  std::string heldList;
+  if (ojson hs; tryOJson("data/eoddata/bridge/cloud/" + market + "/state.json", hs))
+    for (const char* k : {"held", "shares"})
+      if (hs.contains(k) && hs[k].is_array())
+        for (const auto& r : hs[k])
+          if (r.contains("ticker") && r["ticker"].is_string()) heldList += (heldList.empty() ? "" : ",") + r["ticker"].get<std::string>();
   const auto finalRuns = [&](const std::vector<int>& kks) {
     std::map<int, double> out;
     const std::size_t w = widthOf(kks.size());
@@ -950,7 +957,8 @@ int cmdRun(const std::vector<std::string>& args) {
         const auto wa = withCapital(finalArgs, total / kk, "final-" + Kk);
         cmd.insert(cmd.end(), wa.begin(), wa.end());
         if (learnt) cmd.push_back("--money"), cmd.push_back(g(total));
-        cmd.insert(cmd.end(), {"--json", "data/budget/final-" + Kk + ".json", "--orders", "data/budget/final-orders-" + Kk + ".json", "--net", "data/budget/net-" + Kk + ".bin"});
+        cmd.insert(cmd.end(), {"--json", "data/budget/final-" + Kk + ".json", "--orders", "data/budget/final-orders-" + Kk + ".json", "--net", "data/budget/net-" + Kk + ".bin",
+                               "--levels", "data/budget/levels-" + Kk + ".json", "--levels-for", heldList});
         running.emplace_back(kk, spawn(cmd, env, "data/budget/final-" + Kk + ".txt"));
       }
       const auto [kk, p] = running.front();
@@ -1063,7 +1071,12 @@ int cmdRun(const std::vector<std::string>& args) {
   if (total <= 0) book["orders"] = ojson::array(), book["watch"] = ojson::array();
   book["budget"] = {{"total", total}, {"trades", split}, {"amount", total / split}, {"share", share}};
   writeFile("data/budget/orders-" + K + ".json", book.dump());
-  if (publish) writeFile("data/eoddata/orders/" + market + ".json", book.dump());
+  if (publish) {
+    writeFile("data/eoddata/orders/" + market + ".json", book.dump());
+    // the desk shares' learnt brackets day by day (the page's charts draw them as bands over the bars)
+    if (fs::exists("data/budget/levels-" + K + ".json"))
+      fs::create_directories("data/eoddata/levels"), fs::copy_file("data/budget/levels-" + K + ".json", "data/eoddata/levels/" + market + ".json", fs::copy_options::overwrite_existing);
+  }
   ojson rec = ojson::object();
   for (const auto& [d, v] : record) rec[d] = std::round(v * 1e8) / 1e8;
   ojson al = ojson::object();
@@ -1446,13 +1459,30 @@ int cmdCharts(const std::vector<std::string>& a) {
         dates[c[1]].push_back(c[0].substr(0, 10));
       }
     }
+    // each share's learnt bracket day by day (STORE/levels/<MARKET>.json, the scan's: the buy limit, the take-profit and
+    // the stop as moves from that day's close), by date
+    std::map<std::string, std::map<std::string, std::array<double, 3>>> lv;
+    if (ojson lj; tryOJson(store + "/levels/" + M + ".json", lj))
+      for (auto it = lj.begin(); it != lj.end(); ++it)
+        for (const auto& r : it.value())
+          if (r.is_array() && r.size() >= 4) {
+            std::array<double, 3> x{};
+            for (std::size_t q = 0; q < 3; ++q) x[q] = r[q + 1].is_number() ? r[q + 1].get<double>() : NAN;
+            lv[code(it.key())][r[0].get<std::string>()] = x;
+          }
     ojson out = ojson::object();
     for (const auto& [k, b] : bars) {
       const double last = b.back()[3];
       if (!(last > 0)) continue;
+      const auto L = lv.find(code(k));
       ojson rows = ojson::array();
-      for (std::size_t i = b.size() > 90 ? b.size() - 90 : 0; i < b.size(); ++i)
-        rows.push_back({dates[k][i], r5(b[i][0] / last - 1), r5(b[i][1] / last - 1), r5(b[i][2] / last - 1), r5(b[i][3] / last - 1)});
+      for (std::size_t i = b.size() > 90 ? b.size() - 90 : 0; i < b.size(); ++i) {
+        ojson row{dates[k][i], r5(b[i][0] / last - 1), r5(b[i][1] / last - 1), r5(b[i][2] / last - 1), r5(b[i][3] / last - 1)};
+        if (L != lv.end())  // the day's bracket on the same scale: its level is (1 + its move from that day's close) x that close
+          if (const auto d = L->second.find(dates[k][i]); d != L->second.end())
+            for (double x : d->second) row.push_back(std::isfinite(x) ? ojson(r5((1 + x) * b[i][3] / last - 1)) : ojson());
+        rows.push_back(row);
+      }
       out[k] = rows;
     }
     writeFile(site + "/store/charts/" + M + ".json", out.dump());
@@ -1710,6 +1740,9 @@ int cmdTest() {
     writeFile((cd / "site/data/uk.json").string(), R"({"orders":[{"ticker":"LSE:AAA"}]})");
     writeFile((cd / "site/store/bridge/cloud/UK/state.json").string(), R"({"held":[{"ticker":"CCC"}]})");
     writeFile((cd / "site/store/bridge/cloud/account.json").string(), R"({"positions":[{"symbol":"BT A","currency":"GBP"},{"symbol":"ZZZ","currency":"USD"}]})");
+    // AAA's learnt bracket on its last day (the scan's levels: the buy, the take-profit, the stop from that day's close)
+    fs::create_directories(cd / "eod/levels");
+    writeFile((cd / "eod/levels/UK.json").string(), R"({"LSE:AAA":[["2026-11-16",-0.01,0.02,-0.03]]})");
     // the 5-minute store: AAA's last 3 of 4 sessions over two months (the newest month first), a bar without its open
     fs::create_directories(cd / "ix/LSE/AAA");
     writeFile((cd / "ix/LSE/AAA/2026-10.json").string(), R"({"days":{"2026-10-30":[["08:00",2,1,1.5,1.2,9]],"2026-10-31":[["08:00",3,2,2.5,2.2,9]]}})");
@@ -1725,6 +1758,10 @@ int cmdTest() {
     check(ch.size() == 2 && ch.contains("LSE:AAA") && ch.contains("LSE:BT A") && ch["LSE:AAA"].size() == 90 && ch["LSE:AAA"].back()[4] == 0.0 &&
               std::fabs(ch["LSE:AAA"][0][4].get<double>() - (110.0 / 199 - 1)) < 1e-5 && std::fabs(ch["LSE:AAA"][0][2].get<double>() - (110.0 / 199 - 1)) < 1e-5,
           "charts: the desk's shares only, the last 90 bars as moves from the last close");
+    const auto& lastRow = ch["LSE:AAA"].back();
+    check(lastRow.size() == 8 && std::fabs(lastRow[5].get<double>() + 0.01) < 1e-9 && std::fabs(lastRow[6].get<double>() - 0.02) < 1e-9 && std::fabs(lastRow[7].get<double>() + 0.03) < 1e-9 &&
+              ch["LSE:BT A"].back().size() == 5,
+          "charts: a day's learnt bracket (buy, take-profit, stop) on the bars' scale, none where it has none");
     fs::remove_all(cd);
     std::cout << "charts: the desk's shares' last 90 bars and last 3 sessions of 5-minute bars as moves from the last close, no prices; OK\n";
   }

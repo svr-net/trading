@@ -74,6 +74,7 @@ struct Options {
   std::map<std::string, double> params;
   double capital = 5000, advShare = 0.01, minOrder = 500;
   double money = 0;  // --money: the market's money for the book: its number of orders learnt each evening (0: --slots)
+  std::string levels, levelsFor;  // --levels FILE: the desk shares' learnt bracket each day; --levels-for A,B: more of them
   std::size_t slots = 5, roll = 5;
   bool tiered = false, list = false;
   unsigned seed = 7;
@@ -103,6 +104,8 @@ Options parse(int argc, char** argv) {
       o.params[v.substr(0, e)] = std::atof(v.c_str() + e + 1);
     } else if (a == "--capital") o.capital = std::atof(next().c_str());
     else if (a == "--money") o.money = std::atof(next().c_str());
+    else if (a == "--levels") o.levels = next();
+    else if (a == "--levels-for") o.levelsFor = next();
     else if (a == "--slots") o.slots = std::size_t(std::max(1, std::atoi(next().c_str())));
     else if (a == "--stamp-free") o.stampFree = next();
     else if (a == "--venues") o.venues = next();
@@ -1827,6 +1830,37 @@ int main(int argc, char** argv) {
   if (!o.ordersOut.empty()) {
     writeBook(B, L, o.ordersOut);
     std::printf("strategy: the watchlist: %zu shares after the target expected to gain after their costs\n", B.watch.size());
+  }
+  if (!o.levels.empty()) {  // the desk's shares (the book's orders, the watchlist, --levels-for: those held), each day's learnt
+    // bracket over its last 90 sessions: the buy limit, the take-profit and the stop as moves from that day's close (no
+    // prices: the page's charts), empty where the share was not traded that day
+    std::set<std::size_t> shares;
+    for (const auto* l : {&B.final, &B.watch})
+      for (const auto& x : *l) shares.insert(x.i);
+    const auto codeOf = [](std::string x) { return x.substr(x.find_last_of(':') == std::string::npos ? 0 : x.find_last_of(':') + 1); };
+    std::set<std::string> extra;
+    std::stringstream ss(o.levelsFor);
+    for (std::string x; std::getline(ss, x, ',');)
+      if (!x.empty()) extra.insert(codeOf(x));
+    for (std::size_t i = 0; i < N; ++i)
+      if (extra.count(codeOf(d.tickers[i]))) shares.insert(i);
+    std::ofstream f(o.levels);
+    f << "{";
+    std::size_t q = 0;
+    for (std::size_t i : shares) {
+      f << (q++ ? "," : "") << jstr(d.tickers[i]) << ":[";
+      std::size_t r = 0;
+      for (std::size_t t = L + 1 > 90 ? L + 1 - 90 : 0; t <= L; ++t) {
+        const double c = d.Cf[t * N + i];
+        if (!in[t * N + i] || !(c > 0)) continue;
+        const auto lv = tradeLv(t, i);
+        const auto rel = [&](double x) { return x > 0 ? jnum(x / c - 1, "%.5f") : std::string("null"); };
+        f << (r++ ? "," : "") << "[" << jstr(d.days[t]) << "," << rel(lv[3]) << "," << rel(lv[0]) << "," << rel(lv[1]) << "]";
+      }
+      f << "]";
+    }
+    f << "}\n";
+    std::printf("strategy: the desk's learnt brackets: %zu shares, their last 90 sessions\n", shares.size());
   }
   return 0;
 }
