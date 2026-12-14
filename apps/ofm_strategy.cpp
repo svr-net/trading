@@ -638,12 +638,21 @@ int main(int argc, char** argv) {
 
   // the rescan: only the given tickers are candidates, on the last day only (the rest of the market stays the model's
   // input: its futures, its network's features)
+  // A line "TICKER n" is a share held, with n sessions it may still be held (today's included): not a buy, but a
+  // position judged by holding it from now (below, the orders' writer).
   const bool rescan = !o.rescan.empty();
+  std::map<std::string, std::size_t> heldLeft;
   if (rescan) {
     std::set<std::string> uni;
     std::istringstream us_(slurp(o.rescan));
-    for (std::string l; std::getline(us_, l);)
-      if (!l.empty()) uni.insert(l);
+    for (std::string l; std::getline(us_, l);) {
+      std::istringstream ls(l);
+      std::string tk;
+      long long left = 0;
+      if (!(ls >> tk)) continue;
+      if (ls >> left && left > 0) heldLeft[tk] = std::size_t(left);
+      else uni.insert(tk);
+    }
     for (std::size_t i = 0; i < N; ++i)
       if (!uni.count(d.tickers[i])) in[(T - 1) * N + i] = 0;
   }
@@ -797,7 +806,11 @@ int main(int argc, char** argv) {
   const bool staleOpenLv = P["staleopen"] > 0;
   const double stopMax = P["stopmax"];
   const bool downside = P["downside"] > 0, recovery = P["recovery"] > 0;
-  const auto learnLv = [&](std::size_t t, std::size_t i, LvScratch& w) -> std::array<double, 9> {
+  // holdFrom > 0: a position already held, judged from now: in it at each replayed session's start (its open, the
+  // whole of it), its bracket from there, held at most holdFrom sessions; its buying cost is paid already and its
+  // selling cost is paid whether it is sold now or later, so its expected return from now is the rescan's whole case
+  // for holding it (out[3]: the price now, the bracket's base)
+  const auto learnLv = [&](std::size_t t, std::size_t i, LvScratch& w, std::size_t holdFrom = 0) -> std::array<double, 9> {
     std::array<double, 9> out{0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
     const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
     // each filled day's result before costs: the costs come only at the last step, once the orders are final (the
@@ -879,8 +892,12 @@ int main(int argc, char** argv) {
           fc[ff + off / nX + h] += wf;
         }
       };
+      if (holdFrom) {  // held from the session's start: no buy, the whole position, its bracket from its open
+        holdVec(q, O, s, O, false, yB, qB, dB);
+        add(0, yB, qB, dB, 1.0);
+      }
       const double fa = auctionPart(q, i);  // the part the opening auction fills
-      for (std::size_t e = 0; e < nEn; ++e) {
+      for (std::size_t e = 0; e < nEn && !holdFrom; ++e) {
         const double lim = c * (1 + tE[e] * s);
         const bool inAuction = O <= lim, later = Lw <= lim;
         if (inAuction) holdVec(q, lim, s, O, false, yB, qB, dB);  // bought in the auction (either mode), its part
@@ -902,6 +919,7 @@ int main(int argc, char** argv) {
     // a choice's score on fold f's days (f 2: all), -1e300 where it is no choice there
     const auto scoreOf = [&](std::size_t kq, std::size_t f) -> double {
       const std::size_t hq = kq % nXH / nX, bq = kq % nX % nB;
+      if (holdFrom && (kq / nXH != 0 || hq >= holdFrom)) return -1e300;  // a position: held from now, its sessions left
       // never without a stop, held over the night or not (a position is protected from its fill: without one a trade
       // lost up to 27% overnight in the UK's backtest, and on 8 Dec MOON, bought for the day without one, fell 17% in
       // its first hour), and at most stopmax daily volatilities under the buy's limit
@@ -945,7 +963,7 @@ int main(int argc, char** argv) {
       if (n > 0) oos += at(sm, bkF[f], g), ow += n;
     }
     const std::size_t md = bk / nXH / nEn, e = bk / nXH % nEn, hz = bk % nXH / nX, kx = bk % nX, a = kx / nB, b = kx % nB;
-    out[3] = c0 * (1 + tE[e] * s0);  // the buy's limit, the bracket's base
+    out[3] = holdFrom ? c0 : c0 * (1 + tE[e] * s0);  // the buy's limit (a position: the price now), the bracket's base
     out[0] = tA[a] > 0 ? out[3] * (1 + tA[a] * s0) : 0.0;
     out[1] = tB[b] > 0 && tB[b] * s0 < 1 ? out[3] * (1 - tB[b] * s0) : 0.0;
     out[2] = ow > 0 ? std::expm1(oos / ow) : 0.0;  // its expected return, out of sample (no estimate: none)
@@ -1431,6 +1449,20 @@ int main(int argc, char** argv) {
         << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << "}";
     };
     for (std::size_t q = 0; q < bk.final.size(); ++q) writeOrder(q, bk.final[q]);
+    // The rescan's positions: each held on while holding it from now is expected to gain (its bracket learnt from the
+    // price now, over the sessions it has left); one that is not is left out, and the bridge sells it.
+    if (rescan) {
+      std::size_t q = bk.final.size();
+      LvScratch hw;
+      for (std::size_t i = 0; i < N; ++i) {
+        const auto h = heldLeft.find(d.tickers[i]);
+        if (h == heldLeft.end()) continue;
+        const auto lv = learnLv(L, i, hw, h->second);
+        if (!(lv[5] >= 0 && lv[2] > 0 && lv[1] > 0)) continue;
+        f << (q++ ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"held\":true,\"close\":" << jnum(d.Cf[L * N + i]) << ",\"bracketTake\":" << (lv[0] > 0 ? jnum(lv[0]) : "null")
+          << ",\"bracketStop\":" << jnum(lv[1]) << ",\"days\":" << std::size_t(lv[8]) << ",\"expected\":" << jnum(lv[2]) << ",\"sigma\":" << jnum(d.sigma[L * N + i]) << "}";
+      }
+    }
     // The watchlist: the ranked shares after the target, each with its own learnt trade (its buy limit, bracket and
     // holding, as an order's), only those expected to gain after their round trip, best first. Not placed at the open:
     // the bridge's 5-minute checks buy one once its price comes down to its limit while a slot of the book is free.

@@ -92,7 +92,9 @@ inline std::string row(const std::vector<std::string>& cols, const std::string& 
 
 // The rescan's orders (the engine's orders file), or null: no rescan in the store, or the engine failed or took longer
 // than `seconds`.
-inline nlohmann::ordered_json run(const std::string& market, const std::string& day, const Bars& bars, int seconds = 120) {
+// held: the shares held, each with the sessions it may still be held (today's included): judged by holding them from
+// now, not as buys (a line "TICKER n" of the engine's --rescan list).
+inline nlohmann::ordered_json run(const std::string& market, const std::string& day, const Bars& bars, const std::map<std::string, long long>& held = {}, int seconds = 120) {
   const fs::path dir = prepared(market, day);
   if (dir.empty() || bars.empty()) return nullptr;
   std::vector<std::string> args = nlohmann::json::parse(std::ifstream(dir / "args.json")).get<std::vector<std::string>>();
@@ -119,7 +121,11 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
     }
     std::ofstream uni(dir / "now.txt");
     for (const auto& [tk, b] : bars)
-      if (!b.empty()) out << row(cols, day, tk, b), uni << tk << "\n";
+      if (!b.empty()) {
+        out << row(cols, day, tk, b), uni << tk;
+        if (const auto h = held.find(tk); h != held.end() && h->second > 0) uni << " " << h->second;
+        uni << "\n";
+      }
     *(csv + 1) = "now.csv";
   }
   fs::remove(dir / "now.json");
