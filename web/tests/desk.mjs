@@ -47,8 +47,9 @@ const files = {
     { date: '2026-11-20', orders: 0, bought: 1, pnl: { GBP: 12 }, net: 12, rows: [{ share: 'BBB', state: 'closed', ret: 0.02, pnl: 12, commission: 3, currency: 'GBP' }] }],
   orders: 0, bought: 2, gained: 0.5, total: { GBP: -23 } } }),
 };
-// the scan's market files (data/<market>.json) where a test needs its own: the US with no money, the EU's money placing
-// two of its three orders at the open (the third waits for money)
+// the scan's market files (data/<market>.json), every market's its own (a real file of the repository's would make the
+// tests hang on the scans' latest books): the US with no money, the EU's money placing two of its three orders at the
+// open (the third waits for money)
 const order = (ticker, placed, capital) => ({ ticker, limit: -0.01, takeBuy: 0.02, stopBuy: -0.02, days: 1, probs: { final: 0.2 }, expected: 0.003, placed, capital });
 const data = {
   '/data/us.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 10, amount: 0, share: 0, currency: 'USD' }, orders: [order('UUU', true, 0), order('VVV', true, 0)] }),
@@ -60,6 +61,8 @@ const data = {
   // APAC's own scan gave it no money (its orders kept apart), the newest split (its own, the only one) 20%: placed
   '/data/apac.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 2, amount: 0, share: 0, full: 10000, currency: 'AUD', at: '2026-12-13T22:00:00Z', split: { APAC: 0.2, UK: 0.5 } },
     orders: [], unfunded: [order('PPP', true, 3000), order('QQQ', true, 3000)] }),
+  // INDEX: its own book too, so no real file of the repository's (the scans' own newer split) takes part
+  '/data/index.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 0, amount: 0, share: 0, currency: 'EUR' }, orders: [] }),
 };
 const outside = [];
 
