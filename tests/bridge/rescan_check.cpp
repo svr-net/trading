@@ -47,10 +47,16 @@ echo '{"asOf":"2026-12-09","orders":[{"ticker":"AAA","limit":100.5}]}' > now.jso
   expect(args.find("--csv now.csv --costs UK --capital 5000 --slots 3 --rescan now.txt --net net.bin --orders now.json") != std::string::npos &&
              slurp(day / "seen.txt") == "AAA\n" && slurp(day / "lc.txt") == (day / "lc").string() + "\n",
          "the evening's arguments, the candidates, the network and the learn cache: " + args);
+  {  // a share held: its line with the sessions it may still be held, so the engine judges it as a position
+    stand(R"(cp now.txt seen.txt; echo '{"orders":[]}' > now.json)");
+    const bridge::rescan::Bars two{{"AAA", {{100, 101, 99, 100.5}}}, {"BBB", {{50, 51, 49, 50.5}}}};
+    bridge::rescan::run("UK", "2026-12-09", two, {{"BBB", 2}});
+    expect(slurp(day / "seen.txt") == "AAA\nBBB 2\n", "a held share listed with its sessions left: " + slurp(day / "seen.txt"));
+  }
   stand("exit 3");
   expect(bridge::rescan::run("UK", "2026-12-09", bars).is_null(), "the engine failed: no answer");
   stand("sleep 5");
-  expect(bridge::rescan::run("UK", "2026-12-09", bars, 1).is_null(), "the engine too slow: stopped, no answer");
+  expect(bridge::rescan::run("UK", "2026-12-09", bars, {}, 1).is_null(), "the engine too slow: stopped, no answer");
   fs::remove_all(root);
   return bad ? 1 : 0;
 }

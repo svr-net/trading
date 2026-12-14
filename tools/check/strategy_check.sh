@@ -51,4 +51,14 @@ jq -e '([.orders[].ticker]) as $o | all(.watch[]; .bracketStop != null and .brac
 # the desk's learnt brackets day by day: every order's, each day's take-profit over its buy and its stop under it
 jq -e --slurpfile o "$W/$first.orders" '([$o[0].orders[].ticker] - keys) == [] and all(.[][]; (.[2] == null or .[3] == null or .[1] == null) or (.[2] > .[1] and .[3] < .[1]))' "$W/$first.levels" > /dev/null \
   || { echo "FAIL: the learnt brackets: an order without its days, or a take-profit under its buy or a stop over it"; exit 1; }
-echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop; the watchlist ($(jq '.watch | length' "$W/$first.orders") shares) each with a stop and a gain after costs, none of the orders"
+# the 5-minute rescan: a share held is judged by holding it from now (never a buy): kept while that is expected to
+# gain, with a stop and its sessions left at most; the rest are buys as in the book
+jq -r '.orders[].ticker' "$W/$first.orders" > "$W/rescan.txt"
+held=$(head -n 3 "$W/rescan.txt"); tail -n +4 "$W/rescan.txt" > "$W/rescan.tmp"
+for t in $held; do echo "$t 2"; done >> "$W/rescan.tmp"; mv "$W/rescan.tmp" "$W/rescan.txt"
+"$BIN" --csv "$W/full.csv" --costs US $LIVE --rescan "$W/rescan.txt" --orders "$W/rescan.json" > /dev/null || { echo "FAIL: the rescan did not run"; exit 1; }
+jq -e --arg h "$(echo $held)" '($h | split(" ")) as $held
+       | all(.orders[]; (.ticker as $t | $held | index($t)) as $i | if $i then .held == true and .bracketStop > 0 and .expected > 0 and .days <= 2 and .limit == null else .held != true end)
+       and ([.orders[] | select(.held == true)] | length) > 0' "$W/rescan.json" > /dev/null \
+  || { echo "FAIL: the rescan's held shares: one bought, kept without a stop or a gain, or none kept"; jq -c '.orders[] | {ticker, held, limit, bracketStop, expected, days}' "$W/rescan.json"; exit 1; }
+echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop; the watchlist ($(jq '.watch | length' "$W/$first.orders") shares) each with a stop and a gain after costs, none of the orders; the rescan holds $(jq '[.orders[] | select(.held == true)] | length' "$W/rescan.json") of 3 held shares on from now"
