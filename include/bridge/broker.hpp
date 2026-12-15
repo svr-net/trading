@@ -135,6 +135,8 @@ class Broker {
   virtual void cancel(int orderId) = 0;
   // The share's finished bars of today of `minutes` (1 or 5: open, high, low, close), oldest first; none by default.
   virtual std::vector<std::array<double, 4>> todayBars(const Share&, int /*minutes*/) { return {}; }
+  // The session before today's last close, as the share's last todayBars read it (asks IBKR nothing); NaN: not read.
+  virtual double lastClose(const Share&) { return NAN; }
   // The share's opening price today from its quote (delayed allowed; NaN: none), where its 5-minute bars are not given.
   virtual double openToday(const Share&) { return NAN; }
   // How far behind the share's market data is, in minutes (0: real time). A paper account fills its orders from the

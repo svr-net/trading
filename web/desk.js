@@ -304,7 +304,7 @@ async function openChart(markets, ticker, levels) {
     state.chart = { bars: all[key].map(([d, o, h, l, c, by, tk, sl]) => ({ d, o, h, l, c, by, tk, sl })), levels, ticker, m };
     drawChart();
     const bands = state.chart.bars.some((b) => b.tk != null || b.sl != null);
-    $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published)${bands ? ' · each session\'s learnt bracket as bands: buy to take-profit green, stop to buy red, the buy dashed' : ''}${levels ? ` · the bracket working, from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
+    $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published)${bands ? ' · the bracket as bands (each session\'s learnt one, stepping at every 5-minute check that moved it): buy to take-profit green, stop to buy red, the buy dashed' : ''}${levels ? ` · the bracket working, from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
     $('chart-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     return;
   }

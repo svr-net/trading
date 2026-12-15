@@ -79,7 +79,9 @@ jobs:
           ix=$( (git ls-remote "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod-intraday.git" HEAD 2>/dev/null || true) | cut -c1-12)
           [ -n "$ix" ] || echo "::warning::EOD_TOKEN here cannot read svr-net/eod-intraday: no 5-minute charts (the github-pages environment's EOD_TOKEN, if it has one, needs that repository too)"
           echo "$ix" > ix.txt
-          ck=$( { cat tickers.txt; echo "$ix"; git -C eod ls-tree -r HEAD levels || true; for mo in $months; do git -C eod ls-tree -r HEAD ibkr | grep "/daily/$mo.csv" || true; done; } | sha256sum | cut -c1-16)
+          # (the bridge's record of its checks too: today's bars and the levels it worked, the 5-minute charts' steps)
+          ck=$( { cat tickers.txt; echo "$ix"; git -C eod ls-tree -r HEAD levels || true; for mo in $months; do git -C eod ls-tree -r HEAD ibkr | grep "/daily/$mo.csv" || true; done
+                  jq -c '[.files // {} | to_entries[] | select(.key | startswith("holds-")) | .value | (fromjson? // {}) | .intraday // empty]' eod/bridge/state.json 2>/dev/null || true; } | sha256sum | cut -c1-16)
           jq -n --arg h "$hk" --arg c "$ck" '{history: $h, charts: $c}' > site/store/desk/keys.json
           build=true
           if [ "${{ github.event_name }}" != push ] && live=$(curl -fsS --max-time 20 "$LIVE/desk/keys.json") &&

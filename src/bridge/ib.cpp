@@ -476,15 +476,52 @@ Share Ib::qualifyOne(const Share& s) {
 }
 
 // Today's finished bars of `minutes` (1 or 5): the latest session's bars, the last one (still forming) left out.
+// 5-minute bars: read once per 5 minutes per share (kept for every step that asks in them), two sessions at a time
+// (the session before's close kept with them, for lastClose), and within IBKR's limit on bar requests: over it, the
+// bars last kept (or none: the share sits this check out, the callers asking for the ones that matter most first).
 std::vector<std::array<double, 4>> Ib::todayBars(const Share& s, int minutes) {
-  const auto all = minutes == 1 ? history(s, "", "1 D", "1 min", 30, "1-minute bars") : intradayBars(s, "", "1 D", 30);
-  std::vector<std::array<double, 4>> out;
-  if (all.empty()) return out;
   const auto dayOf = [](const std::string& t) { return t.substr(0, t.find_first_of(" \t")); };
-  const std::string day = dayOf(all.back().time);
-  for (std::size_t k = 0; k + 1 < all.size(); ++k)
-    if (dayOf(all[k].time) == day) out.push_back({all[k].open, all[k].high, all[k].low, all[k].close});
-  return out;
+  if (minutes == 1) {
+    const auto all = history(s, "", "1 D", "1 min", 30, "1-minute bars");
+    std::vector<std::array<double, 4>> out;
+    if (all.empty()) return out;
+    const std::string day = dayOf(all.back().time);
+    for (std::size_t k = 0; k + 1 < all.size(); ++k)
+      if (dayOf(all[k].time) == day) out.push_back({all[k].open, all[k].high, all[k].low, all[k].close});
+    return out;
+  }
+  const std::string key = s.conId ? std::to_string(s.conId) : s.symbol + "@" + s.exchange;
+  const long long period = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() / 300;
+  {
+    std::lock_guard<std::mutex> l(barsM_);
+    const auto it = barsKept_.find(key);
+    if (it != barsKept_.end() && it->second.period == period) return it->second.bars;
+    const auto now = std::chrono::steady_clock::now();
+    while (!barsAsked_.empty() && now - barsAsked_.front() > std::chrono::seconds(kBarWindowSeconds)) barsAsked_.pop_front();
+    if (barsAsked_.size() >= kBarRequests) return it != barsKept_.end() ? it->second.bars : std::vector<std::array<double, 4>>{};
+    barsAsked_.push_back(now);
+  }
+  const auto all = intradayBars(s, "", "2 D", 30);
+  Kept k;
+  k.period = period;
+  if (!all.empty()) {
+    const std::string day = dayOf(all.back().time);
+    for (std::size_t q = 0; q + 1 < all.size(); ++q)
+      if (dayOf(all[q].time) == day) k.bars.push_back({all[q].open, all[q].high, all[q].low, all[q].close});
+    for (std::size_t q = all.size(); q-- > 0;)
+      if (dayOf(all[q].time) != day) {
+        k.prevClose = all[q].close;
+        break;
+      }
+  }
+  std::lock_guard<std::mutex> l(barsM_);
+  barsKept_[key] = k;
+  return k.bars;
+}
+double Ib::lastClose(const Share& s) {
+  std::lock_guard<std::mutex> l(barsM_);
+  const auto it = barsKept_.find(s.conId ? std::to_string(s.conId) : s.symbol + "@" + s.exchange);
+  return it == barsKept_.end() ? NAN : it->second.prevClose;
 }
 
 bool Ib::modify(int orderId, double limit, double aux) {

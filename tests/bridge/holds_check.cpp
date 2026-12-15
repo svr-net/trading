@@ -706,6 +706,11 @@ static std::string learntLimitsCheck() {
   const auto aStop = b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "STP" && t.status != "Cancelled"; });
   check(aTake.size() == 1 && aTake[0]->order.limit == 365.5 && aStop.size() == 1 && aStop[0]->order.aux == 343.5 && contains(first, "(learnt for now)"),
         "the held share's bracket learnt for now: a take 4% over 351, a stop 2% under it: " + first);
+  const ojson rec = state(st)["intraday"];  // the day's record for the desk's 5-minute charts
+  check(rec.value("day", std::string()) == TODAY && rec["bars"].contains("DDD") && rec["bars"]["DDD"][0][0] == "08:00" && rec["bars"]["DDD"][0][4] == 100.0 &&
+            rec["levels"][TODAY]["DDD"].back()[1] == 99.5 && rec["levels"][TODAY]["DDD"].back()[3] == 95.0 && rec["levels"][TODAY]["AAA"].back()[2] == 365.5 &&
+            rec["levels"][TODAY]["AAA"].back()[3] == 343.5 && rec["levels"][TODAY]["AAA"].back()[0] == "09:00",
+        "the day's record: today's bars as read, the levels working at the check: " + rec.dump());
   ojson s2 = state(st);
   s2["plans"]["DDD"]["dips"]["score"] = ojson::array({ojson::array({-0.001, -0.002, -0.001, -0.002, -0.003, -0.004, -0.005})});
   save(st, s2);

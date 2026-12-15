@@ -6,7 +6,10 @@
 // that includes IBKR's headers.
 #pragma once
 
+#include <chrono>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <map>
 #include <memory>
 #include <string>
@@ -56,6 +59,11 @@ class Ib : public Broker {
   void cancel(int orderId) override;
   Fate fate(int orderId, int seconds) override;
   std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes) override;
+  double lastClose(const Share& s) override;
+  // IBKR's limit on bar requests: at most this many in any ten minutes (beyond it IBKR holds them back; 15 Dec a
+  // check asking for 19 shares' bars ran past its 10 minutes)
+  static constexpr std::size_t kBarRequests = 60;
+  static constexpr int kBarWindowSeconds = 600;
   bool modify(const Ord& o, double limit, double aux) override { return modify(o.orderId, limit, aux); }
   void sleep(double seconds) override;
 
@@ -102,6 +110,16 @@ class Ib : public Broker {
                            const std::string& what, const std::string& show = "TRADES");
   Share qualifyOne(const Share& s);
   bool replace(int id);
+  // today's 5-minute bars kept for the 5 minutes they were read in (every step of a check, and the other markets',
+  // ask IBKR once), with the session before's close; the bar requests of the last ten minutes
+  struct Kept {
+    long long period = -1;
+    std::vector<std::array<double, 4>> bars;
+    double prevClose = NAN;
+  };
+  std::mutex barsM_;
+  std::map<std::string, Kept> barsKept_;
+  std::deque<std::chrono::steady_clock::time_point> barsAsked_;
 };
 
 }  // namespace bridge
