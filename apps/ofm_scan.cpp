@@ -734,16 +734,15 @@ int cmdRun(const std::vector<std::string>& args) {
     if (cur != "EUR" || !rates.count(mcur)) die(market + ": no rate for " + mcur + " (or the limit's currency " + cur + " is not EUR)");
     total = daily * rates.at(mcur);
     if (learnt) {
-      // its record and its trades learnt at the money it trades with: its last share of the account's money, or an
-      // equal part of it among the markets where that is more (a market with little or none is judged at the size it
-      // could have, not at nothing). At the whole limit every market's orders were sized as if it had all the money:
-      // too large for its shares to fill (the EU, 13 Dec: one order of 48,225 EUR, 3% filled, 10 buys in a year), its
-      // record near nothing, so no money and no orders, and its count of 1 learnt again at that size.
-      const double equal = 1.0 / double(std::max<std::size_t>(1, config["markets"].size()));
-      const double part = std::max(prevBudget.value("share", 0.0), equal);
+      // every market judged at the same size every evening: an equal part of the account's money among the markets.
+      // Never at its own last share: that made a loop (its share set its orders' size, the size its record, the record
+      // its next share: the EU on 14 Dec, judged at 20% +11.6% a year and given 24%, judged at that 24% three hours
+      // later +0.5% and given nothing). Nor at the whole limit: orders too large for its shares to fill (the EU, 13 Dec:
+      // one order of 48,225 EUR, 3% filled, 10 buys in a year).
+      const double part = 1.0 / double(std::max<std::size_t>(1, config["markets"].size()));
       total *= part;
-      std::cout << "budget:   " << market << " judged at " << f("%.0f", 100 * part) << "% of the account's money (" << thousands(total) << " " << mcur << "): "
-                << (part > equal ? "its last share" : "an equal part among the " + std::to_string(config["markets"].size()) + " markets") << "\n";
+      std::cout << "budget:   " << market << " judged at " << f("%.0f", 100 * part) << "% of the account's money (" << thousands(total) << " " << mcur
+                << "): an equal part among the " << config["markets"].size() << " markets\n";
     }
   }
   const std::vector<std::string> finalArgs = argsM;
