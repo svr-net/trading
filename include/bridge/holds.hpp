@@ -284,7 +284,7 @@ class Holds {
     for (const auto& p : ib_.positions())
       if (p.qty > 0) held_[p.share.symbol] = p;
     adopt(action_ == "record");
-    if (action_ == "protect" && book.is_object()) refreshTables(book);
+    if (action_ == "protect" && book.is_object()) takeMoney(book), refreshTables(book);
     if (action_ == "protect") protect();
     if (action_ == "record") record();
     if (action_ == "liquidate") liquidate();
@@ -500,6 +500,55 @@ class Holds {
         n += x != before;
       }
     if (n) lines_.push_back("learnt tables refreshed from the newest scan for " + std::to_string(n) + " share" + (n == 1 ? "" : "s"));
+    // a share of the book with no plan yet (its market had no money at the placing): watched from now, so the checks
+    // buy it as soon as the market's money and the rescan allow
+    std::size_t added = 0;
+    if (st_.contains("money") && st_["money"].is_number() && st_["money"].get<double>() > 0)
+      for (const auto& [tk, o] : by) added += addWatchPlan(*o);
+    if (added) lines_.push_back(std::to_string(added) + " more share" + (added == 1 ? "" : "s") + " watched through the session (the market's money now allows buys)");
+  }
+  // The market's money taken from the newest split at every check (the book sized on it, as the placing is): a scan
+  // during the session moves the money between the markets at once; never more than the account's own (no margin).
+  void takeMoney(const ojson& book) {
+    if (!book.contains("budget") || !book.at("budget").is_object() || !book.at("budget").contains("total") || !book.at("budget").at("total").is_number()) return;
+    const double now = std::max(0.0, book.at("budget").at("total").get<double>());
+    const double was = st_.contains("money") && st_["money"].is_number() ? st_["money"].get<double>() : NAN;
+    if (std::isfinite(was) && std::fabs(now - was) <= 0.005 * std::max(1.0, was)) return;
+    st_["money"] = now;
+    if (book.contains("slots") && book.at("slots").is_number() && book.at("slots").get<long long>() > 0) st_["slots"] = book.at("slots").get<long long>();
+    lines_.push_back("the market's money from the newest split: " + g(now) + (std::isfinite(was) ? " (was " + g(was) + ")" : ""));
+  }
+  // A watched plan for a share of the book not planned yet (as the placing watches one): its contract, its price scale
+  // against IBKR's last close, its learnt limit, bracket and tables; the 5-minute rescan buys it.
+  bool addWatchPlan(const ojson& o) {
+    const std::string ticker = str(o, "ticker");
+    const auto colon = ticker.rfind(':');
+    const std::string sym = ibSymbol(colon == std::string::npos ? ticker : ticker.substr(colon + 1), market_);
+    if (ticker.empty() || map("plans").contains(sym) || map("positions").contains(sym) || held_.count(sym) || !(num(o, "close") > 0)) return false;
+    const Share c0 = shareOf(ticker, market_);
+    const Share c = c0.valid() ? ib_.qualify(c0) : Share{};
+    if (!c.valid()) return false;
+    const double ref = ib_.referenceClose(c), r = std::isnan(ref) ? NAN : ref / num(o, "close");
+    double scale = NAN;
+    for (double sc : {1.0, 0.01, 100.0})
+      if (r > 0 && std::fabs(std::log(r / sc)) < 0.05) {
+        scale = sc;
+        break;
+      }
+    if (std::isnan(scale)) return false;
+    ojson withPx = o;
+    withPx["limit"] = has(o, "limit") && num(o, "limit") > 0 ? num(o, "limit") : num(o, "close");
+    const double qty = sharesFor(o, capitalOf(o, capital_), perShare(withPx, market_));
+    if (qty < 1) return false;
+    ojson plan = {{"conId", (long long)c.conId}, {"ticker", ticker}, {"limit", num(withPx, "limit") * scale}, {"qty", qty}, {"bracket", true},
+                  {"bracketTake", has(o, "bracketTake") && num(o, "bracketTake") > 0 ? ojson(num(o, "bracketTake") * scale) : ojson()},
+                  {"bracketStopAt", has(o, "bracketStop") && num(o, "bracketStop") > 0 ? ojson(num(o, "bracketStop") * scale) : ojson()},
+                  {"scale", scale}, {"exit", "up"}, {"exitAbove", ojson()}, {"days", has(o, "days") && num(o, "days") > 0 ? (long long)num(o, "days") : 1LL},
+                  {"expected", has(o, "expected") ? num(o, "expected") : 0.0}, {"watch", true}, {"fallback", "watching"}, {"placed", today_}};
+    if (has(o, "sigma") && num(o, "sigma") > 0) plan["sigma"] = num(o, "sigma");
+    carryOpening(o, plan);
+    map("plans")[sym] = plan;
+    return true;
   }
   // The market's minute (its time of day) of the session's n-th 5-minute bar's start.
   int minuteNow(std::size_t n) const {
