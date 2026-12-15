@@ -1766,9 +1766,10 @@ int cmdCharts(const std::vector<std::string>& a) {
             if (steps && steps->is_array())
               for (const auto& x : *steps)
                 if (x.is_array() && x.size() >= 4 && x[0].is_string() && x[0].get<std::string>() <= t.substr(6)) at = &x;
-            if (at)
+            if (at) {
               for (std::size_t k = 1; k <= 3; ++k) row.push_back((*at)[k].is_number() && (*at)[k].get<double>() > 0 ? ojson(r5((*at)[k].get<double>() / last - 1)) : ojson());
-            else
+              if (at->size() >= 5 && (*at)[4].is_number()) row.push_back((*at)[4]);  // its chance of a net profit at that check
+            } else
               withBracket(row, sym, sessionOf[q], last);  // the bracket working that session
             rows.push_back(row);
           }
@@ -2130,7 +2131,7 @@ int cmdTest() {
       const ojson holdsUK = {{"intraday", {{"day", "2026-11-04"},
                                            {"bars", {{"AAA", ojson::array({ojson::array({"08:00", 5, 6, 4.5, 5.5}), ojson::array({"08:05", 5.5, 6, 5, 6})})}}},
                                            {"levels", {{"2026-11-03", {{"AAA", ojson::array({ojson::array({"08:05", 4.8, 6.5, 4.0})})}}},
-                                                       {"2026-11-04", {{"AAA", ojson::array({ojson::array({"08:00", 5.0, nullptr, 4.5}), ojson::array({"08:05", 5.2, nullptr, 4.6})})}}}}}}}};
+                                                       {"2026-11-04", {{"AAA", ojson::array({ojson::array({"08:00", 5.0, nullptr, 4.5}), ojson::array({"08:05", 5.2, nullptr, 4.6, 0.55})})}}}}}}}};
       fs::create_directories(cd / "eod/bridge");
       writeFile((cd / "eod/bridge/state.json").string(), ojson{{"files", {{"holds-UK.json", holdsUK.dump()}}}}.dump());
       cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string(), (cd / "ix").string()});
@@ -2140,6 +2141,7 @@ int cmdTest() {
       check(a5.size() == 5 && a5.back()[0] == "11-04 08:05" && a5.back()[4] == 0.0 && a5[3][0] == "11-04 08:00", "charts: today's bars from the bridge as the newest session");
       check(near(a5[3][5], 5.0 / 6 - 1) && a5[3][6].is_null() && near(a5[3][7], 4.5 / 6 - 1) && near(a5[4][5], 5.2 / 6 - 1) && near(a5[4][7], 4.6 / 6 - 1),
             "charts: the bridge's levels stepping at each check");
+      check(a5[4].size() == 9 && a5[4][8] == 0.55 && a5[3].size() == 8, "charts: the chance of a net profit each check aimed at, where it has one");
       check(near(a5[2][5], 4.8 / 6 - 1) && near(a5[2][6], 6.5 / 6 - 1) && near(a5[1][5], 1.0 * 185 / 6 - 1),
             "charts: an earlier session's levels from its checks, its learnt bracket before the first");
     }
@@ -2173,11 +2175,31 @@ int cmdTest() {
     // bracket's score; a dip of 0 always fills (buying at the price then); the choice one of the grid's
     const auto t = dips::table(d, "2026-04-01", 60, 1, 0.0, 60);
     check(t.contains("minute") && t["minute"].size() == t["score"].size() && t["score"][0].size() == dips::grid().size(), "dips: a row per half hour, a score per dip");
-    const auto [dip, dsc] = dips::choose(t, 600);
-    check(std::isfinite(dsc) && dip >= 0, "dips: a dip chosen at 10:00");
+    const auto dc = dips::choose(t, 600);
+    check(std::isfinite(dc.score) && dc.dip >= 0 && dc.p >= 0 && dc.p <= 1 && t.contains("win"), "dips: a dip chosen at 10:00, with its chance of a net profit");
+    {  // among the dips that pay, the most likely to end in a net profit; none pays: the best score (no buy)
+      ojson tt = {{"minute", ojson::array({600})}, {"rest", ojson::array({0.01})},
+                  {"score", ojson::array({ojson::array({0.002, 0.001, -0.001, 0.0005, -0.1, -0.1, -0.1})})}, {"win", ojson::array({ojson::array({0.4, 0.55, 0.9, 0.5, 0.0, 0.0, 0.0})})}};
+      const auto c1 = dips::choose(tt, 610);
+      check(c1.p == 0.55 && std::fabs(c1.dip - 0.0025) < 1e-12, "dips: the paying dip most likely to profit (not the likelier one that does not pay)");
+      tt["score"][0] = ojson::array({-0.002, -0.001, -0.003, -0.004, -0.1, -0.1, -0.1});
+      check(dips::choose(tt, 610).score == -0.001, "dips: none pays: the best score, 0 or under");
+    }
     const auto br = dips::brackets(d, "2026-04-01", 60, 1, 60);
     check(br.contains("rows") && br["rows"][0]["score"].size() == dips::bracketGrid().size() * dips::bracketGrid().size(), "dips: a bracket's score per take and stop");
     check(std::isfinite(dips::chooseBracket(br, 600, 1).score) && std::isnan(dips::chooseBracket(br, 600, 2).score), "dips: a bracket for the sessions left it was learnt for, none for others");
+    {  // a bracket's chance of a net profit: its take's exits over the price paid count, its stop's under it do not, the
+       // close's by its spread; among those that gain, the likeliest
+      const auto& g = dips::bracketGrid();
+      ojson row = {{"minute", 600}, {"left", 1}, {"rest", 0.02}, {"score", ojson::array()}, {"pt", ojson::array()}, {"ps", ojson::array()}, {"em", ojson::array()}, {"es", ojson::array()}};
+      for (std::size_t q = 0; q < g.size() * g.size(); ++q)
+        row["score"].push_back(q == 5 || q == 10 ? 0.001 : -0.001), row["pt"].push_back(q == 10 ? 0.7 : 0.5), row["ps"].push_back(0.3), row["em"].push_back(0.0), row["es"].push_back(0.01);
+      const ojson bt = {{"rows", ojson::array({row})}};
+      const double w10 = dips::winOf(row, 10, 0.0);  // take 1.5 moves, stop 1.5: 0.7 at the take, the close's 0 left
+      check(std::fabs(w10 - 0.7) < 1e-9 && std::fabs(dips::winOf(row, 10, 0.05) - 0.0) < 1e-9, "dips: a bracket's chance of a net profit over the price paid");
+      const auto cb = dips::chooseBracket(bt, 610, 1, 0.0);
+      check(std::fabs(cb.take - 1.5 * 0.02) < 1e-12 && std::fabs(cb.p - 0.7) < 1e-9, "dips: among the brackets that gain, the likeliest to end in a net profit");
+    }
     std::cout << "dips: the buy limit and the bracket through the session, learnt from the share's 5-minute bars (a score per dip, per take and stop); OK\n";
   }
   return 0;
