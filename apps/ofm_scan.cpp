@@ -1686,6 +1686,22 @@ int cmdCharts(const std::vector<std::string>& a) {
       if (d == B->second.end()) return;
       for (double x : d->second) row.push_back(std::isfinite(x) && x > 0 ? ojson(r5(x / last - 1)) : ojson());
     };
+    // the bridge's record (svr-net/eod: its state's holds-<MARKET>.json): today's bars as its 5-minute checks read
+    // them, and each share's working buy limit, take-profit and stop at every check that changed one, by session
+    ojson rec = ojson::object();
+    if (ojson bs; tryOJson(store + "/bridge/state.json", bs) && bs.contains("files") && bs["files"].is_object() && bs["files"].contains("holds-" + M + ".json") &&
+                  bs["files"]["holds-" + M + ".json"].is_string())
+      try {
+        const ojson h = ojson::parse(bs["files"]["holds-" + M + ".json"].get<std::string>());
+        if (h.contains("intraday") && h["intraday"].is_object()) rec = h["intraday"];
+      } catch (...) {
+      }
+    const auto recOf = [&](const char* k, const std::string& sym) -> const ojson* {  // by the desk's name of the share
+      if (!rec.contains(k) || !rec[k].is_object()) return nullptr;
+      for (auto it = rec[k].begin(); it != rec[k].end(); ++it)
+        if (code(it.key()) == sym) return &it.value();
+      return nullptr;
+    };
     if (!intraday.empty()) {  // the last 3 sessions' 5-minute bars, as moves from the last bar's close
       ojson out5 = ojson::object();
       std::set<std::string> done;
@@ -1697,20 +1713,30 @@ int cmdCharts(const std::vector<std::string>& a) {
         std::vector<std::string> dirs;
         if (raw.find(':') != std::string::npos) dirs.push_back(raw.substr(0, raw.find(':')));
         for (const auto& e : exchanges.at(M)) dirs.push_back(e);
-        for (const auto& ex : dirs) {
-          const fs::path d = fs::path(intraday) / ex / sym;
-          if (!fs::exists(d)) continue;
-          std::vector<fs::path> months;
-          for (const auto& e : fs::directory_iterator(d))
-            if (e.path().extension() == ".json") months.push_back(e.path());
-          std::sort(months.rbegin(), months.rend());
+        for (std::size_t ei = 0; ei <= dirs.size(); ++ei) {  // its store folder, else (last) the bridge's bars of today alone
           std::map<std::string, ojson> days;  // the newest sessions first found, kept in date order
-          for (const auto& mf : months) {
-            ojson mj;
-            if (!tryOJson(mf.string(), mj) || !mj.contains("days") || !mj["days"].is_object()) continue;
-            for (auto it = mj["days"].begin(); it != mj["days"].end(); ++it) days[it.key()] = it.value();
-            if (days.size() >= 3) break;
+          if (ei < dirs.size()) {
+            const fs::path d = fs::path(intraday) / dirs[ei] / sym;
+            if (!fs::exists(d)) continue;
+            std::vector<fs::path> months;
+            for (const auto& e : fs::directory_iterator(d))
+              if (e.path().extension() == ".json") months.push_back(e.path());
+            std::sort(months.rbegin(), months.rend());
+            for (const auto& mf : months) {
+              ojson mj;
+              if (!tryOJson(mf.string(), mj) || !mj.contains("days") || !mj["days"].is_object()) continue;
+              for (auto it = mj["days"].begin(); it != mj["days"].end(); ++it) days[it.key()] = it.value();
+              if (days.size() >= 3) break;
+            }
           }
+          // today's session as the bridge's checks read it, until the store has it ([hh:mm, high, low, close, open])
+          if (const ojson* rb = recOf("bars", sym); rb && rb->is_array() && !rb->empty() && rec.contains("day") && rec["day"].is_string() && !days.count(rec["day"].get<std::string>())) {
+            ojson t = ojson::array();
+            for (const auto& x : *rb)
+              if (x.is_array() && x.size() >= 5) t.push_back({x[0], x[2], x[3], x[4], x[1]});
+            days[rec["day"].get<std::string>()] = t;
+          }
+          if (days.empty()) continue;
           while (days.size() > 3) days.erase(days.begin());
           std::vector<std::pair<std::string, std::array<double, 4>>> b;
           std::vector<std::string> sessionOf;  // each bar's session date
@@ -1730,7 +1756,20 @@ int cmdCharts(const std::vector<std::string>& a) {
           for (std::size_t q = 0; q < b.size(); ++q) {
             const auto& [t, v] = b[q];
             ojson row{t, r5(v[0] / last - 1), r5(v[1] / last - 1), r5(v[2] / last - 1), r5(v[3] / last - 1)};
-            withBracket(row, sym, sessionOf[q], last);  // the bracket working that session
+            // the bracket working then: the bridge's levels at its last check by this bar (they step at each check
+            // that moved one), else the session's learnt bracket
+            const ojson* steps = nullptr;
+            if (rec.contains("levels") && rec["levels"].is_object() && rec["levels"].contains(sessionOf[q]))
+              for (auto it = rec["levels"][sessionOf[q]].begin(); it != rec["levels"][sessionOf[q]].end(); ++it)
+                if (code(it.key()) == sym) steps = &it.value();
+            const ojson* at = nullptr;
+            if (steps && steps->is_array())
+              for (const auto& x : *steps)
+                if (x.is_array() && x.size() >= 4 && x[0].is_string() && x[0].get<std::string>() <= t.substr(6)) at = &x;
+            if (at)
+              for (std::size_t k = 1; k <= 3; ++k) row.push_back((*at)[k].is_number() && (*at)[k].get<double>() > 0 ? ojson(r5((*at)[k].get<double>() / last - 1)) : ojson());
+            else
+              withBracket(row, sym, sessionOf[q], last);  // the bracket working that session
             rows.push_back(row);
           }
           out5[raw] = rows;
@@ -2086,8 +2125,26 @@ int cmdTest() {
     const auto& last5 = c5["LSE:AAA"].back();
     check(last5.size() == 8 && near(last5[5], 1.0 * 185 / 5 - 1) && near(last5[6], 1.01 * 185 / 5 - 1) && c5["LSE:AAA"][0].size() == 5,
           "charts: the 5-minute bars carry their session's bracket the same way");
+    {  // the bridge's record (svr-net/eod): today's bars as its checks read them added as the newest session, and the
+       // levels it worked at each check stepping through each session (the session's learnt bracket before the first)
+      const ojson holdsUK = {{"intraday", {{"day", "2026-11-04"},
+                                           {"bars", {{"AAA", ojson::array({ojson::array({"08:00", 5, 6, 4.5, 5.5}), ojson::array({"08:05", 5.5, 6, 5, 6})})}}},
+                                           {"levels", {{"2026-11-03", {{"AAA", ojson::array({ojson::array({"08:05", 4.8, 6.5, 4.0})})}}},
+                                                       {"2026-11-04", {{"AAA", ojson::array({ojson::array({"08:00", 5.0, nullptr, 4.5}), ojson::array({"08:05", 5.2, nullptr, 4.6})})}}}}}}}};
+      fs::create_directories(cd / "eod/bridge");
+      writeFile((cd / "eod/bridge/state.json").string(), ojson{{"files", {{"holds-UK.json", holdsUK.dump()}}}}.dump());
+      cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string(), (cd / "ix").string()});
+      ojson r5;
+      tryOJson((cd / "site/store/charts5/UK.json").string(), r5);
+      const auto& a5 = r5["LSE:AAA"];
+      check(a5.size() == 5 && a5.back()[0] == "11-04 08:05" && a5.back()[4] == 0.0 && a5[3][0] == "11-04 08:00", "charts: today's bars from the bridge as the newest session");
+      check(near(a5[3][5], 5.0 / 6 - 1) && a5[3][6].is_null() && near(a5[3][7], 4.5 / 6 - 1) && near(a5[4][5], 5.2 / 6 - 1) && near(a5[4][7], 4.6 / 6 - 1),
+            "charts: the bridge's levels stepping at each check");
+      check(near(a5[2][5], 4.8 / 6 - 1) && near(a5[2][6], 6.5 / 6 - 1) && near(a5[1][5], 1.0 * 185 / 6 - 1),
+            "charts: an earlier session's levels from its checks, its learnt bracket before the first");
+    }
     fs::remove_all(cd);
-    std::cout << "charts: the desk's shares' last 90 bars and last 3 sessions of 5-minute bars as moves from the last close, no prices; OK\n";
+    std::cout << "charts: the desk's shares' last 90 bars and last 3 sessions of 5-minute bars as moves from the last close (today's from the bridge's checks), the brackets stepping at each check, no prices; OK\n";
   }
   {  // a share's opening: its first three bars swing (an outlier among the day's), the rest are quiet; its depth under
      // the last close the deepest of the sessions' falls before then, a news day's left out

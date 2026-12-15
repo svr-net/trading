@@ -470,6 +470,57 @@ class Holds {
     stopToday();
     guard();
     openingStops();
+    recordLevels();
+  }
+
+  // The day's record for the desk's 5-minute charts, in the bridge's state (svr-net/eod; the bars' history is
+  // svr-net/eod-intraday's): each watched or held share's bars today as the checks read them, and its working buy
+  // limit, take-profit and stop at every check where one changed (the market's time, IBKR's prices). Today's bars
+  // only; the levels of the last 3 sessions.
+  static std::string hhmm(int minute) {
+    char b[8];
+    std::snprintf(b, sizeof b, "%02d:%02d", minute / 60 % 24, minute % 60);
+    return b;
+  }
+  int minuteOfDay() const {
+    using namespace std::chrono;
+    const auto local = locate_zone(marketOpen().at(market_).zone)->to_local(clock()());
+    return int(duration_cast<minutes>(local - floor<days>(local)).count());
+  }
+  static double sig6(double x) { return std::isfinite(x) && x != 0 ? std::stod(g(x)) : x; }
+  void recordBars(const Share& share, const std::string& sym, const std::vector<std::array<double, 4>>& b) {
+    ojson& rec = st_["intraday"];
+    if (!rec.is_object() || str(asMap(rec), "day") != today_) rec = {{"day", today_}, {"bars", ojson::object()}, {"levels", rec.is_object() && rec.contains("levels") ? rec["levels"] : ojson::object()}};
+    ojson rows = ojson::array();
+    for (std::size_t q = 0; q < b.size(); ++q) rows.push_back({hhmm(minuteNow(q + 1)), sig6(b[q][0]), sig6(b[q][1]), sig6(b[q][2]), sig6(b[q][3])});
+    rec["bars"][sym] = rows;
+    if (const double pc = ib_.lastClose(share); std::isfinite(pc)) rec["close"][sym] = pc;
+  }
+  void recordLevels() {
+    if (!st_.contains("intraday") || !st_["intraday"].is_object() || !st_["intraday"].contains("bars")) return;
+    ojson& rec = st_["intraday"];
+    std::map<std::string, std::array<double, 3>> now;
+    for (const auto& [sym, b] : rec["bars"].items()) now[sym] = {NAN, NAN, NAN};
+    if (now.empty()) return;
+    for (const auto& t : ib_.openOrders()) {
+      const auto it = now.find(t.share.symbol);
+      if (it == now.end() || t.dead()) continue;
+      if (t.action == "BUY" && t.type == "LMT" && t.ref == ref_) it->second[0] = t.limit;
+      if (t.action == "SELL" && t.ref.rfind(stopRef_, 0) == 0 && t.type == "LMT") it->second[1] = t.limit;
+      if (t.action == "SELL" && t.ref.rfind(stopRef_, 0) == 0 && t.type == "STP") it->second[2] = t.aux;
+    }
+    ojson& lv = rec["levels"];
+    if (!lv.is_object()) lv = ojson::object();
+    for (const auto& [sym, x] : now) {
+      ojson& rows = lv[today_][sym];
+      if (!rows.is_array()) rows = ojson::array();
+      const auto val = [](double v) { return std::isfinite(v) ? ojson(sig6(v)) : ojson(); };
+      const ojson row{hhmm(minuteOfDay()), val(x[0]), val(x[1]), val(x[2])};
+      if (!rows.empty() && rows.back()[1] == row[1] && rows.back()[2] == row[2] && rows.back()[3] == row[3]) continue;
+      if (rows.empty() && row[1].is_null() && row[2].is_null() && row[3].is_null()) continue;
+      rows.push_back(row);
+    }
+    while (lv.size() > 3) lv.erase(lv.begin().key());
   }
 
   // A plan's opening and its learnt buy limits and brackets through the session (learnt by the scan from the share's
@@ -646,9 +697,22 @@ class Holds {
       if (c.valid()) cands[str(p, "ticker")] = {sym, c, scaleOf(p), false, "plans"};
     }
     std::map<std::string, std::vector<std::array<double, 4>>> bars;  // the engine's prices (IBKR's over the scale)
-    for (const auto& [tk, cd] : cands) {
+    // the bars asked for in the order that matters (IBKR's limit on bar requests may leave the last for a later
+    // check): the shares held, today's orders, then the watched ones by their rank
+    std::vector<std::string> ask;
+    for (const auto& [tk, cd] : cands) ask.push_back(tk);
+    const auto rankOf = [&](const std::string& tk) {
+      const Cand& cd = cands.at(tk);
+      if (cd.held) return -2.0;
+      const ojson p = asMap(map("plans").value(cd.sym, ojson()));
+      return isTrue(p, "watch") ? (has(p, "rank") ? num(p, "rank") : 1e9) : -1.0;
+    };
+    std::stable_sort(ask.begin(), ask.end(), [&](const std::string& a, const std::string& b) { return rankOf(a) < rankOf(b); });
+    for (const auto& tk : ask) {
+      const Cand& cd = cands.at(tk);
       auto b = ib_.todayBars(cd.share, 5);
       if (b.empty()) continue;
+      recordBars(cd.share, cd.sym, b);
       for (auto& x : b)
         for (double& v : x) v /= cd.scale;
       bars[tk] = std::move(b);

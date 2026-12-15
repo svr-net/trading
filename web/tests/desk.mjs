@@ -128,11 +128,11 @@ await step('Today: a share bought today and held under its bracket in one row: t
 });
 await step("a chart: a held share's bars as moves from its last close, its take-profit and stop on it, daily and 5-minute", async () => {
   await page.click('#today tbody td.link');
-  await page.waitForFunction(() => /3 daily bars from IBKR, as moves from the last close \(no prices published\) · each session's learnt bracket as bands: buy to take-profit green, stop to buy red, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /3 daily bars from IBKR, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.waitForFunction(() => { const t = document.getElementById('params-trade').textContent;
     return /Paid.*349\.500/.test(t) && /Session.*2 of 2/.test(t) && /Stop at IBKR.*302\.400/.test(t); }, null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="5min"]');
-  await page.waitForFunction(() => /2 5-minute bars from IBKR, the last 3 sessions, as moves from the last close \(no prices published\) · each session's learnt bracket as bands: buy to take-profit green, stop to buy red/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /2 5-minute bars from IBKR, the last 3 sessions, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="daily"]');
   await page.waitForFunction(() => /3 daily bars from IBKR/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-close');
