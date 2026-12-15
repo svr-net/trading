@@ -332,7 +332,7 @@ class Bridge {
       r = isolated(m + " " + action, kJobSeconds, [&] {
         auto ib = Ib::connect(rec::clientId(m) + 7);
         Holds h(*ib, m, action, statePath, 1000.0, day);
-        h.setRescan([&](const rescan::Bars& bars, const std::map<std::string, long long>& held) { return rescan::run(m, day, bars, held); });
+        h.setRescan([&](const rescan::Bars& bars) { return rescan::run(m, day, bars); });
         const std::string summary = h.run(bk);
         ib->close();
         return ojson{{"lines", h.lines()}, {"last", summary}};
