@@ -20,6 +20,7 @@ on:
       - 'include/bridge/**'
       - 'src/bridge/**'
       - 'docker/ibkr/Dockerfile.ibkr'
+      - 'third_party/**'
       - 'docker/ibkr/ibkr-start.sh'
       - 'docker/ibkr/gateway-run.sh'
       - 'docker/ibkr/slim-rootfs.sh'
@@ -57,9 +58,10 @@ jobs:
           platforms: linux/amd64
           build-args: VERSION=${{ steps.v.outputs.sha }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
-          # The build cache keeps the system and IB Gateway layers byte for byte while the base image is the same.
-          cache-from: type=gha,scope=trading-ibkr
-          cache-to: type=gha,mode=max,scope=trading-ibkr
+          # One build cache in GitHub's registry, shared with CI's bridge check (never evicted, as the Actions cache was):
+          # with the base images pinned, the libraries' layers are built once, until their own lines change.
+          cache-from: type=registry,ref=ghcr.io/svr-net/trading-ibkr:buildcache
+          cache-to: type=registry,ref=ghcr.io/svr-net/trading-ibkr:buildcache,mode=max,ignore-error=true
           push: true
           tags: |
             ${{ steps.v.outputs.main && 'ghcr.io/svr-net/trading-ibkr:latest' || '' }}

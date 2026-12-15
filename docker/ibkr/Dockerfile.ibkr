@@ -6,7 +6,9 @@
 # image: the workflow passes them at run time.
 
 # --- IBKR's API, from IBKR's own installer (GPL-3): its C++ client's sources, built with the bridge below ----------
-FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk AS twsapi
+# Every base image pinned to its exact build (its digest): a tag that moves (a new Ubuntu or Java build) made every layer
+# after it miss the cache, every library downloaded and compiled again (15 Dec: libbid's host down, the build failed).
+FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk@sha256:a23dfdaf46f0fed2a5332565fe504fc02cfe0149ca68f6a58722ab96020cf68d AS twsapi
 ARG TWSAPI_URL=https://download2.interactivebrokers.com/installers/tws-api/stable/tws-api-stable-linux-x64.sh
 RUN apt-get update && apt-get install --no-install-recommends --yes curl ca-certificates && rm -rf /var/lib/apt/lists/*
 # An extra certificate authority only where the build's network re-signs HTTPS (a proxy): the build secret "ca", if given
@@ -27,7 +29,7 @@ COPY --from=twsapi /opt/twsapi/source/cppclient /cppclient
 # library (as IBKR's Intel_lib_build.txt builds it) and IBKR's client. Then the programs and every check (the hold
 # book, the day's steps and schedule, the recordings, the store on libgit2,
 # the bridge end to end): the stage is made only when they pass. CI builds it on every pull request (ci.yml, bridge-cpp).
-FROM ubuntu:24.04 AS cppdeps
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS cppdeps
 RUN apt-get update && apt-get install --no-install-recommends --yes g++ make cmake ninja-build curl ca-certificates \
       nlohmann-json3-dev libcurl4-openssl-dev libssl-dev zlib1g-dev pkg-config tzdata && rm -rf /var/lib/apt/lists/*
 # An extra certificate authority only where the build's network re-signs HTTPS (a proxy): the build secret "ca", if given
@@ -41,16 +43,19 @@ RUN set -e; mkdir -p /tmp/lg; curl -fsSL "$LIBGIT2_URL" | tar xz -C /tmp/lg --st
       -DBUILD_CLI=OFF -DUSE_SSH=OFF -DUSE_HTTPS=OpenSSL -DUSE_HTTP_PARSER=builtin -DREGEX_BACKEND=builtin -DUSE_BUNDLED_ZLIB=OFF > /dev/null; \
     cmake --build /tmp/lg-build > /dev/null && cmake --install /tmp/lg-build > /dev/null && ldconfig && rm -rf /tmp/lg /tmp/lg-build; \
     pkg-config --modversion libgit2 | grep -q '^1\.9'
-ARG PROTOBUF_URL=https://github.com/protocolbuffers/protobuf/releases/download/v3.12.4/protobuf-cpp-3.12.4.tar.gz
-RUN set -e; mkdir -p /tmp/pb /opt/pb/lib /opt/pb/include; curl -fsSL "$PROTOBUF_URL" | tar xz -C /tmp/pb --strip-components 1; \
+# protobuf and Intel's decimal library from the repository's own copies (third_party/README.md: their sources, licenses
+# and checksums), checked: no host's outage can break a build
+COPY third_party/protobuf-cpp-3.12.4.tar.gz third_party/IntelRDFPMathLib20U2.tar.gz /tmp/third_party/
+RUN set -e; echo "ccfbaaba52f67e0e6536a05f3df3f6618620d255513cfca3a07f5935b624e26b  /tmp/third_party/protobuf-cpp-3.12.4.tar.gz" | sha256sum -c -; \
+    mkdir -p /tmp/pb /opt/pb/lib /opt/pb/include; tar xzf /tmp/third_party/protobuf-cpp-3.12.4.tar.gz -C /tmp/pb --strip-components 1; \
     cmake -S /tmp/pb/cmake -B /tmp/pb-build -G Ninja -DCMAKE_BUILD_TYPE=Release -Dprotobuf_BUILD_TESTS=OFF \
       -Dprotobuf_BUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_CXX_FLAGS=-w > /dev/null; \
     cmake --build /tmp/pb-build --target libprotobuf > /dev/null; \
     cp /tmp/pb-build/libprotobuf.a /opt/pb/lib/ && cp -r /tmp/pb/src/google /opt/pb/include/ && rm -rf /tmp/pb /tmp/pb-build
-ARG BID_URL=https://www.netlib.org/misc/intel/IntelRDFPMathLib20U2.tar.gz
-RUN set -e; mkdir -p /tmp/bid /opt/bid; curl -fsSL "$BID_URL" | tar xz -C /tmp/bid --strip-components 1; \
+RUN set -e; echo "93c0c78e0989df88f8540bf38d6743734804cef1e40706fd8fe5c6a03f79e173  /tmp/third_party/IntelRDFPMathLib20U2.tar.gz" | sha256sum -c -; \
+    mkdir -p /tmp/bid /opt/bid; tar xzf /tmp/third_party/IntelRDFPMathLib20U2.tar.gz -C /tmp/bid --strip-components 1; \
     cd /tmp/bid/LIBRARY && make -s CC=gcc CALL_BY_REF=0 GLOBAL_RND=0 GLOBAL_FLAGS=0 UNCHANGED_BINARY_FLAGS=0 _CFLAGS_OPT=-fPIC > /dev/null 2>&1; \
-    cp libbid.a /opt/bid/ && rm -rf /tmp/bid
+    cp libbid.a /opt/bid/ && rm -rf /tmp/bid /tmp/third_party
 COPY --from=twsapi /opt/twsapi/source/cppclient/client /opt/twsapi-client
 # IBKR's client built once (about 260 files), in this cached layer: the bridge's builds link it (TWSAPI_LIB), as the
 # project's CMake would build it from TWSAPI_DIR (C++17, -O3, warnings off)
