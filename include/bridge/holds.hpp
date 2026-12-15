@@ -544,16 +544,28 @@ class Holds {
         for (const auto& o : book.at(k))
           if (o.is_object() && o.contains("ticker") && o.at("ticker").is_string()) by[o.at("ticker").get<std::string>()] = &o;
     std::size_t n = 0;
+    std::vector<std::string> dropped;
     for (const char* where : {"plans", "positions"})
       for (auto& [sym, x] : map(where).items()) {
         if (!x.is_object() || !x.contains("ticker") || !x.at("ticker").is_string()) continue;
         const auto it = by.find(x.at("ticker").get<std::string>());
+        // a share of today's plans that the newest scan no longer lists (not bought): no longer bought today, its
+        // tables being an older scan's; listed again by a later scan: bought again
+        if (std::string(where) == "plans" && !held_.count(sym) && str(x, "placed") == today_ && !by.empty()) {
+          if (it == by.end() && str(x, "dropped") != today_) x["dropped"] = today_, dropped.push_back(x.at("ticker").get<std::string>());
+          if (it != by.end() && x.contains("dropped")) x.erase("dropped");
+        }
         if (it == by.end()) continue;
         const ojson before = x;
         carryOpening(*it->second, x);
         n += x != before;
       }
     if (n) lines_.push_back("learnt tables refreshed from the newest scan for " + std::to_string(n) + " share" + (n == 1 ? "" : "s"));
+    if (!dropped.empty()) {
+      std::string list;
+      for (const auto& t : dropped) list += (list.empty() ? "" : ", ") + t;
+      lines_.push_back(std::to_string(dropped.size()) + " share" + (dropped.size() == 1 ? "" : "s") + " the newest scan no longer lists, no longer bought today: " + list);
+    }
     // a share of the book with no plan yet (its market had no money at the placing): watched from now, so the checks
     // buy it as soon as the market's money and the rescan allow
     std::size_t added = 0;
@@ -691,6 +703,7 @@ class Holds {
     for (const auto& sym : keys(map("plans"))) {  // today's orders and watchlist: bought (held) or not
       const ojson p = asMap(map("plans")[sym]);
       if (str(p, "placed") != today_ || !has(p, "ticker") || cands.count(str(p, "ticker")) || str(p, "exiting") == today_) continue;
+      if (!held_.count(sym) && str(p, "dropped") == today_) continue;  // the newest scan no longer lists it
       if (held_.count(sym)) {
         cands[str(p, "ticker")] = {sym, held_[sym].share, scaleOf(p), true, "plans"};
         continue;
@@ -1030,6 +1043,7 @@ class Holds {
     for (const auto& sym : keys(map("plans"))) {
       ojson& p = map("plans")[sym];
       if (!p.is_object() || str(p, "placed") != today_ || !has(p, "auctionUntil") || has(p, "fallback")) continue;
+      if (str(p, "dropped") == today_ && !held_.count(sym)) continue;  // the newest scan no longer lists it
       if (now < str(p, "auctionUntil")) continue;  // the auction-only buy still working
       if (held_.count(sym)) {
         p["fallback"] = "bought in the auction";
