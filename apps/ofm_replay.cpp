@@ -394,7 +394,7 @@ int main(int argc, char** argv) {
     };
     bridge::Holds h(sim, market, action, state, capital, sim.day);
     if (!rescanArgs.empty() && action == "protect" && (minute - open) % every == 0)
-      h.setRescan([&](const bridge::rescan::Bars& b, const std::map<std::string, long long>& held) { return bridge::rescan::run(market, sim.day, b, held); });
+      h.setRescan([&](const bridge::rescan::Bars& b) { return bridge::rescan::run(market, sim.day, b); });
     const std::string last = h.run(bk);
     if (std::getenv("OFM_REPLAY_LOG") && !h.lines().empty()) std::cerr << sim.day << " " << minute / 60 << ":" << minute % 60 << " " << last << "\n";
   };
