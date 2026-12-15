@@ -39,6 +39,7 @@
 
 #include "bridge/holds.hpp"
 #include "bridge/rescan.hpp"
+#include "scan/opening.hpp"
 
 namespace fs = std::filesystem;
 using bridge::ojson;
@@ -51,37 +52,8 @@ namespace {
   std::exit(2);
 }
 
-struct Bar {
-  int minute;  // the bar's start, minutes after midnight (the market's time)
-  double o, h, l, c, v;
-};
-
-// A share's 5-minute bars by day, from its folder of month files ({"days": {date: [[hh:mm, high, low, close, open, volume]]}}).
-std::map<std::string, std::vector<Bar>> loadBars(const fs::path& dir) {
-  std::map<std::string, std::vector<Bar>> out;
-  std::error_code ec;
-  for (const auto& e : fs::directory_iterator(dir, ec)) {
-    if (e.path().extension() != ".json") continue;
-    ojson j;
-    try {
-      j = ojson::parse(std::ifstream(e.path()));
-    } catch (...) {
-      continue;
-    }
-    if (!j.contains("days") || !j["days"].is_object()) continue;
-    for (const auto& [day, bars] : j["days"].items()) {
-      auto& v = out[day];
-      for (const auto& b : bars)
-        if (b.is_array() && b.size() >= 5 && b[0].is_string() && b[1].is_number() && b[2].is_number() && b[3].is_number() && b[4].is_number()) {
-          const std::string t = b[0].get<std::string>();
-          v.push_back({std::stoi(t.substr(0, 2)) * 60 + std::stoi(t.substr(3, 2)), b[4].get<double>(), b[1].get<double>(), b[2].get<double>(), b[3].get<double>(),
-                       b.size() > 5 && b[5].is_number() ? b[5].get<double>() : 0.0});
-        }
-      std::sort(v.begin(), v.end(), [](const Bar& a, const Bar& b) { return a.minute < b.minute; });
-    }
-  }
-  return out;
-}
+using opening::Bar;
+using opening::loadBars;
 
 // The simulated IBKR.
 class Sim : public bridge::Broker {
@@ -334,17 +306,10 @@ int main(int argc, char** argv) {
       for (const char* k : {"orders", "watch"})
         if (bk.contains(k))
           for (const auto& o : bk[k]) tickers.insert(o.value("ticker", ""));
-    const std::vector<std::string> plain = market == "UK" ? std::vector<std::string>{"LSE"} : market == "US" ? std::vector<std::string>{"NYSE", "NASDAQ"} : std::vector<std::string>{};
     for (const auto& tk : tickers) {
       const auto c = tk.find(':');
-      std::string sym = c == std::string::npos ? tk : tk.substr(c + 1);
-      std::string folder = sym;
-      std::replace(folder.begin(), folder.end(), ' ', '.');
-      for (const auto& ex : c == std::string::npos ? plain : std::vector<std::string>{tk.substr(0, c)})
-        if (fs::is_directory(fs::path(ix) / ex / folder)) {
-          sim.bars[bridge::ibSymbol(sym, market)] = loadBars(fs::path(ix) / ex / folder);
-          break;
-        }
+      const std::string sym = c == std::string::npos ? tk : tk.substr(c + 1), dir = opening::folderOf(ix, market, tk);
+      if (!dir.empty()) sim.bars[bridge::ibSymbol(sym, market)] = loadBars(dir);
     }
   }
   const auto& mo = bridge::marketOpen().at(market);
@@ -358,6 +323,12 @@ int main(int argc, char** argv) {
   std::size_t buys = 0, sells = 0, sessions = 0, noBars = 0;
   // the rescan's sessions: the CSV's rows by date (each session's folder gets those before it)
   const std::string rescanArgs = arg(a, "rescan"), lc = arg(a, "learn-cache");
+  // the sessions a share's opening is learnt from: the engine's half-life (its --param halflife=N in the rescan's
+  // arguments), as the scan learns it
+  std::size_t openingSessions = 60;
+  if (!rescanArgs.empty())
+    for (const auto& x : ojson::parse(std::ifstream(rescanArgs)).get<std::vector<std::string>>())
+      if (x.rfind("halflife=", 0) == 0) openingSessions = std::size_t(std::max(2, std::atoi(x.c_str() + 9)));
   const int every = std::max(5, std::atoi(arg(a, "every", "5").c_str()));
   std::string header;
   std::vector<std::pair<std::string, std::string>> rows;  // date, line
@@ -418,6 +389,15 @@ int main(int argc, char** argv) {
     {  // the book's money, as the scan gives it the bridge (its budget): no buy beyond it
       ojson b = bk->second;
       b["budget"] = {{"total", total}};
+      for (const char* k : {"orders", "watch"})  // each share's opening, learnt from its bars before the session (as the scan adds it)
+        if (b.contains(k) && b[k].is_array())
+          for (auto& o : b[k]) {
+            const std::string tk = o.value("ticker", "");
+            const auto s = sim.bars.find(bridge::ibSymbol(tk.substr(tk.find(':') == std::string::npos ? 0 : tk.find(':') + 1), market));
+            if (s == sim.bars.end()) continue;
+            const auto w = opening::of(s->second, d, openingSessions);
+            if (w.until >= 0) o["openUntil"] = opening::hhmm(w.until), o["openDrop"] = w.drop;
+          }
       run("place", b, open - 15);
     }
     for (int m = open + 5; m < open + len - 10; m += 5) run("protect", ojson(), m);

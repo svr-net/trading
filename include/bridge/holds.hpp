@@ -372,6 +372,8 @@ class Holds {
     if (has(plan, "bracketStopAt") && num(plan, "bracketStopAt") > 0) pos["bracketStop"] = num(plan, "bracketStopAt");
     if (has(plan, "scale") && num(plan, "scale") != 0) pos["scale"] = num(plan, "scale");
     if (has(plan, "ticker")) pos["ticker"] = plan.at("ticker");  // the engine's name for it (the rescan's)
+    if (plan.contains("openUntil") && plan.at("openUntil").is_string() && has(plan, "openDrop"))  // its opening, learnt (openingStops)
+      pos["openUntil"] = plan.at("openUntil"), pos["openDrop"] = num(plan, "openDrop");
     return pos;
   }
 
@@ -466,6 +468,46 @@ class Holds {
     rescanStep();
     stopToday();
     guard();
+    openingStops();
+  }
+
+  // A plan's opening (learnt by the scan from the share's bars): kept with it, and with the position it becomes.
+  static void carryOpening(const ojson& from, ojson& to) {
+    if (from.contains("openUntil") && from.at("openUntil").is_string() && has(from, "openDrop") && num(from, "openDrop") >= 0)
+      to["openUntil"] = from.at("openUntil"), to["openDrop"] = num(from, "openDrop");
+  }
+  // Its opening's noise not over yet (the market's time now before its openUntil, today).
+  bool inOpening(const ojson& pos) const {
+    if (!pos.is_object() || !pos.contains("openUntil") || !pos.at("openUntil").is_string() || !has(pos, "openDrop")) return false;
+    const std::string u = pos.at("openUntil").get<std::string>();
+    if (u.size() < 5) return false;
+    const auto& mo = marketOpen().at(market_);
+    return clock()() < localToday(mo.zone, std::stoi(u.substr(0, 2)), std::stoi(u.substr(3, 2)));
+  }
+  // Each held share's stop through its opening: until its opening's noise is over (its openUntil), the stop rests that
+  // much further down (its bracket's stop less the deepest its opening has gone under the last close, openDrop); then
+  // back at its bracket's level. A stop resting at its level from the opening print sold into the widest spreads at the
+  // most extreme prices of the day (the UK's year replayed: 122 of 161 stop-outs in the first 30 minutes, the close back
+  // over the sale on 55% of those days). The 5-minute rescan decides through the opening as after it; moving a resting
+  // order costs nothing.
+  void openingStops() {
+    for (const auto& [sym, held] : held_) {  // a position, or a share bought today (its plan, a position from the session's record)
+      const bool recorded = map("positions").contains(sym);
+      const ojson pos = asMap((recorded ? map("positions") : map("plans")).value(sym, ojson()));
+      const double level = has(pos, "bracketStop") && num(pos, "bracketStop") > 0 ? num(pos, "bracketStop") : has(pos, "bracketStopAt") ? num(pos, "bracketStopAt") : 0;
+      if (!pos.contains("openUntil") || !(level > 0)) continue;
+      const bool early = inOpening(pos);
+      const double want = early ? level * (1 - num(pos, "openDrop")) : level;
+      const Share cx = ib_.exitShare(held.share);
+      const Ticks t = ib_.ticks(cx.valid() ? cx : held.share);
+      const double lv = roundTo(want, t.at(want), "down");
+      for (const auto& o : stopsOf(sym)) {
+        if (o.action != "SELL" || o.type != "STP" || std::fabs(o.aux - lv) < 1e-9) continue;
+        if (!ib_.modify(o, 0, lv)) continue;
+        lines_.push_back(sym + (early ? ": its stop kept down through its opening (until " + pos.at("openUntil").get<std::string>() + "): " : ": its opening over: its stop back at its level: ") +
+                         g(o.aux) + " -> " + g(lv));
+      }
+    }
   }
 
   // The 5-minute rescan: the evening's model run again (ofm_strategy --rescan) on the session so far, its candidates
@@ -574,6 +616,10 @@ class Holds {
         const char* k = isTake ? "bracketTake" : "bracketStop";
         if (!(isTake || isStop) || !has(ch->second, k) || !(num(ch->second, k) > 0)) continue;
         const double want = num(ch->second, k) * cd.scale, lv = roundTo(want, t.at(want), isTake ? "up" : "down"), was = isTake ? o.limit : o.aux;
+        if (isStop && inOpening(pos)) {  // kept down through the opening (openingStops): only its bracket's level moves
+          pos["bracketStop"] = lv;
+          continue;
+        }
         if (std::fabs(lv - was) < 1e-9 || !ib_.modify(o, isTake ? lv : 0, isTake ? 0 : lv)) continue;
         pos[isTake ? "bracketTake" : "bracketStop"] = lv;
         lines_.push_back(cd.sym + ": the rescan's " + (isTake ? "take-profit " : "stop ") + g(was) + " -> " + g(lv));
@@ -987,12 +1033,15 @@ class Holds {
                       {"scale", scale}, {"exit", has(o, "exit") ? o.at("exit") : ojson("up")}, {"exitAbove", has(o, "exitAbove") ? ojson(num(o, "exitAbove")) : ojson()},
                       {"days", holdDays}, {"expected", has(o, "expected") ? num(o, "expected") : 0.0}, {"rank", watched}, {"watch", true}, {"fallback", "watching"}, {"placed", today_}};
         if (has(o, "sigma") && num(o, "sigma") > 0) plan["sigma"] = num(o, "sigma");
+        carryOpening(o, plan);
         map("plans")[sym] = plan;
         ++watched;
         continue;
       }
       bool auctionOnly = order.tif == "GTD";
-      const int id = placeBuy(c, order, qty, bracket, takeAt, stopAt, holdDays, how);
+      // its stop placed down through its opening when bought in it (openingStops puts it back at its level after)
+      const double childStop = !std::isnan(stopAt) && inOpening(o) ? stopAt * (1 - num(o, "openDrop")) : stopAt;
+      const int id = placeBuy(c, order, qty, bracket, takeAt, childStop, holdDays, how);
       Fate f = ib_.fate(id, 20);
       if (f.fate == "dead" && order.tif == "GTD") {
         bool tifRefused = false;
@@ -1021,8 +1070,9 @@ class Holds {
       plan["exit"] = has(o, "exit") ? o.at("exit") : ojson("up");
       plan["exitAbove"] = has(o, "exitAbove") ? ojson(num(o, "exitAbove")) : ojson();
       plan["days"] = !has(o, "days") || num(o, "days") == 0 ? 5LL : (long long)num(o, "days");
-      map("pending")[sym] = plan;
       if (has(o, "sigma") && num(o, "sigma") > 0) plan["sigma"] = num(o, "sigma");
+      carryOpening(o, plan);
+      map("pending")[sym] = plan;
       ojson kept = plan;
       kept["placed"] = today_;
       map("plans")[sym] = kept;

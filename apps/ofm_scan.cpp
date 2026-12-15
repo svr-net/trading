@@ -42,6 +42,7 @@
 #include "eod/common.hpp"
 #include "eod/http.hpp"
 #include "strategy/groups.hpp"
+#include "scan/opening.hpp"
 
 extern char** environ;
 
@@ -1182,6 +1183,23 @@ int cmdRun(const std::vector<std::string>& args) {
     std::strftime(at, sizeof at, "%Y-%m-%dT%H:%M:%SZ", &u);
     book["budget"]["at"] = at;
   }
+  // each share's opening, learnt from its 5-minute bars so far (scan/opening.hpp): how long its opening's noise lasts
+  // and how deep it goes; the bridge keeps the share's stop that much further down until it is over
+  if (!intraday.empty()) {
+    std::size_t sessions = 60;  // the engine's half-life, as the replay learns it
+    if (s.contains("params") && s["params"].contains("halflife") && s["params"]["halflife"].is_number()) sessions = std::size_t(std::max(2, s["params"]["halflife"].get<int>()));
+    int openings = 0, asked = 0;
+    for (const char* list : {"orders", "watch", "unfunded"})
+      if (book.contains(list))
+        for (auto& o : book[list]) {
+          ++asked;
+          const std::string dir = opening::folderOf(intraday, market, o.value("ticker", ""));
+          if (dir.empty()) continue;
+          const auto w = opening::of(opening::loadBars(dir), "9999-12-31", sessions);
+          if (w.until >= 0) o["openUntil"] = opening::hhmm(w.until), o["openDrop"] = w.drop, ++openings;
+        }
+    std::cout << "budget:   the openings learnt from the 5-minute bars (the stop kept down through each): " << openings << " of " << asked << " shares\n";
+  }
   writeFile("data/budget/orders-" + K + ".json", book.dump());
   if (publish) {
     writeFile("data/eoddata/orders/" + market + ".json", book.dump());
@@ -1923,6 +1941,30 @@ int cmdTest() {
           "charts: the 5-minute bars carry their session's bracket the same way");
     fs::remove_all(cd);
     std::cout << "charts: the desk's shares' last 90 bars and last 3 sessions of 5-minute bars as moves from the last close, no prices; OK\n";
+  }
+  {  // a share's opening: its first three bars swing (an outlier among the day's), the rest are quiet; its depth under
+     // the last close the deepest of the sessions' falls before then, a news day's left out
+    opening::Days d;
+    for (int k = 0; k < 30; ++k) {
+      char day[16];
+      std::snprintf(day, sizeof day, "2026-03-%02d", 1 + k);
+      std::vector<opening::Bar> v;
+      double p = 100;
+      for (int b = 0; b < 102; ++b) {
+        const double sw = b < 3 ? (b % 2 ? 1.03 : 0.97) : (b % 2 ? 1.001 : 0.999);
+        const double lo = b == 0 ? (k == 29 ? 80.0 : 96.0 - 0.1 * (k % 10)) : p * std::min(1.0, sw) - 0.01;
+        v.push_back({480 + 5 * b, p, p * std::max(1.0, sw) + 0.01, lo, p * sw, 1000});
+        p *= sw;
+      }
+      d[day] = v;
+    }
+    const auto ow = opening::of(d, "2026-04-01", 60);
+    check(ow.until == 480 + 15 && opening::hhmm(ow.until) == "08:15", "opening: its noise over at its first quiet bar");
+    check(ow.sessions == 29, "opening: the sessions with one before them");
+    const double prev = d["2026-03-05"].back().c;
+    check(std::fabs(ow.drop - (1 - 95.1 / prev)) < 1e-9, "opening: the deepest fall, the news day's (80) left out");
+    check(opening::of(d, "2026-03-02", 60).until == -1, "opening: one session is not enough");
+    std::cout << "opening: the share's opening noise (its outlier bars) and its depth (its sessions' deepest fall, news left out), from its 5-minute bars; OK\n";
   }
   return 0;
 }
