@@ -586,10 +586,11 @@ static std::string rescanCheck() {
   b.bars5["AAA"] = {{349.0, 352, 348, 351}}, b.bars5["EEE"] = {{51.0, 51.5, 50.5, 50.8}}, b.bars5["DDD"] = {{101.0, 101, 100, 100.5}};
   ojson answer;  // what the engine answers (null: no answer)
   std::vector<std::map<std::string, std::vector<std::array<double, 4>>>> asked;
+  std::vector<std::map<std::string, long long>> heldAsked;  // the positions the rescan was told of, their sessions left
   const auto check5 = [&](int h, int m) {
     at("Europe/London", h, m);
     bridge::Holds hd(b, "UK", "protect", st, 5000, TODAY);
-    hd.setRescan([&](const auto& bars) { asked.push_back(bars); return answer; });
+    hd.setRescan([&](const auto& bars, const auto& held) { asked.push_back(bars), heldAsked.push_back(held); return answer; });
     std::string out = hd.run(ojson());
     for (const auto& l : hd.lines()) out += "\n  " + l;
     return out;
@@ -598,6 +599,8 @@ static std::string rescanCheck() {
   check(asked.size() == 1 && asked[0].size() == 3 && asked[0].at("AAA").size() == 1 && contains(none, "did not answer") &&
             b.where([](const T& t) { return t.share.symbol == "EEE" && t.order.action == "BUY"; }).size() == 1,
         "the rescan asked about the position, the missed order and the watched share; no answer: nothing changed: " + none);
+  check(heldAsked.size() == 1 && heldAsked[0].size() == 1 && heldAsked[0].count("AAA") && heldAsked[0].at("AAA") == 2,
+        "the rescan told AAA is held, with its 2 sessions left (bought today, held at most 2), the others not: " + std::to_string(heldAsked.empty() ? 0 : heldAsked[0].size()));
   answer = ojson{{"orders", ojson::array({{{"ticker", "EEE"}, {"limit", 51.0}, {"bracketStop", 48.0}, {"bracketTake", 53.0}, {"days", 1}, {"capital", 1000}},
                                           {{"ticker", "AAA"}, {"limit", 350.0}, {"bracketStop", 340.0}, {"bracketTake", 365.0}, {"days", 2}, {"capital", 1000}},
                                           {{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
