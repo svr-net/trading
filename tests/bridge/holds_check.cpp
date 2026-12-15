@@ -633,6 +633,44 @@ static std::string rescanCheck() {
   return placed + none + acted + dropped + moved + droppedBuy + late;
 }
 
+// A share's opening (learnt by the scan from its bars: openUntil, openDrop): its stop rests that much further down
+// until its opening's noise is over, then back at its bracket's level; again each session before its open.
+static std::string openingCheck() {
+  at("Europe/London", 7, 50);
+  FakeBroker b;
+  const fs::path st = dir / "holds-UK-opening.json";
+  save(st, ojson::object());
+  ojson o = order("XXX", 100, 101, nullptr, 2, 1000, 1000);
+  o["bracketTake"] = 105.0, o["bracketStop"] = 95.0, o["openUntil"] = "08:30", o["openDrop"] = 0.04;
+  const std::string placed = run(b, "UK", "place", st, book("uk", 2, 5, ojson::array({o})));
+  T* buy = b.find("XXX", "BUY");
+  const auto stopOf = [&b]() -> T* {
+    auto v = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.type == "STP" && t.status != "Cancelled" && t.status != "Filled"; });
+    return v.size() == 1 ? v[0] : nullptr;
+  };
+  check(buy && stopOf() && stopOf()->order.aux == 91.0, "bought in its opening: its stop placed down by its opening's drop: " + placed);
+  b.fill(buy, buy->order.qty, 100.0);
+  at("Europe/London", 8, 10);
+  const std::string early = run(b, "UK", "protect", st, ojson());
+  check(stopOf() && stopOf()->order.aux == 91.0 && !contains(early, "opening over"), "kept down through its opening: " + early);
+  at("Europe/London", 8, 35);
+  const std::string after = run(b, "UK", "protect", st, ojson());
+  check(stopOf() && stopOf()->order.aux == 95.0 && contains(after, "its opening over"), "back at its level after it: " + after);
+  const std::string quiet = run(b, "UK", "protect", st, ojson());
+  check(stopOf() && stopOf()->order.aux == 95.0 && !contains(quiet, "opening"), "moved once: " + quiet);
+  const std::string today = TODAY;
+  TODAY = dayPlus(today, 1);
+  at("Europe/London", 7, 50);
+  const std::string next = run(b, "UK", "place", st, book("uk", 2, 5, ojson::array()), TODAY);
+  const bool down = stopOf() && stopOf()->order.aux == 91.0 && contains(next, "kept down through its opening");
+  at("Europe/London", 8, 30);
+  const std::string open2 = run(b, "UK", "protect", st, ojson(), TODAY);
+  TODAY = today;
+  check(down, "the next session: down again before its open: " + next);
+  check(stopOf() && stopOf()->order.aux == 95.0 && contains(open2, "its opening over"), "the next session: back at its level from its openUntil: " + open2);
+  return placed + early + after + next + open2;
+}
+
 int main() {
   TODAY = std::format("{:%F}", floor<days>(system_clock::now()));
   dir = fs::temp_directory_path() / ("holds-check-" + std::to_string(::getpid()));
@@ -656,6 +694,7 @@ int main() {
   check(bridge::tickerOf({7, "WKL", "SMART", "AEB", "EUR"}, "EU") == "AMS:WKL" && bridge::tickerOf({8, "IFX", "IBIS", "IBIS", "EUR"}, "INDEX") == "FRA:IFX" &&
             bridge::tickerOf({9, "BRK B", "SMART", "NYSE", "USD"}, "US") == "BRK.B" && bridge::tickerOf({10, "VTU", "LSE", "LSE", "GBP"}, "UK") == "VTU",
         "tickerOf: the engine's name of an IBKR share");
+  show(openingCheck(), "a share's opening: its stop kept down by its learnt drop until its opening's noise is over, then back at its level; again before each open; OK");
   show(rescanCheck(), "the 5-minute rescan: its book is the book now: a held position's new bracket, a dropped one sold; a buy working at each new limit with its stop, moved with it, cancelled when dropped; nothing without an answer or near the close; OK");
   show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");
