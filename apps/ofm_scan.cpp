@@ -43,6 +43,7 @@
 #include "eod/http.hpp"
 #include "strategy/groups.hpp"
 #include "scan/opening.hpp"
+#include "scan/dips.hpp"
 
 extern char** environ;
 
@@ -1304,10 +1305,16 @@ int cmdRun(const std::vector<std::string>& args) {
           ++asked;
           const std::string dir = opening::folderOf(intraday, market, o.value("ticker", ""));
           if (dir.empty()) continue;
-          const auto w = opening::of(opening::loadBars(dir), "9999-12-31", sessions);
+          const auto bars5 = opening::loadBars(dir);
+          const auto w = opening::of(bars5, "9999-12-31", sessions);
           if (w.until >= 0) o["openUntil"] = opening::hhmm(w.until), o["openDrop"] = w.drop, ++openings;
+          // its buy limit and its bracket through the session, learnt from the same bars (the bridge's 5-minute checks)
+          const int hold = o.contains("days") && o["days"].is_number() ? std::max(1, o["days"].get<int>()) : 1;
+          const double cost = o.contains("cost") && o["cost"].is_number() ? o["cost"].get<double>() : 0.0;
+          if (auto t = dips::table(bars5, "9999-12-31", sessions, hold, cost, double(sessions)); !t.empty()) o["dips"] = std::move(t);
+          if (auto t = dips::brackets(bars5, "9999-12-31", sessions, hold, double(sessions)); !t.empty()) o["brackets"] = std::move(t);
         }
-    std::cout << "budget:   the openings learnt from the 5-minute bars (the stop kept down through each): " << openings << " of " << asked << " shares\n";
+    std::cout << "budget:   the openings, buy limits and brackets learnt from the 5-minute bars (the bridge's checks use them): " << openings << " of " << asked << " shares\n";
   }
   writeFile("data/budget/orders-" + K + ".json", book.dump());
   if (publish) {
@@ -2105,6 +2112,16 @@ int cmdTest() {
     check(std::fabs(ow.drop - (1 - 95.1 / prev)) < 1e-9, "opening: the deepest fall, the news day's (80) left out");
     check(opening::of(d, "2026-03-02", 60).until == -1, "opening: one session is not enough");
     std::cout << "opening: the share's opening noise (its outlier bars) and its depth (its sessions' deepest fall, news left out), from its 5-minute bars; OK\n";
+    // the buy limits and brackets through the session from the same bars: a row every 30 minutes, each dip's and each
+    // bracket's score; a dip of 0 always fills (buying at the price then); the choice one of the grid's
+    const auto t = dips::table(d, "2026-04-01", 60, 1, 0.0, 60);
+    check(t.contains("minute") && t["minute"].size() == t["score"].size() && t["score"][0].size() == dips::grid().size(), "dips: a row per half hour, a score per dip");
+    const auto [dip, dsc] = dips::choose(t, 600);
+    check(std::isfinite(dsc) && dip >= 0, "dips: a dip chosen at 10:00");
+    const auto br = dips::brackets(d, "2026-04-01", 60, 1, 60);
+    check(br.contains("rows") && br["rows"][0]["score"].size() == dips::bracketGrid().size() * dips::bracketGrid().size(), "dips: a bracket's score per take and stop");
+    check(std::isfinite(dips::chooseBracket(br, 600, 1).score) && std::isnan(dips::chooseBracket(br, 600, 2).score), "dips: a bracket for the sessions left it was learnt for, none for others");
+    std::cout << "dips: the buy limit and the bracket through the session, learnt from the share's 5-minute bars (a score per dip, per take and stop); OK\n";
   }
   return 0;
 }
