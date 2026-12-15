@@ -749,6 +749,11 @@ int main(int argc, char** argv) {
   std::unordered_map<std::size_t, std::array<double, 9>> tradeMemo;
   std::vector<double> tradeAs, tradeBs, tradeEs;  // the multiples learnt for the trades placed (the report)
   std::size_t tradeDayEntries = 0;
+  // The order size the trades are learnt at (what a take-profit's session must trade to fill it, the auction's part):
+  // the order's size to its power of two. Learning moves with it only where a share's trading is about that size, and
+  // the learn cache, keyed by it, holds over the account's daily moves (keyed by the exact size, every scan learnt every
+  // trade again: 0 read back from the cache in every market, 15 Dec, 70,000 to 154,000 trades a scan).
+  const double learnCap = o.capital > 0 ? std::exp2(std::floor(std::log2(o.capital))) : o.capital;
   // OFM_LEARN_CACHE (a folder): each trade's learnt buy and bracket kept from earlier runs, under the fingerprint of
   // everything it is learnt from (the share's bars and volatility over its window, every
   // parameter, the order size): an evening's scan learns only its new day, the rest
@@ -761,10 +766,10 @@ int main(int argc, char** argv) {
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-15";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs
+    const std::string ver = "tradelv-16";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs; 16: at the order size's power of two
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
-    lcGlobal = fnv(fnv(lcGlobal, &o.capital, sizeof o.capital), &unit, sizeof unit);
+    lcGlobal = fnv(fnv(lcGlobal, &learnCap, sizeof learnCap), &unit, sizeof unit);
     char hx[32];
     std::snprintf(hx, sizeof hx, "%016llx", static_cast<unsigned long long>(lcGlobal));
     lcPath = std::string(lcDir) + "/tradelv-" + hx + ".bin";
@@ -792,7 +797,7 @@ int main(int argc, char** argv) {
   // share's opening print is often a few shares at the day's extreme: an order of thousands does not fill there; the
   // replay's rule, ofm_replay); unknown: whole.
   const auto auctionPart = [&](std::size_t q, std::size_t i, double amount = 0) {
-    const double v = d.V5.empty() ? kNaN : d.V5[q * N + i], a = amount > 0 ? amount : o.capital;
+    const double v = d.V5.empty() ? kNaN : d.V5[q * N + i], a = amount > 0 ? amount : learnCap;
     return std::isfinite(v) && a > 0 ? std::min(1.0, v / unit / a) : 1.0;
   };
   // A share's learner is an actor of its own: its scratch (the grid's sums, kept from one decision to the next) and
@@ -843,7 +848,7 @@ int main(int argc, char** argv) {
       for (std::size_t a = 0; a < nA; ++a)
         for (std::size_t b = 0; b < nB; ++b) {
           const double tk = tA[a] > 0 ? lim * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? lim * (1 - tB[b] * s) : 0.0;
-          const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= o.capital));
+          const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= learnCap));
           const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || d.highFirst(q, i)));  // the real path's order
           double X = stopped ? std::min(sl, E) * sl0 : tH ? std::max(tk, E) : C, mark = C;
           bool open = !stopped && !tH;
@@ -858,8 +863,8 @@ int main(int argc, char** argv) {
               const double sj = slipAt(j, i);
               if (sl > 0 && Oj <= sl) X = Oj * sj, open = false;
               else if (tk > 0 && Oj >= tk) X = Oj, open = false;
-              else if (sl > 0 && Lj <= sl && !(tk > 0 && Hj >= tk && valueOver(j, i, tk) >= o.capital && d.highFirst(j, i))) X = sl * sj, open = false;
-              else if (tk > 0 && Hj >= tk && valueOver(j, i, tk) >= o.capital) X = tk, open = false;
+              else if (sl > 0 && Lj <= sl && !(tk > 0 && Hj >= tk && valueOver(j, i, tk) >= learnCap && d.highFirst(j, i))) X = sl * sj, open = false;
+              else if (tk > 0 && Hj >= tk && valueOver(j, i, tk) >= learnCap) X = tk, open = false;
               else mark = Cj;
             }
             const double r = std::log(std::max(1e-6, (open ? mark : X) / E));
@@ -1011,7 +1016,7 @@ int main(int argc, char** argv) {
       else if (md == 1 && Lw <= lim) E = lim, late = true;
       else continue;  // not bought that day
       const double tk = tA[a] > 0 ? lim * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? lim * (1 - tB[b] * s) : 0.0;
-      const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= o.capital));
+      const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= learnCap));
       const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || d.highFirst(q, i)));
       const double fw = late ? 1.0 : auctionPart(q, i);  // the part of the order filled
       r[1] += fw, r[2] += late ? 0.0 : fw;
