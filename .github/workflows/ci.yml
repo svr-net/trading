@@ -25,20 +25,30 @@ jobs:
           ofm ofm_strategy --list
 
   # The C++ bridge (src/bridge, include/bridge) on IBKR's C++ client from IBKR's installer, with protobuf 3.12 and Intel's
-  # decimal library (docker/ibkr/Dockerfile.ibkr, the cppbridge stage; cached layers): built and its checks run.
+  # decimal library (docker/ibkr/Dockerfile.ibkr, the cppbridge stage; cached layers): built and its checks run. Its
+  # layers come from the one build cache in GitHub's registry the bridge image uses too (never evicted, as the Actions
+  # cache's 10 GB shared by every workflow did): the libraries are built once, until their own lines change.
   bridge-cpp:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/ibkr/Dockerfile.ibkr
           target: cppbridge
           platforms: linux/amd64
-          cache-from: type=gha,scope=bridge-cpp
-          cache-to: type=gha,mode=max,scope=bridge-cpp
+          cache-from: type=registry,ref=ghcr.io/svr-net/trading-ibkr:buildcache
+          cache-to: type=registry,ref=ghcr.io/svr-net/trading-ibkr:buildcache,mode=max,ignore-error=true
           push: false
 
   e2e:

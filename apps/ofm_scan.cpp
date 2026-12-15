@@ -307,6 +307,73 @@ LearntSplit learntSplit(const std::map<std::string, Record>& records, double cap
   return out;
 }
 
+// How far a scan's split can be trusted: each market's share's variance over the splits learnt again with every
+// market's record moved by a draw within its own standard error (its mean's: its days' spread over their square root),
+// the days' order kept. The same draws every scan (repeatable).
+std::map<std::string, double> splitNoise(const std::map<std::string, Record>& records, double cap, double floor_, const std::map<std::string, double>* floors,
+                                         const std::map<std::string, double>& w) {
+  std::map<std::string, double> se, var;
+  for (const auto& [m, r] : records) {
+    double s1 = 0, s2 = 0;
+    for (const auto& [d, v] : r) s1 += v, s2 += v * v;
+    const double n = double(r.size());
+    se[m] = n > 1 ? std::sqrt(std::max(0.0, (s2 - s1 * s1 / n) / (n - 1)) / n) : 0.0;
+  }
+  std::mt19937_64 rng(1);
+  std::normal_distribution<double> z(0, 1);
+  const int draws = 32;  // enough for each share's spread; each a whole split learnt again
+  for (int b = 0; b < draws; ++b) {
+    std::map<std::string, Record> moved = records;
+    for (auto& [m, r] : moved) {
+      const double shift = se[m] * z(rng);
+      for (auto& [d, v] : r) v += shift;
+    }
+    for (const auto& [m, v] : learntSplit(moved, cap, floor_, floors).w) {
+      const auto it = w.find(m);
+      const double e = v - (it == w.end() ? 0.0 : it->second);
+      var[m] += e * e / draws;
+    }
+  }
+  return var;
+}
+
+// The split moved incrementally across the scans (a Kalman filter on each market's share): each scan's split is a
+// measurement of what each share should be, as noisy as splitNoise says; the share moves toward it by the part of the
+// uncertainty that is the split's own (its gain: what the filter does not know yet against what this scan's noise
+// adds), so a scan whose records barely carry the difference moves the money little and a steady difference moves it
+// all the way. How fast the true split itself changes is learnt from the scans: the part of each scan's surprise that
+// neither the filter's uncertainty nor the scan's noise explains, averaged over the scans (over the split's window).
+// Without an earlier state a market's share is this scan's. The shares together never more than the whole.
+struct SplitState {
+  double w = 0;   // the share
+  double p = -1;  // its uncertainty (a variance; < 0: none yet)
+  double q = 0;   // how much the true share moves from one scan to the next (a variance, learnt)
+  double n = 0;   // the scans it has learnt from
+};
+std::map<std::string, double> filterSplit(const std::map<std::string, double>& raw, const std::map<std::string, double>& noise, std::map<std::string, SplitState>& st) {
+  std::set<std::string> all;
+  for (const auto& [m, v] : raw) all.insert(m);
+  for (const auto& [m, v] : st) all.insert(m);
+  std::map<std::string, double> w;
+  for (const auto& m : all) {
+    const double r = raw.count(m) ? raw.at(m) : 0.0, R = std::max(noise.count(m) ? noise.at(m) : 0.0, 1e-12);
+    SplitState& s = st[m];
+    if (s.p < 0) {
+      s = {r, R, 0, 1};
+    } else {
+      const double pm = s.p + s.q, e = r - s.w, k = pm / (pm + R);
+      s.q = std::max(0.0, s.q + ((e * e - s.p - R) - s.q) / (std::min(s.n, double(SPLIT_WINDOW)) + 1));
+      s.w += k * e, s.p = (1 - k) * pm, s.n += 1;
+    }
+    w[m] = std::max(0.0, s.w);
+  }
+  double t = 0;
+  for (const auto& [m, v] : w) t += v;
+  if (t > 1)
+    for (auto& [m, v] : w) v /= t, st[m].w = v;
+  return w;
+}
+
 // ------------------------------------------------------------------ the scan's files
 
 std::map<std::string, double> fxRates(const std::string& path) {  // each currency's units for one EUR
@@ -501,6 +568,31 @@ std::map<std::string, ojson> publishedBudgets(const ojson& config) {
     if (tryOJson("web/data/budget-" + lower(it.key()) + ".json", b)) out[it.key()] = b;
   }
   return out;
+}
+// The newest published split and its filter's state (the store's orders files: the book whose split is newest, as the
+// bridge takes it); a market without a filter's state has none yet (its share starts at a scan's).
+std::map<std::string, SplitState> priorSplit(const ojson& config) {
+  ojson best;
+  std::string at;
+  for (auto it = config["markets"].begin(); it != config["markets"].end(); ++it) {
+    ojson b;
+    if (!tryOJson("data/eoddata/orders/" + it.key() + ".json", b) || !b.contains("budget") || !b["budget"].is_object()) continue;
+    const ojson& bb = b["budget"];
+    if (bb.contains("split") && bb["split"].is_object() && bb.contains("at") && bb["at"].is_string() && bb["at"].get<std::string>() > at) at = bb["at"].get<std::string>(), best = bb;
+  }
+  std::map<std::string, SplitState> st;
+  if (best.is_null() || !best.contains("filter") || !best["filter"].is_object()) return st;
+  for (auto it = best["split"].begin(); it != best["split"].end(); ++it) {
+    if (!it.value().is_number()) continue;
+    SplitState s;
+    s.w = it.value().get<double>();
+    if (best["filter"].contains(it.key()) && best["filter"][it.key()].is_object()) {
+      const ojson& f_ = best["filter"][it.key()];
+      s.p = f_.value("p", -1.0), s.q = f_.value("q", 0.0), s.n = f_.value("n", 0.0);
+    }
+    st[it.key()] = s;
+  }
+  return st;
 }
 bool fresh(const ojson& b, int days = 10) {
   const std::string d = b.value("date", std::string());
@@ -893,6 +985,7 @@ int cmdRun(const std::vector<std::string>& args) {
   const double score = shrunk(lastMeta, HALF_LIFE);
   double share = 1.0, floor_ = 0.0;
   std::map<std::string, double> alloc;
+  std::map<std::string, SplitState> filterState;  // the split's filter, carried to the next scan in the book
   std::string splitRule;  // the split's rule learnt, said
   if (daily > 0) {  // this market's share of the account's limit
     const auto pub = publishedBudgets(config);
@@ -915,7 +1008,18 @@ int cmdRun(const std::vector<std::string>& args) {
     if (paper && acc.contains("paper_floors") && acc["paper_floors"].is_object())
       for (auto it = acc["paper_floors"].begin(); it != acc["paper_floors"].end(); ++it) floors[it.key()] = it.value().get<double>();
     const LearntSplit ls = learntSplit(recs, acc.value("market_cap", 0.5), floor_, &floors);
-    for (const auto& [m, v] : ls.w) alloc[m] = v * room;
+    {  // the split moved from the newest published one (its filter's state) toward this scan's by this scan's evidence
+      const auto noise = splitNoise(recs, acc.value("market_cap", 0.5), floor_, &floors, ls.w);
+      filterState = priorSplit(config);
+      const bool had = !filterState.empty();
+      const auto w = filterSplit(ls.w, noise, filterState);
+      std::string each;
+      for (const auto& [m, v] : w)
+        each += std::string(each.empty() ? "" : ", ") + m + " " + f("%.1f%%", 100 * v) + " (this scan's " + f("%.1f%%", 100 * (ls.w.count(m) ? ls.w.at(m) : 0.0)) + ", its noise " +
+                f("%.1f", 100 * std::sqrt(noise.count(m) ? noise.at(m) : 0.0)) + " points)";
+      std::cout << "budget:   the split moved " << (had ? "from the newest published one toward this scan's by its evidence" : "to this scan's (no earlier state)") << ": " << each << "\n";
+      for (const auto& [m, v] : w) alloc[m] = v * room;
+    }
     {
       std::string each;
       for (std::size_t r = 0; r < ls.growth.size(); ++r)
@@ -1176,6 +1280,11 @@ int cmdRun(const std::vector<std::string>& args) {
     ojson sp = ojson::object();
     for (const auto& [m, v] : alloc) sp[m] = v;
     book["budget"]["split"] = sp;
+    if (!filterState.empty()) {
+      ojson fs_ = ojson::object();
+      for (const auto& [m, fst] : filterState) fs_[m] = {{"p", fst.p}, {"q", fst.q}, {"n", fst.n}};
+      book["budget"]["filter"] = fs_;
+    }
     const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     std::tm u{};
     gmtime_r(&now, &u);
@@ -1823,6 +1932,37 @@ int cmdTest() {
       for (const auto& [m, v] : mix) same = same && std::fabs(ls.w.at(m) - v) < 1e-12, wsum += v;
       check(std::fabs(sw - 1) < 1e-12 && rules[heaviest] == ls.rule && same && wsum <= 1 + 1e-9, "the split: the rules weighted by the wealth each made");
     }
+  }
+  {  // the split across scans: its noise from the records' own error; moved by the evidence (steady under noise,
+     // following a real change), never more than the whole
+    const auto t0 = std::chrono::steady_clock::now();
+    const LearntSplit base = learntSplit(rec, 0.5, 0, nullptr);
+    const auto noise = splitNoise(rec, 0.5, 0, nullptr, base.w);
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    bool some = false;
+    for (const auto& [m, v] : noise) some = some || v > 0;
+    check(some && noise.size() == base.w.size(), "the split's noise: none measured");
+    std::mt19937_64 g(7);
+    std::normal_distribution<double> e(0, 1);
+    std::map<std::string, SplitState> st;
+    double rawMove = 0, filtMove = 0, prevRaw = 0.3, prevFilt = 0.3;
+    for (int k = 0; k < 40; ++k) {  // a steady 30% measured with 8 points of noise
+      const double r = 0.3 + 0.08 * e(g);
+      const auto fw = filterSplit({{"UK", r}, {"EU", 0.2}}, {{"UK", 0.0064}, {"EU", 0.0064}}, st);
+      if (k) rawMove += std::fabs(r - prevRaw), filtMove += std::fabs(fw.at("UK") - prevFilt);
+      prevRaw = r, prevFilt = fw.at("UK");
+    }
+    check(filtMove < rawMove / 3 && std::fabs(prevFilt - 0.3) < 0.05, "the split's filter: steady under noise");
+    double last = 0;
+    for (int k = 0; k < 40; ++k) last = filterSplit({{"UK", 0.45}, {"EU", 0.2}}, {{"UK", 0.0064}, {"EU", 0.0064}}, st).at("UK");  // a real change
+    check(last > 0.4, "the split's filter: follows a real change");
+    std::map<std::string, SplitState> full;
+    const auto w2 = filterSplit({{"UK", 0.5}, {"EU", 0.5}, {"US", 0.4}}, {}, full);
+    double t = 0;
+    for (const auto& [m, v] : w2) t += v;
+    check(std::fabs(t - 1) < 1e-9, "the split's filter: never more than the whole");
+    std::cout << "the split across scans: each scan's noise from the records' own error (" << f("%.1f", secs) << " s), the shares moved by the evidence: steady under noise (moved "
+              << f("%.0f%%", 100 * filtMove / rawMove) << " of the scans' moves), following a real change; OK\n";
   }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
             << SPLIT_WINDOW << " sessions only; the walk-forward choice; OK\n";
