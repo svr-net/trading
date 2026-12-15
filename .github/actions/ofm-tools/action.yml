@@ -40,7 +40,7 @@ runs:
         file: docker/native/Dockerfile
         target: check
         cache-from: type=gha,scope=native
-        cache-to: type=gha,mode=max,scope=native
+        cache-to: type=gha,mode=max,scope=native,ignore-error=true
     - name: The native tools on Alpine (cached layers)
       if: steps.kept.outputs.found != 'true'
       uses: docker/build-push-action@v6
@@ -51,7 +51,7 @@ runs:
         tags: ofm-tools
         load: true
         cache-from: type=gha,scope=native
-        cache-to: type=gha,mode=max,scope=native
+        cache-to: type=gha,mode=max,scope=native,ignore-error=true
     - name: Kept in GitHub's registry for the next jobs (these sources)
       if: steps.kept.outputs.found != 'true' && inputs.token != '' && inputs.check != 'true'
       shell: bash
