@@ -1449,8 +1449,10 @@ int main(int argc, char** argv) {
         << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << "}";
     };
     for (std::size_t q = 0; q < bk.final.size(); ++q) writeOrder(q, bk.final[q]);
-    // The rescan's positions: each held on while holding it from now is expected to gain (its bracket learnt from the
-    // price now, over the sessions it has left); one that is not is left out, and the bridge sells it.
+    // The rescan's positions: each held on while holding it from now is expected to gain (judged on its bracket learnt
+    // from the price now, over the sessions it has left); one that is not is left out, and the bridge sells it. A share
+    // kept keeps the bracket it was bought with (none written): the bracket re-learnt from the price now sat closer to
+    // it, twice the stop-outs in the UK's year replayed (161 against 120) for the same return within noise.
     if (rescan) {
       std::size_t q = bk.final.size();
       LvScratch hw;
@@ -1459,8 +1461,8 @@ int main(int argc, char** argv) {
         if (h == heldLeft.end()) continue;
         const auto lv = learnLv(L, i, hw, h->second);
         if (!(lv[5] >= 0 && lv[2] > 0 && lv[1] > 0)) continue;
-        f << (q++ ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"held\":true,\"close\":" << jnum(d.Cf[L * N + i]) << ",\"bracketTake\":" << (lv[0] > 0 ? jnum(lv[0]) : "null")
-          << ",\"bracketStop\":" << jnum(lv[1]) << ",\"days\":" << std::size_t(lv[8]) << ",\"expected\":" << jnum(lv[2]) << ",\"sigma\":" << jnum(d.sigma[L * N + i]) << "}";
+        f << (q++ ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"held\":true,\"close\":" << jnum(d.Cf[L * N + i]) << ",\"bracketTake\":null,\"bracketStop\":null"
+          << ",\"days\":" << std::size_t(lv[8]) << ",\"expected\":" << jnum(lv[2]) << ",\"sigma\":" << jnum(d.sigma[L * N + i]) << "}";
       }
     }
     // The watchlist: the ranked shares after the target, each with its own learnt trade (its buy limit, bracket and
