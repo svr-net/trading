@@ -382,9 +382,9 @@ class Bridge {
   }
   Done protectHolds(const std::string& m) {
     const Done d = step([&]() -> Done {
-      ojson bk;  // the newest scan's orders: their learnt tables refresh the book's at every check
+      ojson bk;  // the newest scan's orders, sized on the newest split: the market's money and the learnt tables at every check
       try {
-        bk = orders(m);
+        bk = book::withinAccount(orders(m), book::sharesOfAll(), m, book::latestSplit());
       } catch (...) {
         bk = ojson();
       }
@@ -395,7 +395,7 @@ class Bridge {
             x.find("the rescan") != std::string::npos || x.find("in the auction") != std::string::npos ||
             x.find("without a stop") != std::string::npos || x.find("with a stop") != std::string::npos || x.find("bought later") != std::string::npos ||
             x.find("(learnt for now)") != std::string::npos || x.find("no dip pays") != std::string::npos || x.find("its opening") != std::string::npos ||
-            x.find("tables refreshed") != std::string::npos)
+            x.find("tables refreshed") != std::string::npos || x.find("the market's money from") != std::string::npos || x.find("more share") != std::string::npos)
           acted += (acted.empty() ? "" : "; ") + x;
       return {r.code == 0, acted.empty() ? "" : acted};
     });

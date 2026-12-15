@@ -745,6 +745,35 @@ static std::string refreshTablesCheck() {
   return placed + out + "\n";
 }
 
+// A market with no money at the placing, given money by a scan during the session: the check takes the market's
+// money from the newest split, watches the book's shares not planned yet, and the rescan buys one.
+static std::string fundedLaterCheck() {
+  at("Europe/London", 7, 45);
+  FakeBroker b;
+  const fs::path st = dir / "holds-UK-funded.json";
+  ojson d = order("DDD", 100, 99, nullptr, 2, 1000, 20000);
+  d["bracketStop"] = 92;
+  ojson bk = book("uk", 2, 3, ojson::array({d}));
+  bk["budget"] = {{"total", 0.0}};
+  const std::string placed = run(b, "UK", "place", st, bk);
+  check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY"; }).empty(), "no money at the placing: nothing placed: " + placed);
+  b.bars5["DDD"] = {{100.0, 100.5, 99.8, 100.0}};
+  ojson funded = book("uk", 2, 3, ojson::array({d}));
+  funded["budget"] = {{"total", 5000.0}};
+  at("Europe/London", 11, 0);
+  bridge::Holds hd(b, "UK", "protect", st, 5000, TODAY);
+  hd.setRescan([&](const auto& bars, const auto&) {
+    return bars.count("DDD") ? ojson{{"orders", ojson::array({{{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}} : ojson{{"orders", ojson::array()}};
+  });
+  std::string out = hd.run(ojson::parse(funded.dump()));
+  for (const auto& l : hd.lines()) out += "\n  " + l;
+  const ojson s2 = state(st);
+  check(s2.value("money", 0.0) == 5000 && contains(out, "the market's money from the newest split: 5000"), "the market's money from the newest split: " + out);
+  const auto ddd = b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; });
+  check(contains(out, "1 more share watched") && ddd.size() == 1 && ddd[0]->order.limit == 99, "watched from now, bought by the rescan: " + out);
+  return placed + out + "\n";
+}
+
 int main() {
   TODAY = std::format("{:%F}", floor<days>(system_clock::now()));
   dir = fs::temp_directory_path() / ("holds-check-" + std::to_string(::getpid()));
@@ -771,6 +800,7 @@ int main() {
   show(openingCheck(), "a share's opening: its stop kept down by its learnt drop until its opening's noise is over, then back at its level; again before each open; OK");
   show(learntLimitsCheck(), "the learnt limits through the session: a buy at the dip that pays most now, none when no dip pays; a held share's bracket learnt for now; OK");
   show(refreshTablesCheck(), "a scan during the session: its learnt tables refresh the plans at the next check (nothing else), the buy at the refreshed dip; OK");
+  show(fundedLaterCheck(), "a market given money during the session: its money from the newest split at the next check, its book's shares watched, the rescan buys; OK");
   show(rescanCheck(), "the 5-minute rescan: its book is the book now: a held position's new bracket, a dropped one sold; a buy working at each new limit with its stop, moved with it, cancelled when dropped; nothing without an answer or near the close; OK");
   show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");
