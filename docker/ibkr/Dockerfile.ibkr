@@ -72,6 +72,7 @@ COPY CMakeLists.txt ./
 COPY include/eod/ include/eod/
 COPY include/bridge/ include/bridge/
 COPY include/strategy/ include/strategy/
+COPY include/scan/opening.hpp include/scan/dips.hpp include/scan/
 COPY backends/ backends/
 COPY src/ src/
 COPY apps/ofm_bridge.cpp apps/eod_git.cpp apps/ofm_strategy.cpp apps/

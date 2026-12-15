@@ -612,7 +612,7 @@ static std::string rescanCheck() {
   const auto ddd = b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; });
   check(ddd.size() == 1 && ddd[0]->order.limit == 99 && ddd[0]->order.type == "LMT" && ddd[0]->order.tif == "DAY",
         "the watched share over its new limit: a buy working at it, a day order: " + acted);
-  check(!aStop.empty() && aStop[0]->order.aux == 340 && contains(acted, "the rescan's stop 330 -> 340"), "the held position's stop moved to the rescan's: " + acted);
+  check(!aStop.empty() && aStop[0]->order.aux == 340 && contains(acted, "its stop 330 -> 340 (the rescan's)"), "the held position's stop moved to the rescan's: " + acted);
   const ojson rs = state(st)["rescan"];
   check(rs.value("asked", 0) == 3 && rs.value("answered", false) && rs.value("chosen", 0) == 3 && !rs.value("at", std::string()).empty(), "the last rescan kept in the state: " + rs.dump());
   answer = ojson{{"orders", ojson::array({{{"ticker", "EEE"}, {"limit", 51.0}, {"bracketStop", 48.0}, {"days", 1}}, {{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
@@ -671,6 +671,50 @@ static std::string openingCheck() {
   return placed + early + after + next + open2;
 }
 
+// The learnt limits through the session (the scan's tables from the shares' 5-minute bars): a buy placed at the dip
+// that pays most now, none when no dip pays (a working buy cancelled); a held share's take-profit and stop moved to the
+// bracket learnt for now (among those that gain, the one whose stop-out its gain wins back soonest).
+static std::string learntLimitsCheck() {
+  at("Europe/London", 7, 45);
+  FakeBroker b;
+  const fs::path st = dir / "holds-UK-learnt.json";
+  ojson a = order("AAA", 350, 349, nullptr, 2, 1000, 20000), d = order("DDD", 100, 99, nullptr, 2, 1000, 20000);
+  a["bracketStop"] = 330, a["bracketTake"] = 360, d["bracketStop"] = 92;
+  ojson sc = ojson::array();  // AAA's brackets: only a take of 1 move and a stop of half a move gain
+  for (int q = 0; q < 16; ++q) sc.push_back(q == 1 * 4 + 0 ? 0.002 : -0.001);
+  a["brackets"] = {{"rows", ojson::array({{{"minute", 480}, {"left", 2}, {"rest", 0.04}, {"score", sc}}})}};
+  d["dips"] = {{"minute", ojson::array({480})}, {"rest", ojson::array({0.02})}, {"score", ojson::array({ojson::array({0.001, 0.003, -0.001, -0.002, -0.003, -0.004, -0.005})})}};
+  ojson bk = book("uk", 2, 3, ojson::array({a}));
+  bk["watch"] = ojson::array({d});
+  const std::string placed = run(b, "UK", "place", st, bk);
+  b.fill(b.find("AAA", "BUY"), 2, 349.0);
+  b.bars5["AAA"] = {{349.0, 352, 348, 351}}, b.bars5["DDD"] = {{100.0, 100.5, 99.8, 100.0}};
+  ojson answer{{"orders", ojson::array({{{"ticker", "AAA"}, {"held", true}, {"bracketTake", nullptr}, {"bracketStop", nullptr}, {"days", 2}, {"expected", 0.001}},
+                                         {{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
+  const auto check5 = [&](int h, int m) {
+    at("Europe/London", h, m);
+    bridge::Holds hd(b, "UK", "protect", st, 5000, TODAY);
+    hd.setRescan([&](const auto&, const auto&) { return answer; });
+    std::string out = hd.run(ojson());
+    for (const auto& l : hd.lines()) out += "\n  " + l;
+    return out;
+  };
+  const std::string first = check5(9, 0);
+  const auto ddd = b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; });
+  check(ddd.size() == 1 && ddd[0]->order.limit == 99.5 && contains(first, "at the dip that pays most now"), "bought at the learnt dip (a quarter of its 2% move left under 100): " + first);
+  const auto aTake = b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "LMT" && t.status != "Cancelled"; });
+  const auto aStop = b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "STP" && t.status != "Cancelled"; });
+  check(aTake.size() == 1 && aTake[0]->order.limit == 365.5 && aStop.size() == 1 && aStop[0]->order.aux == 343.5 && contains(first, "(learnt for now)"),
+        "the held share's bracket learnt for now: a take 4% over 351, a stop 2% under it: " + first);
+  ojson s2 = state(st);
+  s2["plans"]["DDD"]["dips"]["score"] = ojson::array({ojson::array({-0.001, -0.002, -0.001, -0.002, -0.003, -0.004, -0.005})});
+  save(st, s2);
+  const std::string none = check5(9, 5);
+  check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; }).empty() && contains(none, "no dip pays now: its buy cancelled"),
+        "no dip pays now: its buy cancelled: " + none);
+  return placed + first + none + "\n";
+}
+
 int main() {
   TODAY = std::format("{:%F}", floor<days>(system_clock::now()));
   dir = fs::temp_directory_path() / ("holds-check-" + std::to_string(::getpid()));
@@ -695,6 +739,7 @@ int main() {
             bridge::tickerOf({9, "BRK B", "SMART", "NYSE", "USD"}, "US") == "BRK.B" && bridge::tickerOf({10, "VTU", "LSE", "LSE", "GBP"}, "UK") == "VTU",
         "tickerOf: the engine's name of an IBKR share");
   show(openingCheck(), "a share's opening: its stop kept down by its learnt drop until its opening's noise is over, then back at its level; again before each open; OK");
+  show(learntLimitsCheck(), "the learnt limits through the session: a buy at the dip that pays most now, none when no dip pays; a held share's bracket learnt for now; OK");
   show(rescanCheck(), "the 5-minute rescan: its book is the book now: a held position's new bracket, a dropped one sold; a buy working at each new limit with its stop, moved with it, cancelled when dropped; nothing without an answer or near the close; OK");
   show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");

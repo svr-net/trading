@@ -18,6 +18,8 @@ on:
       - 'tests/eod/**'
       - 'tests/bridge/**'
       - 'include/bridge/**'
+      - 'include/scan/opening.hpp'
+      - 'include/scan/dips.hpp'
       - 'src/bridge/**'
       - 'docker/ibkr/Dockerfile.ibkr'
       - 'third_party/**'
