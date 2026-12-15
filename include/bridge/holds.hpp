@@ -304,7 +304,9 @@ class Holds {
 
   // The engine's 5-minute rescan (the bridge runs ofm_strategy --rescan): each candidate's bars so far today, in the
   // engine's prices, by its ticker in; its orders file out (null: no answer).
-  using Rescan = std::function<ojson(const std::map<std::string, std::vector<std::array<double, 4>>>&)>;
+  // the rescan: each share's 5-minute bars so far, and the shares held (each with the sessions it may still be held,
+  // today's included)
+  using Rescan = std::function<ojson(const std::map<std::string, std::vector<std::array<double, 4>>>&, const std::map<std::string, long long>&)>;
   void setRescan(Rescan r) { rescan_ = std::move(r); }
   const ojson& state() const { return st_; }
 
@@ -531,7 +533,16 @@ class Holds {
       bars[tk] = std::move(b);
     }
     if (bars.empty()) return;
-    const ojson out = rescan_(bars);
+    // the positions: each judged by holding it from now, over the sessions it has left (its holding period less the
+    // closes it has been held through; today's included)
+    std::map<std::string, long long> left;
+    for (const auto& [tk, cd] : cands) {
+      if (!cd.held || !bars.count(tk)) continue;
+      const ojson p = asMap(map(cd.where)[cd.sym]);
+      const long long days = has(p, "days") && num(p, "days") > 0 ? (long long)num(p, "days") : 1LL, closes = has(p, "closes") ? (long long)num(p, "closes") : 0LL;
+      left[tk] = std::max(1LL, days - closes);
+    }
+    const ojson out = rescan_(bars, left);
     const bool answered = out.is_object() && out.contains("orders") && out["orders"].is_array();
     // the last rescan, kept in the book's state (mirrored to the store): when, on how many shares, its answer
     st_["rescan"] = {{"at", utcStamp(now)}, {"asked", bars.size()}, {"answered", answered}, {"chosen", answered ? out["orders"].size() : 0}};
@@ -541,7 +552,8 @@ class Holds {
     }
     std::map<std::string, ojson> chosen;
     for (const auto& o : out["orders"]) chosen[str(o, "ticker")] = o;
-    // the positions: a new bracket, or sold
+    // the positions: one the rescan holds on (holding it from now expected to gain, its buying cost paid already) gets
+    // its new bracket; one it does not is sold
     for (const auto& [tk, cd] : cands) {
       if (!cd.held || !bars.count(tk)) continue;
       ojson& pos = map(cd.where)[cd.sym];
