@@ -701,7 +701,7 @@ static std::string learntLimitsCheck() {
   };
   const std::string first = check5(9, 0);
   const auto ddd = b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; });
-  check(ddd.size() == 1 && ddd[0]->order.limit == 99.5 && contains(first, "at the dip that pays most now"), "bought at the learnt dip (a quarter of its 2% move left under 100): " + first);
+  check(ddd.size() == 1 && ddd[0]->order.limit == 99.5 && contains(first, "at the dip most likely to end in a net profit now"), "bought at the learnt dip (a quarter of its 2% move left under 100): " + first);
   const auto aTake = b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "LMT" && t.status != "Cancelled"; });
   const auto aStop = b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "STP" && t.status != "Cancelled"; });
   check(aTake.size() == 1 && aTake[0]->order.limit == 365.5 && aStop.size() == 1 && aStop[0]->order.aux == 343.5 && contains(first, "(learnt for now)"),

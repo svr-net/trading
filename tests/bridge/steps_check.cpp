@@ -111,14 +111,17 @@ static std::string state() {
   b.place(share("AAA"), NewOrder::of("SELL", "STP", 3, 0, 300, "ofm-UKSL-2026-11-19", "GTC"));
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19"; })[0]->id);
   b.place(share("AAA"), NewOrder::of("SELL", "STP", 3, 0, 320, "ofm-UKSL-2026-11-19", "GTC"));
-  const ojson book = ojson::parse(R"({"positions": {"AAA": {"qty": 3, "since": "2026-11-19", "entry": 350, "bracketTake": 380, "bracketStop": 320,
-                                                         "days": 2, "closes": 1}, "SOLD": {"qty": 5, "entry": 10}}})");
+  ojson book = ojson::parse(R"({"positions": {"AAA": {"qty": 3, "since": "2026-11-19", "entry": 350, "bracketTake": 380, "bracketStop": 320,
+                                                   "days": 2, "closes": 1}, "SOLD": {"qty": 5, "entry": 10}}})");
+  // the hold book's record of its checks: each share's chance of a net profit at the last one today (shown with it)
+  book["intraday"] = {{"levels", {{TODAY, {{"AAA", ojson::array({ojson::array({"09:00", nullptr, 380, 320, 0.61})})}, {"DDD", ojson::array({ojson::array({"09:00", 75, nullptr, 70, 0.08})})}}}}}};
   const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
   std::map<std::string, std::string> states;
   std::map<std::string, ojson> rows;
   for (const auto& r : s["shares"]) states[r["ticker"]] = r["state"], rows[r["ticker"]] = r;
   check(states["DDD"] == "waiting to buy" && states["AAA"] == "held from an earlier day, sale waiting" && s["shares"].size() == 3, s.dump());
   check(rows["AAA"]["stop"] == 320, "the safety net's working stop shown: " + rows["AAA"].dump());
+  check(rows["DDD"]["p"] == 0.08 && rows["AAA"]["p"] == 0.61 && !rows["CCC"].contains("p"), "each share's chance of a net profit at the last check: " + s.dump());
   check(rows["CCC"]["sold"] == 10 && rows["CCC"]["soldBy"] == "take-profit", "the book's take-profit sale counted: " + rows["CCC"].dump());
   // the day at a glance and the held rows, worked out here for the desk (it only shows them)
   const ojson& d = s["day"];
@@ -130,6 +133,7 @@ static std::string state() {
             std::fabs(h[0]["stopRel"].get<double>() - (320 / px - 1)) < 1e-12 && std::fabs(h[0]["ret"].get<double>() - (px / 350 - 1)) < 1e-12,
         "the held rows (one sold since: not shown): " + h.dump());
   check(h[0]["status"] == "stop working" && h[0]["protected"] == true, "its protection as IBKR has it: its stop working, no take-profit: " + h[0].dump());
+  check(h[0]["p"] == 0.61, "the held row's chance of a net profit: " + h[0].dump());
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19" && x.status != "Cancelled"; })[0]->id);
   const ojson s2 = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
   check(s2["held"][0]["status"] == "NO STOP WORKING" && s2["held"][0]["protected"] == false, "its stop cancelled: not protected, said so: " + s2["held"][0].dump());

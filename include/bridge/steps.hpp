@@ -341,6 +341,15 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     else if (!st.empty() && st != "null") r["state"] = "waiting to buy";
     else r["state"] = "no order";
   }
+  // each share's chance of a net profit at the bridge's last check today (its buy's, or its bracket's when held: the
+  // hold book's record of its checks), by IBKR's name of the share
+  std::map<std::string, double> pNow;
+  if (holdBook.contains("intraday") && holdBook["intraday"].is_object() && holdBook["intraday"].contains("levels") && holdBook["intraday"]["levels"].is_object() &&
+      holdBook["intraday"]["levels"].contains(today))
+    for (const auto& [sym, lv] : holdBook["intraday"]["levels"][today].items())
+      if (lv.is_array() && !lv.empty() && lv.back().is_array() && lv.back().size() >= 5 && lv.back()[4].is_number()) pNow[sym] = lv.back()[4].get<double>();
+  for (auto& [sym, r] : rows.items())
+    if (pNow.count(sym)) r["p"] = pNow.at(sym);
   std::vector<ojson> shares;
   for (const auto& r : rows) shares.push_back(r);
   std::stable_sort(shares.begin(), shares.end(), [](const ojson& a, const ojson& b) {
@@ -387,7 +396,8 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
                       {"takeRel", px > 0 && take > 0 ? fin(take / px - 1) : ojson()}, {"stopRel", px > 0 && stop > 0 ? fin(stop / px - 1) : ojson()},
                       {"session", std::to_string(std::min(closes + 1, days)) + " of " + std::to_string(days)},
                       {"open", h ? fin(h->unrealizedPnl) : ojson()}, {"ret", px > 0 && entry > 0 ? fin(px / entry - 1) : ojson()},
-                      {"status", status}, {"protected", exiting || stopOn}, {"value", px > 0 ? fin(px * h->qty) : ojson()}});
+                      {"status", status}, {"protected", exiting || stopOn}, {"value", px > 0 ? fin(px * h->qty) : ojson()},
+                      {"p", pNow.count(h->share.symbol) ? ojson(pNow.at(h->share.symbol)) : ojson()}});
     }
   return {{"market", market}, {"date", today}, {"at", isoNow()}, {"shares", shares},
           {"day", {{"pnl", dayPnl}, {"currency", cur}, {"bought", bought}, {"held", heldN}}}, {"held", held}};

@@ -331,6 +331,7 @@ class Holds {
   std::string today_, stopRef_, ref_;
   ojson st_;
   std::vector<std::string> lines_;
+  std::map<std::string, double> pWin_;  // this check's chance of a net profit per share (its buy or its bracket), for the record
   std::map<std::string, Position> held_;
   int dataDelay_ = -1;
   Rescan rescan_;  // the market data's delay in minutes (asked once a placing; -1: not yet)
@@ -515,7 +516,8 @@ class Holds {
       ojson& rows = lv[today_][sym];
       if (!rows.is_array()) rows = ojson::array();
       const auto val = [](double v) { return std::isfinite(v) ? ojson(sig6(v)) : ojson(); };
-      const ojson row{hhmm(minuteOfDay()), val(x[0]), val(x[1]), val(x[2])};
+      ojson row{hhmm(minuteOfDay()), val(x[0]), val(x[1]), val(x[2])};
+      if (pWin_.count(sym)) row.push_back(std::round(1e4 * pWin_.at(sym)) / 1e4);  // the chance of a net profit the check aimed at
       if (!rows.empty() && rows.back()[1] == row[1] && rows.back()[2] == row[2] && rows.back()[3] == row[3]) continue;
       if (rows.empty() && row[1].is_null() && row[2].is_null() && row[3].is_null()) continue;
       rows.push_back(row);
@@ -530,6 +532,7 @@ class Holds {
       to["openUntil"] = from.at("openUntil"), to["openDrop"] = num(from, "openDrop");
     for (const char* k : {"dips", "brackets"})
       if (from.contains(k) && from.at(k).is_object() && !from.at(k).empty()) to[k] = from.at(k);
+    if (has(from, "cost") && num(from, "cost") >= 0) to["cost"] = num(from, "cost");  // its round trip's costs (a fraction): the net profit's bar
   }
   // The learnt tables (the opening, the buy limits and the brackets through the session) of the book's plans and
   // positions refreshed from the newest scan's orders, by the engine's name of each share: a scan during the session
@@ -753,15 +756,23 @@ class Holds {
       }
       const Share cx = ib_.exitShare(cd.share);
       const Ticks t = ib_.ticks(cx.valid() ? cx : cd.share);
-      // its bracket now, learnt from its own 5-minute bars at this time of day for the sessions it has left (the take
-      // over the price now and the stop under it that win a stop-out back soonest among those that gain); none gains:
-      // its bracket kept
+      // its bracket now, learnt from its own 5-minute bars at this time of day for the sessions it has left: among
+      // those that gain from now, the one most likely to end the trade in a net profit (over the price paid and its
+      // round trip's costs); none gains: its bracket kept
       ojson learnt = ch->second;
+      std::string why;
       if (pos.contains("brackets")) {
         const long long days = has(pos, "days") && num(pos, "days") > 0 ? (long long)num(pos, "days") : 1LL, closes = has(pos, "closes") ? (long long)num(pos, "closes") : 0LL;
-        const auto br = dips::chooseBracket(pos["brackets"], minuteNow(bars[tk].size()), int(std::max(1LL, days - closes)));
-        const double px = bars[tk].back()[3];
-        if (br.score > 0 && px > 0) learnt["bracketTake"] = px * (1 + br.take), learnt["bracketStop"] = px * (1 - br.stop);
+        const int minute = minuteNow(bars[tk].size()), sessionsLeft = int(std::max(1LL, days - closes));
+        const double px = bars[tk].back()[3], paid = held_.count(cd.sym) ? held_[cd.sym].avgCost / cd.scale : NAN;
+        const double need = px > 0 && paid > 0 ? std::log(paid * (1 + (has(pos, "cost") ? num(pos, "cost") : 0.0)) / px) : 0.0;
+        const auto br = dips::chooseBracket(pos["brackets"], minute, sessionsLeft, need);
+        if (br.score > 0 && px > 0) {
+          learnt["bracketTake"] = px * (1 + br.take), learnt["bracketStop"] = px * (1 - br.stop);
+          const double tk0 = has(pos, "bracketTake") ? num(pos, "bracketTake") / cd.scale / px - 1 : NAN, sl0 = has(pos, "bracketStop") ? 1 - num(pos, "bracketStop") / cd.scale / px : NAN;
+          const double p0 = std::isfinite(tk0) && std::isfinite(sl0) ? dips::winNow(pos["brackets"], minute, sessionsLeft, tk0, sl0, need) : NAN;
+          if (std::isfinite(br.p)) pWin_[cd.sym] = br.p, why = "; its chance of a net profit " + (std::isfinite(p0) ? g(std::round(1000 * p0) / 10) + "% -> " : std::string()) + g(std::round(1000 * br.p) / 10) + "%";
+        }
       }
       for (const auto& o : stopsOf(cd.sym)) {
         if (o.action != "SELL") continue;
@@ -775,7 +786,7 @@ class Holds {
         }
         if (std::fabs(lv - was) < 1e-9 || !ib_.modify(o, isTake ? lv : 0, isTake ? 0 : lv)) continue;
         pos[isTake ? "bracketTake" : "bracketStop"] = lv;
-        lines_.push_back(cd.sym + ": its " + (isTake ? "take-profit " : "stop ") + g(was) + " -> " + g(lv) + (has(ch->second, k) ? " (the rescan's)" : " (learnt for now)"));
+        lines_.push_back(cd.sym + ": its " + (isTake ? "take-profit " : "stop ") + g(was) + " -> " + g(lv) + (has(ch->second, k) ? " (the rescan's)" : " (learnt for now" + why + ")"));
       }
     }
     // the buys: the rescan's book as working orders. Each share it holds that is not bought yet has a day buy at its
@@ -817,8 +828,10 @@ class Holds {
       {  // its buy at the dip that pays most now, learnt from its own 5-minute bars at this time of day; none pays: none
         const ojson pl = asMap(map("plans").value(c.sym, ojson()));
         if (pl.contains("dips")) {
-          const auto [dip, sc] = dips::choose(pl["dips"], minuteNow(bars[tk].size()));
+          const auto ch = dips::choose(pl["dips"], minuteNow(bars[tk].size()));
+          const double dip = ch.dip, sc = ch.score;
           const double px = bars[tk].back()[3] * c.scale;
+          if (std::isfinite(ch.p)) pWin_[c.sym] = ch.p;
           if (std::isfinite(sc) && px > 0) {
             if (sc <= 0) {
               if (w != working.end() && w->second.filled <= 0) {
@@ -851,7 +864,9 @@ class Holds {
         continue;
       }
       const long long holdDays = has(o, "days") && num(o, "days") > 0 ? (long long)num(o, "days") : 1LL;
-      std::string how = asMap(map("plans").value(c.sym, ojson())).contains("dips") ? "at the dip that pays most now (a day order)" : "at its rescanned limit (a day order)";
+      std::string how = asMap(map("plans").value(c.sym, ojson())).contains("dips")
+                            ? "at the dip most likely to end in a net profit now" + (pWin_.count(c.sym) ? " (" + g(std::round(1000 * pWin_[c.sym]) / 10) + "%)" : std::string()) + " (a day order)"
+                            : "at its rescanned limit (a day order)";
       const Fate f = ib_.fate(placeBuy(c.share, NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY"), qty, true, takeAt, stopAt, holdDays, how), 20);
       ojson& p = map("plans")[c.sym];
       p["limit"] = lim, p["qty"] = qty, p["bracket"] = true, p["bracketTake"] = std::isnan(takeAt) ? ojson() : ojson(takeAt), p["bracketStopAt"] = stopAt;
