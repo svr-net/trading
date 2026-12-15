@@ -382,12 +382,20 @@ class Bridge {
   }
   Done protectHolds(const std::string& m) {
     const Done d = step([&]() -> Done {
-      const auto r = holds(m, "protect", ojson());
+      ojson bk;  // the newest scan's orders: their learnt tables refresh the book's at every check
+      try {
+        bk = orders(m);
+      } catch (...) {
+        bk = ojson();
+      }
+      const auto r = holds(m, "protect", bk);
       std::string acted;
       for (const auto& x : r.lines)
         if (x.find("bought back") != std::string::npos || x.find("NO STOP") != std::string::npos || x.find("partly filled") != std::string::npos ||
             x.find("the rescan") != std::string::npos || x.find("in the auction") != std::string::npos ||
-            x.find("without a stop") != std::string::npos || x.find("with a stop") != std::string::npos || x.find("bought later") != std::string::npos)
+            x.find("without a stop") != std::string::npos || x.find("with a stop") != std::string::npos || x.find("bought later") != std::string::npos ||
+            x.find("(learnt for now)") != std::string::npos || x.find("no dip pays") != std::string::npos || x.find("its opening") != std::string::npos ||
+            x.find("tables refreshed") != std::string::npos)
           acted += (acted.empty() ? "" : "; ") + x;
       return {r.code == 0, acted.empty() ? "" : acted};
     });

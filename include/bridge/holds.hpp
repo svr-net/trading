@@ -284,6 +284,7 @@ class Holds {
     for (const auto& p : ib_.positions())
       if (p.qty > 0) held_[p.share.symbol] = p;
     adopt(action_ == "record");
+    if (action_ == "protect" && book.is_object()) refreshTables(book);
     if (action_ == "protect") protect();
     if (action_ == "record") record();
     if (action_ == "liquidate") liquidate();
@@ -478,6 +479,27 @@ class Holds {
       to["openUntil"] = from.at("openUntil"), to["openDrop"] = num(from, "openDrop");
     for (const char* k : {"dips", "brackets"})
       if (from.contains(k) && from.at(k).is_object() && !from.at(k).empty()) to[k] = from.at(k);
+  }
+  // The learnt tables (the opening, the buy limits and the brackets through the session) of the book's plans and
+  // positions refreshed from the newest scan's orders, by the engine's name of each share: a scan during the session
+  // reaches the checks at once, not at the next placing. Only the tables: no limit, quantity or bracket changes here.
+  void refreshTables(const ojson& book) {
+    std::map<std::string, const ojson*> by;
+    for (const char* k : {"orders", "watch", "unfunded"})
+      if (book.contains(k) && book.at(k).is_array())
+        for (const auto& o : book.at(k))
+          if (o.is_object() && o.contains("ticker") && o.at("ticker").is_string()) by[o.at("ticker").get<std::string>()] = &o;
+    std::size_t n = 0;
+    for (const char* where : {"plans", "positions"})
+      for (auto& [sym, x] : map(where).items()) {
+        if (!x.is_object() || !x.contains("ticker") || !x.at("ticker").is_string()) continue;
+        const auto it = by.find(x.at("ticker").get<std::string>());
+        if (it == by.end()) continue;
+        const ojson before = x;
+        carryOpening(*it->second, x);
+        n += x != before;
+      }
+    if (n) lines_.push_back("learnt tables refreshed from the newest scan for " + std::to_string(n) + " share" + (n == 1 ? "" : "s"));
   }
   // The market's minute (its time of day) of the session's n-th 5-minute bar's start.
   int minuteNow(std::size_t n) const {
