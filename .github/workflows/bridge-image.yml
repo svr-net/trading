@@ -107,7 +107,8 @@ jobs:
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
         run: |
           set -euo pipefail
-          docker buildx build --platform linux/amd64 --target cppclient-src --output type=local,dest=cppclient-src -f docker/ibkr/Dockerfile.ibkr .
+          # from the layers already cached (the image built above): nothing fetched again (16 Dec: a mirror mid-sync failed apt)
+          docker buildx build --platform linux/amd64 --target cppclient-src --cache-from type=registry,ref=ghcr.io/svr-net/trading-ibkr:buildcache --output type=local,dest=cppclient-src -f docker/ibkr/Dockerfile.ibkr .
           find cppclient-src -maxdepth 3 | head -40
           # only vendor/twsapi-cpp from the store (no other file's contents: the store is large)
           git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod-store
