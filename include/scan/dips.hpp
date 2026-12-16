@@ -24,7 +24,9 @@ inline const std::vector<double>& grid() {
 // Learnt from the last `sessions` full sessions before `before` (with the `hold` - 1 sessions after each, for the
 // close the trade is held to), a session `halfLife` sessions old weighing half the last's; every `every`th bar a row.
 // Each row: its minute, the typical move left, and each dip's score (its mean after costs less its error: a buy that
-// did not fill makes nothing). Empty when the bars are too few.
+// did not fill makes nothing), its chance of a net profit (bought, and gaining after costs) and its edge: once bought,
+// its chance of a net profit less its chance of a net loss, less their error (over 0: bought, it ends in a net profit
+// more often than not, beyond the chance of the sessions it was learnt on). Empty when the bars are too few.
 inline nlohmann::ordered_json table(const opening::Days& days, const std::string& before, std::size_t sessions, int hold, double cost, double halfLife, int every = 6) {
   using J = nlohmann::ordered_json;
   hold = std::max(1, hold);
@@ -51,7 +53,7 @@ inline nlohmann::ordered_json table(const opening::Days& days, const std::string
     }
   }
   const auto& g = grid();
-  struct Acc { double w = 0, w2 = 0, m = 0, m2 = 0, win = 0; };
+  struct Acc { double w = 0, w2 = 0, m = 0, m2 = 0, win = 0, f = 0, f2 = 0; };
   std::map<int, std::vector<Acc>> acc;
   for (std::size_t s = 0; s < starts; ++s) {
     const auto& b = *list[s];
@@ -72,30 +74,36 @@ inline nlohmann::ordered_json table(const opening::Days& days, const std::string
         const bool filled = j == 0 || lowAfter[k + 1] <= at;
         const double r = filled ? std::log(end / at) - cost : 0.0;
         a[j].w += w, a[j].w2 += w * w, a[j].m += w * r, a[j].m2 += w * r * r, a[j].win += filled && r > 0 ? w : 0.0;
+        if (filled) a[j].f += w, a[j].f2 += w * w;
       }
     }
   }
-  J minute = J::array(), rest = J::array(), score = J::array(), win = J::array();
+  J minute = J::array(), rest = J::array(), score = J::array(), win = J::array(), edge = J::array();
   for (const auto& [mi, a] : acc) {
     if (a.empty() || a[0].w <= 0) continue;
     const auto l = left.at(mi);
-    J row = J::array(), wrow = J::array();
+    J row = J::array(), wrow = J::array(), erow = J::array();
     for (const auto& x : a) {
       const double m = x.m / x.w, v = std::max(0.0, x.m2 / x.w - m * m), nEff = x.w2 > 0 ? x.w * x.w / x.w2 : 0.0;
       row.push_back(nEff > 1 ? std::round(1e6 * (m - std::sqrt(v / nEff))) / 1e6 : -1.0);
       wrow.push_back(std::round(1e4 * x.win / x.w) / 1e4);  // its chance of a net profit (bought, and gaining after costs)
+      // bought: its chance of a net profit less that of a net loss, less their error (the sessions it filled in)
+      const double nF = x.f2 > 0 ? x.f * x.f / x.f2 : 0.0, pc = x.f > 0 ? x.win / x.f : 0.0;
+      erow.push_back(nF > 1 ? std::round(1e4 * (2 * (pc - std::sqrt(pc * (1 - pc) / nF)) - 1)) / 1e4 : -1.0);
     }
-    minute.push_back(mi), rest.push_back(std::round(1e6 * std::sqrt(l.first / l.second)) / 1e6), score.push_back(row), win.push_back(wrow);
+    minute.push_back(mi), rest.push_back(std::round(1e6 * std::sqrt(l.first / l.second)) / 1e6), score.push_back(row), win.push_back(wrow),
+        edge.push_back(erow);
   }
   if (minute.empty()) return out;
-  out["minute"] = minute, out["rest"] = rest, out["score"] = score, out["win"] = win;
+  out["minute"] = minute, out["rest"] = rest, out["score"] = score, out["win"] = win, out["edge"] = edge;
   return out;
 }
 
 // The buy now at `minute` (the market's time): among the dips that pay (their mean after costs less its error over
-// 0), the one most likely to end in a net profit (bought, and gaining after its round trip); its dip under the price
-// now (a fraction), its score and that chance. None pays: the best one's score (0 or under: no buy). No table, or no
-// row by then: score NaN (the caller keeps its own).
+// 0, and, bought, a net profit more often than a net loss beyond their error: its edge over 0), the one most likely
+// to end in a net profit (bought, and gaining after its round trip); its dip under the price now (a fraction), its
+// score and that chance. None pays: the best one's score, 0 at most (no buy). No table, or no row by then: score NaN
+// (the caller keeps its own).
 struct Dip { double dip = 0, score = NAN, p = NAN; };
 inline Dip choose(const nlohmann::ordered_json& t, int minute) {
   Dip out;
@@ -108,14 +116,16 @@ inline Dip choose(const nlohmann::ordered_json& t, int minute) {
   const auto& row = t["score"][r];
   // its chance of a net profit (a table without them, an older scan's: the score alone decides)
   const auto pOf = [&](std::size_t j) { return t.contains("win") ? t["win"][r][j].get<double>() : row[j].get<double>(); };
+  const bool edged = t.contains("edge");
   std::size_t best = 0;
   bool pays = false;
   for (std::size_t j = 0; j < row.size(); ++j) {
-    const bool pj = row[j].get<double>() > 0;
+    const bool pj = row[j].get<double>() > 0 && (!edged || t["edge"][r][j].get<double>() > 0);
     if (pj && (!pays || pOf(j) > pOf(best) || (pOf(j) == pOf(best) && row[j].get<double>() > row[best].get<double>()))) best = j, pays = true;
     if (!pays && row[j].get<double>() > row[best].get<double>()) best = j;
   }
-  out.dip = grid()[best] * t["rest"][r].get<double>(), out.score = row[best].get<double>(), out.p = t.contains("win") ? pOf(best) : NAN;
+  out.dip = grid()[best] * t["rest"][r].get<double>(), out.score = pays ? row[best].get<double>() : std::min(0.0, row[best].get<double>()),
+  out.p = t.contains("win") ? pOf(best) : NAN;
   return out;
 }
 
@@ -208,18 +218,19 @@ inline nlohmann::ordered_json brackets(const opening::Days& days, const std::str
   for (const auto& [key, a] : acc) {
     if (a.empty() || a[0].w <= 0) continue;
     const auto v = var.at(key);
-    J sc = J::array(), pt = J::array(), ps = J::array(), em = J::array(), es = J::array();
+    J sc = J::array(), mean = J::array(), pt = J::array(), ps = J::array(), em = J::array(), es = J::array();
     const auto r4 = [](double x) { return std::round(1e4 * x) / 1e4; };
     for (const auto& x : a) {
       const double m = x.m / x.w, vv = std::max(0.0, x.m2 / x.w - m * m), nEff = x.w2 > 0 ? x.w * x.w / x.w2 : 0.0;
       sc.push_back(nEff > 1 ? std::round(1e6 * (m - std::sqrt(vv / nEff))) / 1e6 : -1.0);
+      mean.push_back(std::round(1e6 * m) / 1e6);  // its mean (the score its mean less its error): its recovery time
       // its exits: at the take-profit, at the stop, or at the close (their mean and spread there)
       const double we = x.w - x.wt - x.ws, mE = we > 0 ? x.e1 / we : 0.0;
       pt.push_back(r4(x.wt / x.w)), ps.push_back(r4(x.ws / x.w)), em.push_back(std::round(1e6 * mE) / 1e6),
           es.push_back(std::round(1e6 * (we > 0 ? std::sqrt(std::max(0.0, x.e2 / we - mE * mE)) : 0.0)) / 1e6);
     }
     rows.push_back({{"minute", key.first}, {"left", key.second}, {"rest", std::round(1e6 * std::sqrt(v.first / v.second)) / 1e6}, {"score", sc},
-                    {"pt", pt}, {"ps", ps}, {"em", em}, {"es", es}});
+                    {"mean", mean}, {"pt", pt}, {"ps", ps}, {"em", em}, {"es", es}});
   }
   if (!rows.empty()) out["rows"] = rows;
   return out;
@@ -238,11 +249,13 @@ inline double winOf(const nlohmann::ordered_json& row, std::size_t q, double nee
   return (take > need ? pt : 0.0) + (stop > need ? ps : 0.0) + pe * atClose;
 }
 // The bracket now for a held share at `minute` with `left` sessions to hold, bought at `need` over the price now (as
-// winOf): among the brackets that gain from now (their mean less its error over 0) and whose stop-outs their own wins
+// winOf). Among the brackets that gain from now (their mean less its error over 0) and whose stop-outs their own wins
 // win back (its chance of the take-profit times its gain covers its chance of the stop times the gain that recovers
-// that loss: a 10% loss needs +11.1%), the one most likely to end the trade in a net profit; {take over the price, stop
-// under it} (fractions), its score and that chance. None: its score 0 or under (the caller keeps its bracket). No
-// table or no row by then: score NaN.
+// that loss: a 10% loss needs +11.1%), those that win back a stop-out fastest: its loss over its mean gain, the trades
+// it takes to recover (at its mean less its error, the slowest it may be; at its mean plus its error, the fastest),
+// every one that may be as fast as the fastest's slowest. Among those, the one most likely to end the trade in a net
+// profit; {take over the price, stop under it} (fractions), its score and that chance. None: its score 0 or under
+// (the caller keeps its bracket). No table or no row by then: score NaN.
 struct Bracket { double take = 0, stop = 0, score = NAN, p = NAN; };
 inline const nlohmann::ordered_json* bracketRow(const nlohmann::ordered_json& t, int minute, int left) {
   if (!t.is_object() || !t.contains("rows") || !t["rows"].is_array()) return nullptr;
@@ -265,9 +278,22 @@ inline Bracket chooseBracket(const nlohmann::ordered_json& t, int minute, int le
     const double tk = g[q / g.size()] * rest, sl = std::min(0.999, g[q % g.size()] * rest);
     return (*row)["pt"][q].get<double>() * tk >= (*row)["ps"][q].get<double>() * sl / (1 - sl);
   };
+  // the trades a stop-out takes to win back: at its mean less its error (the slowest) and plus it (the fastest)
+  const bool timed = row->contains("mean");
+  const auto lossOf = [&](std::size_t q) { return -std::log(std::max(1e-9, 1 - std::min(0.999, g[q % g.size()] * rest))); };
+  const auto slowest = [&](std::size_t q) { return lossOf(q) / sc[q].get<double>(); };
+  const auto fastest = [&](std::size_t q) {
+    const double hi = 2 * (*row)["mean"][q].get<double>() - sc[q].get<double>();
+    return hi > 0 ? lossOf(q) / hi : INFINITY;
+  };
+  double bound = INFINITY;  // the fastest's slowest
+  if (timed)
+    for (std::size_t q = 0; q < sc.size(); ++q)
+      if (sc[q].get<double>() > 0 && recoverable(q)) bound = std::min(bound, slowest(q));
   for (std::size_t q = 0; q < sc.size(); ++q) {
+    if (!(sc[q].get<double>() > 0 && recoverable(q)) || (timed && fastest(q) > bound)) continue;
     const double p = winOf(*row, q, need);
-    if (sc[q].get<double>() > 0 && recoverable(q) && (p > bestP || (p == bestP && sc[q].get<double>() > sc[best].get<double>()))) bestP = p, best = q;
+    if (p > bestP || (p == bestP && sc[q].get<double>() > sc[best].get<double>())) bestP = p, best = q;
   }
   if (bestP < 0)
     for (std::size_t q = 1; q < sc.size(); ++q)
