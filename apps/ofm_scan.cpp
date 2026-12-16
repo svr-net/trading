@@ -2177,11 +2177,19 @@ int cmdTest() {
     check(t.contains("minute") && t["minute"].size() == t["score"].size() && t["score"][0].size() == dips::grid().size(), "dips: a row per half hour, a score per dip");
     const auto dc = dips::choose(t, 600);
     check(std::isfinite(dc.score) && dc.dip >= 0 && dc.p >= 0 && dc.p <= 1 && t.contains("win"), "dips: a dip chosen at 10:00, with its chance of a net profit");
+    check(t.contains("edge") && t["edge"].size() == t["score"].size() && t["edge"][0].size() == dips::grid().size(), "dips: each dip's edge (bought: a net profit more often than a loss)");
     {  // among the dips that pay, the most likely to end in a net profit; none pays: the best score (no buy)
       ojson tt = {{"minute", ojson::array({600})}, {"rest", ojson::array({0.01})},
                   {"score", ojson::array({ojson::array({0.002, 0.001, -0.001, 0.0005, -0.1, -0.1, -0.1})})}, {"win", ojson::array({ojson::array({0.4, 0.55, 0.9, 0.5, 0.0, 0.0, 0.0})})}};
       const auto c1 = dips::choose(tt, 610);
       check(c1.p == 0.55 && std::fabs(c1.dip - 0.0025) < 1e-12, "dips: the paying dip most likely to profit (not the likelier one that does not pay)");
+      // bought, a net profit no more often than a loss (beyond their error): it does not pay, however its mean
+      tt["edge"] = ojson::array({ojson::array({0.1, -0.05, 0.2, 0.1, -1.0, -1.0, -1.0})});
+      const auto c2 = dips::choose(tt, 610);
+      check(c2.p == 0.5 && std::fabs(c2.dip - 0.0075) < 1e-12, "dips: a dip whose losses match its wins does not pay: the likeliest of the rest");
+      tt["edge"][0] = ojson::array({-0.1, -0.05, 0.2, -0.1, -1.0, -1.0, -1.0});
+      check(dips::choose(tt, 610).score == 0.0, "dips: none with an edge: no buy (its score 0)");
+      tt.erase("edge");
       tt["score"][0] = ojson::array({-0.002, -0.001, -0.003, -0.004, -0.1, -0.1, -0.1});
       check(dips::choose(tt, 610).score == -0.001, "dips: none pays: the best score, 0 or under");
     }
@@ -2199,8 +2207,18 @@ int cmdTest() {
       check(std::fabs(w10 - 0.7) < 1e-9 && std::fabs(dips::winOf(row, 10, 0.05) - 0.0) < 1e-9, "dips: a bracket's chance of a net profit over the price paid");
       const auto cb = dips::chooseBracket(bt, 610, 1, 0.0);
       check(std::fabs(cb.take - 1.5 * 0.02) < 1e-12 && std::fabs(cb.p - 0.7) < 1e-9, "dips: among the brackets that gain, the likeliest to end in a net profit");
+      // the recovery time: a stop-out's loss over the mean gain, the trades it takes to win back; the likelier
+      // bracket's wider stop (3% against 2%) recovered surely slower than the other's: the faster one, though less likely
+      ojson timed = row;
+      timed["mean"] = ojson::array();
+      for (std::size_t q = 0; q < g.size() * g.size(); ++q) timed["mean"].push_back(q == 5 ? 0.002 : q == 10 ? 0.0011 : -0.001);
+      const auto cf = dips::chooseBracket(ojson{{"rows", ojson::array({timed})}}, 610, 1, 0.0);
+      check(std::fabs(cf.take - 0.02) < 1e-12 && std::fabs(cf.stop - 0.02) < 1e-12 && std::fabs(cf.p - 0.6) < 1e-9, "dips: the bracket that wins back a stop-out surely faster, before a likelier slower one");
+      timed["mean"][10] = 0.003;  // its recovery maybe as fast: the likelier of the two
+      const auto cs = dips::chooseBracket(ojson{{"rows", ojson::array({timed})}}, 610, 1, 0.0);
+      check(std::fabs(cs.take - 0.03) < 1e-12 && std::fabs(cs.p - 0.7) < 1e-9, "dips: brackets that may win a stop-out back as fast: the likeliest to end in a net profit");
     }
-    std::cout << "dips: the buy limit and the bracket through the session, learnt from the share's 5-minute bars (a score per dip, per take and stop); OK\n";
+    std::cout << "dips: the buy limit and the bracket through the session, learnt from the share's 5-minute bars (a score per dip, per take and stop); a dip pays only with an edge; the bracket among those that win a stop-out back fastest; OK\n";
   }
   return 0;
 }
