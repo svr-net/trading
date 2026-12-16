@@ -333,16 +333,42 @@ static std::string closeOrdersRefused() {
   save(st, {{"positions", ojson::object()}, {"pending", pending}});
   const std::string closed = run(b, "UK", "close", st, ojson());
   auto sells = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type != "STP"; });  // the closing sales (its stop aside)
-  check(sells.size() == 2 && sells[0]->order.type == "LOC" && sells[1]->order.type == "LMT" && sells[1]->order.limit == 101.5 && sells[1]->order.tif == "DAY", closed);
-  check(sells[1]->status == "Submitted" && contains(closed, "for the rest of the day instead: live"), closed);
+  // the LOC refused through smart routing and on the exchange itself: a day limit at the exit level
+  check(sells.size() == 3 && sells[0]->order.type == "LOC" && sells[0]->share.exchange == "SMART" && sells[1]->order.type == "LOC" && sells[1]->share.exchange != "SMART" &&
+            sells[2]->order.type == "LMT" && sells[2]->order.limit == 101.5 && sells[2]->order.tif == "DAY", closed);
+  check(sells[2]->status == "Submitted" && contains(closed, "for the rest of the day instead: live"), closed);
   ojson s = state(st);
-  sells[1]->status = "Cancelled";
+  sells[2]->status = "Cancelled";
   s["positions"]["XXX"]["closes"] = 4, s["positions"]["XXX"]["offered"] = "2000-01-01";
   save(st, s);
   const std::string last = run(b, "UK", "close", st, ojson());
   auto s2 = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type != "STP"; });
-  check(s2.size() == 4 && s2[2]->order.type == "MOC" && s2[3]->order.type == "MKT" && contains(last, "at market instead: live"), last);
+  check(s2.size() == 6 && s2[3]->order.type == "MOC" && s2[4]->order.type == "MOC" && s2[5]->order.type == "MKT" && contains(last, "at market instead: live"), last);
   return closed + last;
+}
+
+// An exchange that refuses closing orders sent to it directly but takes them through IBKR's smart routing (every
+// closing order refused 14-16 Dec): its last day's sale in the closing auction, through smart routing.
+static std::string closeThroughSmart() {
+  at("Europe/London", 16, 20);
+  FakeBroker b;
+  b.noCloseDirect = {"XXX"};
+  b.fillList.push_back(bot("XXX", 990, 100.0, "ofm-UKH-" + TODAY, "x1"));
+  const fs::path st = dir / "holds-UK-smart.json";
+  ojson pending = ojson::object();
+  pending["XXX"] = {{"conId", 6}, {"qty", 990}, {"exitAbove", 0.012}, {"days", 5}};
+  save(st, {{"positions", ojson::object()}, {"pending", pending}});
+  run(b, "UK", "close", st, ojson());
+  ojson s = state(st);
+  s["positions"]["XXX"]["closes"] = 4, s["positions"]["XXX"]["offered"] = "2000-01-01";
+  save(st, s);
+  for (auto& t : b.trades)
+    if (t->order.action == "SELL" && t->order.type != "STP") t->status = "Cancelled";
+  const std::string last = run(b, "UK", "close", st, ojson());
+  const auto moc = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type == "MOC"; });
+  const auto mkt = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type == "MKT"; });
+  check(moc.size() == 1 && moc[0]->share.exchange == "SMART" && moc[0]->status != "Cancelled" && mkt.empty() && contains(last, "at the close (smart routing): live"), last);
+  return last;
 }
 
 // 11 Dec, SXR8: a day's trade on its last day whose sale IBKR refused (no closing auction, no price for a limit) was
@@ -834,6 +860,7 @@ int main() {
   show(legacyPositions(), "hold book: an earlier book's positions do not take the live book's slots; OK");
   show(unsoldProtected(), "hold book: a last-day sale IBKR refuses leaves the position under its stop and take-profit (good till cancelled), kept by the next checks; OK");
   show(closeOrdersRefused(), "hold book: where the exchange takes no LOC or MOC, a day limit at the exit level (the last day: at market); OK");
+  show(closeThroughSmart(), "hold book: an exchange refusing closing orders sent to it takes them through smart routing: the last day sold in the closing auction; OK");
   show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
   show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);

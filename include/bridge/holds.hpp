@@ -226,14 +226,27 @@ inline std::vector<std::string> flatten(Broker& ib, const std::vector<std::strin
   return out;
 }
 
+// A closing-auction order (MOC or LOC): through IBKR's smart routing first (the share's exchange named its primary),
+// then on its exchange itself; the route that took it said. Both refused: the last refusal (dead). Sent to the
+// exchange itself, every closing order this week was refused (IBKR 387: LSE, NYSE, Xetra), the shares sold at market.
+inline std::pair<Fate, std::string> atTheClose(Broker& ib, const Share& c, const NewOrder& o) {
+  const Share smart{c.conId, c.symbol, "SMART", c.primaryExchange.empty() ? c.exchange : c.primaryExchange, c.currency};
+  if (c.exchange != "SMART") {
+    const Fate f = ib.fate(ib.place(smart, o), 20);
+    if (f.fate != "dead") return {f, " (smart routing)"};
+  }
+  return {ib.fate(ib.place(c, o), 20), ""};
+}
+
 // sell_out: at the close (MOC) or at the next price; a limit at the 20-day low when that does not survive.
 inline std::pair<bool, std::string> sellOut(Broker& ib, const Share& share, double qty, const std::string& ref, bool atClose) {
   const Share c = ib.exitShare(share);
   if (!c.valid()) return {false, share.symbol + ": not found at IBKR, NOT SOLD"};
   const std::string kind = atClose ? "at the close" : "at market";
-  const Fate f = ib.fate(ib.place(c, NewOrder::of("SELL", atClose ? "MOC" : "MKT", qty, 0, 0, ref, "DAY")), 20);
+  const auto [f, route] = atClose ? atTheClose(ib, c, NewOrder::of("SELL", "MOC", qty, 0, 0, ref, "DAY"))
+                                  : std::pair<Fate, std::string>{ib.fate(ib.place(c, NewOrder::of("SELL", "MKT", qty, 0, 0, ref, "DAY")), 20), ""};
   const std::string s1 = said(f.messages);
-  if (f.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " " + kind + ": " + f.fate + s1};
+  if (f.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " " + kind + route + ": " + f.fate + s1};
   if (atClose) {  // no closing auction for this share here (IBKR 387, e.g. FRA ETFs, 11 Dec SXR8): at market, still open
     const Fate fm = ib.fate(ib.place(c, NewOrder::of("SELL", "MKT", qty, 0, 0, ref, "DAY")), 20);
     if (fm.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " at the close did not survive" + s1 + "; at market instead: " + fm.fate + said(fm.messages)};
@@ -1349,7 +1362,8 @@ class Holds {
       const double level = entry * (1 + (has(pos, "exitAbove") ? num(pos, "exitAbove") : 0));
       const double lim = std::max(roundTo(entry + tick, tick, "up"), roundTo(level, ticks.at(level), "up"));
       std::string how = "in the closing auction only at or above its exit level (LOC, close " + std::to_string(closes) + " of " + std::to_string(last) + ")";
-      const Fate f = ib_.fate(ib_.place(c, NewOrder::of("SELL", "LOC", qty, lim, 0, ref_ + "-close", "DAY")), 20);
+      const auto [f, route] = atTheClose(ib_, c, NewOrder::of("SELL", "LOC", qty, lim, 0, ref_ + "-close", "DAY"));
+      how += route;
       std::vector<std::string> msgs = f.messages;
       std::string fate = f.fate;
       bool noLoc = false;
