@@ -114,7 +114,7 @@ static std::string state() {
   ojson book = ojson::parse(R"({"positions": {"AAA": {"qty": 3, "since": "2026-11-19", "entry": 350, "bracketTake": 380, "bracketStop": 320,
                                                    "days": 2, "closes": 1}, "SOLD": {"qty": 5, "entry": 10}}})");
   // the hold book's record of its checks: each share's chance of a net profit at the last one today (shown with it)
-  book["intraday"] = {{"levels", {{TODAY, {{"AAA", ojson::array({ojson::array({"09:00", nullptr, 380, 320, 0.61})})}, {"DDD", ojson::array({ojson::array({"09:00", 75, nullptr, 70, 0.08})})}}}}}};
+  book["intraday"] = {{"levels", {{TODAY, {{"AAA", ojson::array({ojson::array({"09:00", nullptr, 380, 320, 0.61})})}, {"DDD", ojson::array({ojson::array({"09:00", 75, nullptr, 70, 0.08, 0.64})})}}}}}};
   const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
   std::map<std::string, std::string> states;
   std::map<std::string, ojson> rows;
@@ -122,6 +122,7 @@ static std::string state() {
   check(states["DDD"] == "waiting to buy" && states["AAA"] == "held from an earlier day, sale waiting" && s["shares"].size() == 3, s.dump());
   check(rows["AAA"]["stop"] == 320, "the safety net's working stop shown: " + rows["AAA"].dump());
   check(rows["DDD"]["p"] == 0.08 && rows["AAA"]["p"] == 0.61 && !rows["CCC"].contains("p"), "each share's chance of a net profit at the last check: " + s.dump());
+  check(rows["DDD"]["pb"] == 0.64 && !rows["AAA"].contains("pb"), "a buy's chance once bought beside its chance with its fill: " + s.dump());
   check(rows["CCC"]["sold"] == 10 && rows["CCC"]["soldBy"] == "take-profit", "the book's take-profit sale counted: " + rows["CCC"].dump());
   // the day at a glance and the held rows, worked out here for the desk (it only shows them)
   const ojson& d = s["day"];

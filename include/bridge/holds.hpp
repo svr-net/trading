@@ -345,6 +345,7 @@ class Holds {
   ojson st_;
   std::vector<std::string> lines_;
   std::map<std::string, double> pWin_;  // this check's chance of a net profit per share (its buy or its bracket), for the record
+  std::map<std::string, double> pBought_;  // and its chance once bought (a buy's given it fills; a held share's its bracket's)
   std::map<std::string, Position> held_;
   int dataDelay_ = -1;
   Rescan rescan_;  // the market data's delay in minutes (asked once a placing; -1: not yet)
@@ -530,8 +531,16 @@ class Holds {
       if (!rows.is_array()) rows = ojson::array();
       const auto val = [](double v) { return std::isfinite(v) ? ojson(sig6(v)) : ojson(); };
       ojson row{hhmm(minuteOfDay()), val(x[0]), val(x[1]), val(x[2])};
-      if (pWin_.count(sym)) row.push_back(std::round(1e4 * pWin_.at(sym)) / 1e4);  // the chance of a net profit the check aimed at
-      if (!rows.empty() && rows.back()[1] == row[1] && rows.back()[2] == row[2] && rows.back()[3] == row[3]) continue;
+      // the chance of a net profit the check aimed at, and the chance once bought
+      if (pWin_.count(sym) || pBought_.count(sym)) row.push_back(pWin_.count(sym) ? ojson(std::round(1e4 * pWin_.at(sym)) / 1e4) : ojson());
+      if (pBought_.count(sym)) row.push_back(std::round(1e4 * pBought_.at(sym)) / 1e4);
+      if (row.size() == 4 && !rows.empty() && rows.back().size() > 4)  // no chance this check: the last one's carried on
+        for (std::size_t k = 4; k < rows.back().size(); ++k) row.push_back(rows.back()[k]);
+      if (!rows.empty()) {  // only a change: in a level, or in a chance
+        ojson was = rows.back(), is = row;
+        was.erase(0), is.erase(0);
+        if (was == is) continue;
+      }
       if (rows.empty() && row[1].is_null() && row[2].is_null() && row[3].is_null()) continue;
       rows.push_back(row);
     }
@@ -797,7 +806,7 @@ class Holds {
           learnt["bracketTake"] = px * (1 + br.take), learnt["bracketStop"] = px * (1 - br.stop);
           const double tk0 = has(pos, "bracketTake") ? num(pos, "bracketTake") / cd.scale / px - 1 : NAN, sl0 = has(pos, "bracketStop") ? 1 - num(pos, "bracketStop") / cd.scale / px : NAN;
           const double p0 = std::isfinite(tk0) && std::isfinite(sl0) ? dips::winNow(pos["brackets"], minute, sessionsLeft, tk0, sl0, need) : NAN;
-          if (std::isfinite(br.p)) pWin_[cd.sym] = br.p, why = "; its chance of a net profit " + (std::isfinite(p0) ? g(std::round(1000 * p0) / 10) + "% -> " : std::string()) + g(std::round(1000 * br.p) / 10) + "%";
+          if (std::isfinite(br.p)) pWin_[cd.sym] = br.p, pBought_[cd.sym] = br.p, why = "; its chance of a net profit " + (std::isfinite(p0) ? g(std::round(1000 * p0) / 10) + "% -> " : std::string()) + g(std::round(1000 * br.p) / 10) + "%";
         }
       }
       for (const auto& o : stopsOf(cd.sym)) {
@@ -858,6 +867,7 @@ class Holds {
           const double dip = ch.dip, sc = ch.score;
           const double px = bars[tk].back()[3] * c.scale;
           if (std::isfinite(ch.p)) pWin_[c.sym] = ch.p;
+          if (std::isfinite(ch.bought)) pBought_[c.sym] = ch.bought;
           if (std::isfinite(sc) && px > 0) {
             if (sc <= 0) {
               if (w != working.end() && w->second.filled <= 0) {
@@ -891,7 +901,11 @@ class Holds {
       }
       const long long holdDays = has(o, "days") && num(o, "days") > 0 ? (long long)num(o, "days") : 1LL;
       std::string how = asMap(map("plans").value(c.sym, ojson())).contains("dips")
-                            ? "at the dip most likely to end in a net profit now" + (pWin_.count(c.sym) ? " (" + g(std::round(1000 * pWin_[c.sym]) / 10) + "%)" : std::string()) + " (a day order)"
+                            ? "at the dip most likely to end in a net profit now" +
+                                  (pWin_.count(c.sym) ? " (" + g(std::round(1000 * pWin_[c.sym]) / 10) + "% with its fill" +
+                                                            (pBought_.count(c.sym) ? "; " + g(std::round(1000 * pBought_[c.sym]) / 10) + "% once bought" : std::string()) + ")"
+                                                      : std::string()) +
+                                  " (a day order)"
                             : "at its rescanned limit (a day order)";
       const Fate f = ib_.fate(placeBuy(c.share, NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY"), qty, true, takeAt, stopAt, holdDays, how), 20);
       ojson& p = map("plans")[c.sym];

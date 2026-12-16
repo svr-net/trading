@@ -24,7 +24,8 @@ inline const std::vector<double>& grid() {
 // Learnt from the last `sessions` full sessions before `before` (with the `hold` - 1 sessions after each, for the
 // close the trade is held to), a session `halfLife` sessions old weighing half the last's; every `every`th bar a row.
 // Each row: its minute, the typical move left, and each dip's score (its mean after costs less its error: a buy that
-// did not fill makes nothing), its chance of a net profit (bought, and gaining after costs) and its edge: once bought,
+// did not fill makes nothing), its chance of a net profit (bought, and gaining after costs), its chance of filling (the
+// chance of a net profit once bought: the first over the second) and its edge: once bought,
 // its chance of a net profit less its chance of a net loss, less their error (over 0: bought, it ends in a net profit
 // more often than not, beyond the chance of the sessions it was learnt on). Empty when the bars are too few.
 inline nlohmann::ordered_json table(const opening::Days& days, const std::string& before, std::size_t sessions, int hold, double cost, double halfLife, int every = 6) {
@@ -78,33 +79,34 @@ inline nlohmann::ordered_json table(const opening::Days& days, const std::string
       }
     }
   }
-  J minute = J::array(), rest = J::array(), score = J::array(), win = J::array(), edge = J::array();
+  J minute = J::array(), rest = J::array(), score = J::array(), win = J::array(), fill = J::array(), edge = J::array();
   for (const auto& [mi, a] : acc) {
     if (a.empty() || a[0].w <= 0) continue;
     const auto l = left.at(mi);
-    J row = J::array(), wrow = J::array(), erow = J::array();
+    J row = J::array(), wrow = J::array(), frow = J::array(), erow = J::array();
     for (const auto& x : a) {
       const double m = x.m / x.w, v = std::max(0.0, x.m2 / x.w - m * m), nEff = x.w2 > 0 ? x.w * x.w / x.w2 : 0.0;
       row.push_back(nEff > 1 ? std::round(1e6 * (m - std::sqrt(v / nEff))) / 1e6 : -1.0);
       wrow.push_back(std::round(1e4 * x.win / x.w) / 1e4);  // its chance of a net profit (bought, and gaining after costs)
+      frow.push_back(std::round(1e4 * x.f / x.w) / 1e4);    // its chance of filling
       // bought: its chance of a net profit less that of a net loss, less their error (the sessions it filled in)
       const double nF = x.f2 > 0 ? x.f * x.f / x.f2 : 0.0, pc = x.f > 0 ? x.win / x.f : 0.0;
       erow.push_back(nF > 1 ? std::round(1e4 * (2 * (pc - std::sqrt(pc * (1 - pc) / nF)) - 1)) / 1e4 : -1.0);
     }
     minute.push_back(mi), rest.push_back(std::round(1e6 * std::sqrt(l.first / l.second)) / 1e6), score.push_back(row), win.push_back(wrow),
-        edge.push_back(erow);
+        fill.push_back(frow), edge.push_back(erow);
   }
   if (minute.empty()) return out;
-  out["minute"] = minute, out["rest"] = rest, out["score"] = score, out["win"] = win, out["edge"] = edge;
+  out["minute"] = minute, out["rest"] = rest, out["score"] = score, out["win"] = win, out["fill"] = fill, out["edge"] = edge;
   return out;
 }
 
 // The buy now at `minute` (the market's time): among the dips that pay (their mean after costs less its error over
 // 0, and, bought, a net profit more often than a net loss beyond their error: its edge over 0), the one most likely
 // to end in a net profit (bought, and gaining after its round trip); its dip under the price now (a fraction), its
-// score and that chance. None pays: the best one's score, 0 at most (no buy). No table, or no row by then: score NaN
-// (the caller keeps its own).
-struct Dip { double dip = 0, score = NAN, p = NAN; };
+// score, that chance and its chance once bought (of a net profit, given it fills). None pays: the best one's score, 0
+// at most (no buy). No table, or no row by then: score NaN (the caller keeps its own).
+struct Dip { double dip = 0, score = NAN, p = NAN, bought = NAN; };
 inline Dip choose(const nlohmann::ordered_json& t, int minute) {
   Dip out;
   if (!t.is_object() || !t.contains("minute") || !t["minute"].is_array() || t["minute"].empty()) return out;
@@ -126,6 +128,7 @@ inline Dip choose(const nlohmann::ordered_json& t, int minute) {
   }
   out.dip = grid()[best] * t["rest"][r].get<double>(), out.score = pays ? row[best].get<double>() : std::min(0.0, row[best].get<double>()),
   out.p = t.contains("win") ? pOf(best) : NAN;
+  if (t.contains("win") && t.contains("fill") && t["fill"][r][best].get<double>() > 0) out.bought = std::min(1.0, pOf(best) / t["fill"][r][best].get<double>());
   return out;
 }
 
