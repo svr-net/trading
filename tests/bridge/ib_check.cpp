@@ -1,6 +1,6 @@
 // The C++ bridge's IBKR connection without IB Gateway: execution times as hh:mm UTC, and a gateway that is not there
-// refused at once (no hang); with a stand-in gateway (the API's handshake and an order id), a connection closed joins
-// each of its threads once (8 Dec 2026: IBKR's reader thread joined three times on each close, the bridge's crashes;
+// refused at once (no hang); with a stand-in gateway (the API's handshake and an order id, no bars), bars it does not
+// answer waited for once in 5 minutes, and a connection closed joins each of its threads once (8 Dec 2026: IBKR's reader thread joined three times on each close, the bridge's crashes;
 // pthread_join counted through the linker's --wrap).
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -92,7 +92,7 @@ int main() {
   const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   check(refused && s < 10, "no gateway: refused in " + std::to_string(s) + " s");
   std::cout << "connect: no gateway refused at once; OK\n";
-  std::thread gw(standIn, 4779, 3);
+  std::thread gw(standIn, 4779, 4);
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   int opened = 0;
   for (int k = 0; k < 3; ++k) try {
@@ -103,6 +103,24 @@ int main() {
     } catch (const std::exception& e) {
       check(false, std::string("the stand-in gateway: ") + e.what());
     }
+  {  // a gateway that does not answer bars requests: one request waits its time, the rest of those 5 minutes not asked
+    auto ib = Ib::connect("127.0.0.1", 4779, 6, 1);
+    // all within one 5 minutes (the bars kept per 5 minutes): started with time enough left in them
+    const long long into = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() % 300;
+    if (into > 240) std::this_thread::sleep_for(std::chrono::seconds(301 - into));
+    const auto a0 = std::chrono::steady_clock::now();
+    const auto b1 = ib->todayBars(bridge::Share{101, "AAA", "SMART", "LSE", "GBP"}, 5);
+    const double first = std::chrono::duration<double>(std::chrono::steady_clock::now() - a0).count();
+    const auto a1 = std::chrono::steady_clock::now();
+    const auto b2 = ib->todayBars(bridge::Share{102, "BBB", "SMART", "LSE", "GBP"}, 5);
+    const auto b3 = ib->todayBars(bridge::Share{103, "CCC", "SMART", "LSE", "GBP"}, 5);
+    const double rest = std::chrono::duration<double>(std::chrono::steady_clock::now() - a1).count();
+    check(b1.empty() && b2.empty() && b3.empty() && first >= 29 && rest < 2,
+          "unanswered bars: the first waited " + std::to_string(first) + " s, the next two " + std::to_string(rest) + " s");
+    std::cout << "todayBars: bars unanswered by IBKR: one request's wait (" << int(first) << " s), the others not asked in those 5 minutes (" << rest << " s); "
+              << (first >= 29 && rest < 2 ? "OK" : "FAILED") << "\n";
+    ib->close();
+  }
   gw.join();
   check(opened == 3 && joinedAgain == 0, std::to_string(joinedAgain) + " threads joined again in " + std::to_string(opened) + " connections closed");
   std::cout << "close: each connection's threads joined once (" << opened << " connections); " << (opened == 3 && joinedAgain == 0 ? "OK" : "FAILED") << "\n";

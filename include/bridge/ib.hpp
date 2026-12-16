@@ -78,6 +78,8 @@ class Ib : public Broker {
   std::vector<Bar> quoteBars(const Share& s, const std::string& duration, int seconds);
   // The calling thread's last bars request's IBKR error (code: message), "" when it had bars.
   static std::string& barsError();
+  // a bars request IBKR did not answer in its time (not refused: no answer at all)
+  static bool unanswered(const std::string& err) { return err.find("no answer from IBKR") != std::string::npos; }
   // The free delayed quote (frozen when the market is shut): its fields by name, after up to `seconds`, once any of `want` has come.
   std::map<std::string, double> quote(const Share& s, double seconds, const std::vector<std::string>& want);
   // Streams the share's market data (generic: IBKR's generic ticks; type: 1 real time, 3 delayed, 4 delayed frozen); its id.
@@ -120,6 +122,7 @@ class Ib : public Broker {
   std::mutex barsM_;
   std::map<std::string, Kept> barsKept_;
   std::deque<std::chrono::steady_clock::time_point> barsAsked_;
+  long long barsQuiet_ = -1;  // the 5 minutes IBKR's bars went unanswered in: not asked again in them
 };
 
 }  // namespace bridge
