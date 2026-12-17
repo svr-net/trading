@@ -56,12 +56,6 @@ const double MIN_ORDER = 500.0;  // the strategy engine's smallest order, in the
 const std::size_t SPLIT_WINDOW = 250;  // the split's memory: a year of after-cost daily results (20 sessions until 1 Dec 2026:
                                        // a Sharpe from 20 days is noise, and a weak month shut out the one market with an edge)
 const double HALF_LIFE = 60;           // a day this many sessions old counts half as much as the last
-// The paper account's own days in a market's record (the split's): blended in at n / (n + LIVE_CREDIBILITY) for n days
-// of them (half after 20 days, most after a few months); the reports from LIVE_FROM on: the first session every
-// market placed from the engine as fixed on 17 Dec (#427: a buy filled only on the value traded under its limit,
-// IBKR's real commissions); the days before it were the old engine's orders, no measure of this one.
-const double LIVE_CREDIBILITY = 20;
-const std::string LIVE_FROM = "2026-12-18";
 // The split's filter state a book carries counts only from a scan that stamped it with this (the books before it were
 // the old engine's: their split learnt from its records, no start for the fixed engine's).
 const int SPLIT_STATE = 2;
@@ -447,37 +441,6 @@ ojson deskOrders(const ojson& report, const ojson& book, double total) {
     out.push_back(o);
   }
   return out;
-}
-
-// The paper account's daily results in a market from the bridge's reports (its history's "result" records, JSON
-// lines): a day's result the sum of its trades' returns over the book's slots (each trade a slot of the money), the
-// latest report of a day kept; trades not sold yet (no return) count nothing.
-Record liveDays(const std::string& history, const std::string& market, int slots) {
-  Record out;
-  std::istringstream in(history);
-  for (std::string l; std::getline(in, l);) {
-    ojson r;
-    try {
-      r = ojson::parse(l);
-    } catch (...) {
-      continue;
-    }
-    if (!r.is_object() || r.value("kind", std::string()) != "result" || r.value("market", std::string()) != market) continue;
-    const std::string d = r.value("date", std::string());
-    if (d < LIVE_FROM || !r.contains("trades") || !r["trades"].is_array()) continue;
-    double sum = 0;
-    for (const auto& t : r["trades"])
-      if (t.contains("ret") && t["ret"].is_number()) sum += t["ret"].get<double>();
-    out[d] = sum / double(std::max(1, slots));
-  }
-  return out;
-}
-
-// A market's record with its live days blended in (n / (n + LIVE_CREDIBILITY) of each live day the account's own).
-Record blendLive(Record record, const Record& live) {
-  const double w = double(live.size()) / (double(live.size()) + LIVE_CREDIBILITY);
-  for (const auto& [d, v] : live) record[d] = record.count(d) ? (1 - w) * record[d] + w * v : v;
-  return record;
 }
 
 // The split's shares a market cannot use (its share of the account under one order for each slot of its smallest
@@ -973,20 +936,10 @@ int cmdRun(const std::vector<std::string>& args) {
   const auto& days = ch.days;
   int nxt = ch.next;
   const double runTotal = total;
-  Record record;  // the last year's daily results of the choice, after costs (the split's record)
+  // the last year's daily results of the choice, after costs (the split's record): the engine's own walk-forward
+  // results alone (no paper-account days)
+  Record record;
   for (std::size_t i = days.size() > 250 ? days.size() - 250 : 0; i < days.size(); ++i) record[days[i]] = ch.meta[i];
-  {  // the paper account's own days blended in (the bridge's reports, the store's bridge history)
-    std::string hist;
-    ojson st;
-    if (tryOJson("data/eoddata/bridge/state.json", st) && st.contains("files") && st["files"].contains("history.jsonl") && st["files"]["history.jsonl"].is_string())
-      hist = st["files"]["history.jsonl"].get<std::string>();
-    const Record live = liveDays(hist, market, nxt);
-    if (!live.empty()) {
-      record = blendLive(record, live);
-      std::cout << "budget:   " << live.size() << " days of the paper account's own results blended into the split's record ("
-                << f("%.0f", 100 * double(live.size()) / (double(live.size()) + LIVE_CREDIBILITY)) << "%)\n";
-    }
-  }
   const std::vector<double> lastMeta(ch.meta.end() - long(std::min<std::size_t>(SPLIT_WINDOW, ch.meta.size())), ch.meta.end());
   const double score = shrunk(lastMeta, HALF_LIFE);
   double share = 1.0, floor_ = 0.0;
@@ -2045,20 +1998,11 @@ int cmdTest() {
     check(h["EU"]["days"].empty(), "desk: a day without an order or a buy is not shown");
     std::cout << "desk: the history merged by day, newest first, ready to show; OK\n";
   }
-  {  // the split's own days and its idle shares
-    const std::string hist = R"({"kind":"result","date":"2026-12-17","market":"UK","trades":[{"ret":0.03}]})" "\n"
-                             R"({"kind":"result","date":"2026-12-18","market":"UK","trades":[{"ret":0.02},{"ret":-0.01},{"ret":null}]})" "\n"
-                             R"({"kind":"result","date":"2026-12-18","market":"EU","trades":[{"ret":0.05}]})" "\n"
-                             R"({"kind":"placed","date":"2026-12-19","market":"UK","orders":[]})" "\n";
-    const Record live = liveDays(hist, "UK", 10);
-    check(live.size() == 1 && std::fabs(live.at("2026-12-18") - 0.001) < 1e-12, "split: a live day the trades' returns over the slots, the old engine's days before LIVE_FROM left out");
-    const Record b = blendLive({{"2026-12-18", 0.011}, {"2026-12-05", 0.004}}, live);
-    const double wLive = 1.0 / 21.0;
-    check(std::fabs(b.at("2026-12-18") - ((1 - wLive) * 0.011 + wLive * 0.001)) < 1e-12 && b.at("2026-12-05") == 0.004, "split: a live day blended in at n / (n + 20)");
+  {  // the split's idle shares
     const auto moved = moveIdle({{"UK", 0.5}, {"EU", 0.3}, {"US", 0.01}, {"INDEX", 0.19}}, {{"US", 0.05}, {"UK", 0.05}, {"EU", 0.05}, {"INDEX", 0.03}});
     check(moved.at("US") == 0.0 && std::fabs(moved.at("UK") + moved.at("EU") + moved.at("INDEX") - 1.0) < 1e-12 && std::fabs(moved.at("UK") / moved.at("EU") - 0.5 / 0.3) < 1e-9,
           "split: a share too small for one order a slot given to the others in proportion");
-    std::cout << "split: the paper account's own days blended into each market's record; a share too small for its book given to the others; OK\n";
+    std::cout << "split: a share too small for its book given to the others; OK\n";
   }
   {  // the groups from the data: two pairs that move alike apart from the common move, one share on its own
     std::vector<std::vector<double>> r(5, std::vector<double>(120));
