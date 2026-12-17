@@ -17,8 +17,9 @@
 // The simulated IBKR fills as the exchange does, on the bars it has, never more than a bar traded: an auction buy at
 // the session's opening price when its limit is at or over it, at most the opening bar's volume (a thin share's opening
 // print is often a few shares at the day's extreme: an order of thousands does not fill there); a limit order through
-// the session on each bar that trades at or through it (at its limit, or at the bar's open when that is better), at
-// most that bar's volume; a stop on the first bar that trades at or under it (at its level, or at the bar's open when the open is under
+// the session at a bar's open when the bar opens through it (at most the bar's volume), else at its limit on the shares
+// the bar traded beyond it (the bar's volume spread evenly over its range: a bar that only touches the limit fills
+// nothing, the order resting behind the queue); a stop on the first bar that trades at or under it (at its level, or at the bar's open when the open is under
 // it); a market order at the next bar's open; at the close, at the session's last price. A bracket's legs work once
 // their buy has filled, one filling cancels the other. A share with no bars that session trades nothing. Costs: each
 // order's own round trip from its book (IBKR's commission, the spread, stamp duty), half on each side.
@@ -258,10 +259,19 @@ class Sim : public bridge::Broker {
           // never more than the bar traded: an opening print of 2 shares fills 2 of an order's shares, not all of them
           const double left = t.order.qty - t.filled, cap = std::min(left, b.v);
           const auto& o = t.order;
-          if (o.action == "BUY" && o.type == "LMT" && b.l <= o.limit) fill(t, cap, k == 0 ? (b.o <= o.limit ? b.o : (b.l <= o.limit ? o.limit : 0)) : std::min(o.limit, b.o));
+          // a limit the bar opens through fills at the open (at most the bar's volume); else only on the shares the bar
+          // traded beyond it (its volume spread evenly over its range): a low or a high that only touches the limit
+          // trades nothing there (the order rests behind the queue), as the engine learns and backtests it
+          const auto beyond = [&](double x, bool under) {
+            if (!(b.h > b.l)) return 0.0;
+            return std::min(left, std::floor(b.v * (under ? std::min(b.h, x) - b.l : b.h - std::max(b.l, x)) / (b.h - b.l)));
+          };
+          if (o.action == "BUY" && o.type == "LMT" && b.o <= o.limit) fill(t, cap, b.o);
+          else if (o.action == "BUY" && o.type == "LMT" && b.l < o.limit) fill(t, beyond(o.limit, true), o.limit);
           else if (o.action == "BUY" && o.type == "MKT") fill(t, cap, b.o);
           else if (o.action == "SELL" && o.type == "STP" && b.l <= o.aux) fill(t, left, std::min(o.aux, b.o));
-          else if (o.action == "SELL" && o.type == "LMT" && b.h >= o.limit) fill(t, cap, std::max(o.limit, b.o));
+          else if (o.action == "SELL" && o.type == "LMT" && b.o >= o.limit) fill(t, cap, b.o);
+          else if (o.action == "SELL" && o.type == "LMT" && b.h > o.limit) fill(t, beyond(o.limit, false), o.limit);
           else if (o.action == "SELL" && o.type == "MKT") fill(t, left, b.o);
         }
       }

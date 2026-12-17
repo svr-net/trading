@@ -109,10 +109,14 @@ auction samples stay empty and the bars are refused.
 
 ## 2h. Before the first live day: settings the model assumes
 
-- **Fixed pricing.** The backtest charges IBKR's fixed commissions, the account's (UK: GBP 3 an
-  order up to GBP 6,000, 0.05% above, the exchange's and clearing fees included; US: USD 0.005 a
-  share, at least USD 1). At GBP 5,000 a UK trade that is 0.06% each way. An account on tiered
-  pricing runs the model with `--pricing tiered`.
+- **Fixed pricing.** The backtest charges IBKR's fixed commissions as the account's fills charge them
+  (measured on the paper account's fills, 8-16 Dec 2026): UK GBP 4 an order (every order, GBP 843 to
+  3,747; 0.1% above GBP 4,000 is assumed, as in Europe, until a larger London fill shows it); the euro
+  area's exchanges 0.1%, at least EUR 4 (`tools/venues.txt`); US USD 0.005 a share, at least USD 1;
+  ASX 0.08%, at least AUD 6. At GBP 3,000 a UK trade that is 0.13% each way. An account on tiered
+  pricing runs the model with `--pricing tiered` (in `config/markets.json`, the market's `args`): the
+  engine's tiered rates are cheaper, so set it only once the account is on tiered pricing and its
+  fills show it.
 - **The orders as the backtest trades them:** each buy good only through the opening auction, its stop
   a good-till-cancelled stop sell at the Parabolic SAR level, moved each morning; its buy-back coupled
   to the stop (a buy stop over the level the stop sold at); sold in the closing auction on its last day
