@@ -597,7 +597,8 @@ static std::string flattenCheck() {
 
 // The 5-minute rescan (the engine run again on the session so far): its book is the book now. A held position it
 // keeps gets its new bracket, one it drops is sold; an order not bought that it keeps is bought at its new limit when
-// the price is there, into a free slot, with its stop; nothing changes when it does not answer, nor near the close.
+// the price is there, into a free slot, with its stop (not one learnt for the opening auction only); nothing changes
+// when it does not answer, nor near the close.
 static std::string rescanCheck() {
   at("Europe/London", 7, 45);
   FakeBroker b;
@@ -653,10 +654,17 @@ static std::string rescanCheck() {
   const std::string droppedBuy = check5(9, 20);
   check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; }).empty() && contains(droppedBuy, "the rescan no longer buys it"),
         "a share the rescan no longer holds: its buy cancelled: " + droppedBuy);
+  answer = ojson{{"orders", ojson::array({{{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}, {"entryDay", false}}})}};
+  const std::string auctionOnly = check5(9, 25), again = check5(9, 30);
+  std::string dddLeft;
+  for (const T* t : b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; })) dddLeft += " " + t->status;
+  check(dddLeft.empty() &&
+            contains(auctionOnly, "the opening auction's only") && !contains(again, "the opening auction's only"),
+        "a trade the engine learnt for the auction only: not bought once the auction is over, said once:" + dddLeft + " " + auctionOnly + again);
   answer = ojson{{"orders", ojson::array({{{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
   const std::string late = check5(16, 10);
   check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; }).empty(), "30 minutes before the close: no buy: " + late);
-  return placed + none + acted + dropped + moved + droppedBuy + late;
+  return placed + none + acted + dropped + moved + droppedBuy + auctionOnly + late;
 }
 
 // A share's opening (learnt by the scan from its bars: openUntil, openDrop): its stop rests that much further down

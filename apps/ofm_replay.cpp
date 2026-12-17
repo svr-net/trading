@@ -4,10 +4,13 @@
 // --books). The account's result after costs, day by day, by halves.
 //
 //   ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from yyyy-mm-dd] [--to yyyy-mm-dd] [--capital 1000] [--slots 10]
-//              [--out days.csv] [--fills fills.csv] [--rescan ARGS.json --learn-cache DIR [--every MINUTES]]
+//              [--out days.csv] [--fills fills.csv] [--rescan ARGS.json --learn-cache DIR [--every MINUTES]] [--participation P]
 //
 // --out: date,ret,bars: each session's result on the book's money (--slots of --capital) and how many of its orders
 // had 5-minute bars that session (0: the replay could not trade it; the scan takes the engine's own day instead).
+// --fills: every fill, with its bar's minute (the session's minutes from midnight; the close 1440), its order's type,
+// the minute it was placed (before the open: the evening's book; after: the 5-minute checks'), whether it was a
+// bracket's leg (child) and its costs: the trades' check (which buys and which exits gain).
 //
 // --rescan: the 5-minute checks run the engine's rescan as the bridge does (include/bridge/rescan.hpp, the same code):
 // each session's folder holds the evening's data (the CSV to the session before), the engine's arguments (ARGS.json,
@@ -21,7 +24,10 @@
 // the bar traded beyond it (the bar's volume spread evenly over its range: a bar that only touches the limit fills
 // nothing, the order resting behind the queue); a stop on the first bar that trades at or under it (at its level, or at the bar's open when the open is under
 // it); a market order at the next bar's open; at the close, at the session's last price. A bracket's legs work once
-// their buy has filled, one filling cancels the other. A share with no bars that session trades nothing. Costs: each
+// their buy has filled, one filling cancels the other. A share with no bars that session trades nothing.
+// --participation: an order takes at most that part of a bar's volume (its auction's, or what traded beyond its limit):
+// an order as large as the whole opening print would set the price itself, not trade at it (the UK's auction buys
+// took half of their opening bar at the median, the larger orders all of it). Costs: each
 // order's own round trip from its book (IBKR's commission, the spread, stamp duty), half on each side.
 #include <algorithm>
 #include <chrono>
@@ -66,7 +72,14 @@ class Sim : public bridge::Broker {
     std::string status = "Submitted";
     double filled = 0;
     long long placedAt = 0;  // the clock (seconds) it was placed at
+    int placedMin = -1;      // the minute of its session it was placed at (the trades' check)
   };
+  struct Detail {  // a fill's order: the trades' check (--fills)
+    int minute, placed, parent;
+    std::string type;
+    double cost;
+  };
+  std::vector<Detail> details;  // one for each fill, in fillList's order
   std::map<std::string, std::map<std::string, std::vector<Bar>>> bars;  // symbol -> day -> bars
   std::map<std::string, double> closeOf, costOf;                       // symbol -> the book's close, its round trip
   std::string day;                                                    // the session replayed
@@ -74,6 +87,7 @@ class Sim : public bridge::Broker {
   std::vector<std::unique_ptr<T>> trades;
   std::vector<bridge::Fill> fillList, today;
   double cash = 0, costs = 0;
+  double part = 1.0;  // --participation: the most of a bar's volume an order takes (1: all of it)
 
   int conIdOf(const std::string& sym) {
     const auto it = ids_.find(sym);
@@ -137,7 +151,7 @@ class Sim : public bridge::Broker {
   int place(const bridge::Share& s, const bridge::NewOrder& o) override {
     advance();
     auto t = std::make_unique<T>();
-    t->share = qualify(s), t->order = o, t->id = int(trades.size()) + 1, t->placedAt = now();
+    t->share = qualify(s), t->order = o, t->id = int(trades.size()) + 1, t->placedAt = now(), t->placedMin = int((now() - at(0)) / 60);
     trades.push_back(std::move(t));
     return trades.back()->id;
   }
@@ -181,6 +195,7 @@ class Sim : public bridge::Broker {
   }
   void closeSession() {
     advance();
+    barMinute_ = 24 * 60;
     for (auto& t : trades) {
       if (!live(*t) || !(t->order.type == "MOC" || t->order.type == "LOC")) continue;
       const double px = last(t->share.symbol);
@@ -200,6 +215,7 @@ class Sim : public bridge::Broker {
   std::map<std::string, int> ids_;
   std::map<int, std::string> syms_;
   std::map<std::string, std::size_t> done_;  // symbol -> the bars matched so far this session
+  int barMinute_ = -1;                        // the bar being matched (the trades' check)
   const std::vector<Bar> none_;
 
   static bool live(const T& t) { return t.status == "Submitted" || t.status == "PreSubmitted"; }
@@ -226,6 +242,7 @@ class Sim : public bridge::Broker {
     f.execId = std::to_string(fillList.size() + 1), f.time = day;
     fillList.push_back(f), today.push_back(f);
     const double value = qty * px, c = value * (costOf.count(t.share.symbol) ? costOf.at(t.share.symbol) : 0.0) / 2;
+    details.push_back({barMinute_, t.placedMin, t.order.parentId, t.order.type, c});
     cash += (t.order.action == "BUY" ? -value : value) - c, costs += c;
     // as IBKR: a bracket's leg that fills, even in part, cuts its other legs by as much (filled, it cancels them; they
     // never sell more than was bought: the replay sold MOON twice, 10 Feb, its take-profit 1228 of 1927 and then its
@@ -253,6 +270,7 @@ class Sim : public bridge::Broker {
       for (; k < v.size() && endOf(v[k]) <= now(); ++k) {
         const Bar& b = v[k];
         const long long start = at(b.minute);
+        barMinute_ = b.minute;
         for (auto& tp : trades) {
           T& t = *tp;
           if (t.share.symbol != sym || !live(t) || !active(t) || t.placedAt > start) continue;
@@ -261,14 +279,14 @@ class Sim : public bridge::Broker {
             continue;
           }
           // never more than the bar traded: an opening print of 2 shares fills 2 of an order's shares, not all of them
-          const double left = t.order.qty - t.filled, cap = std::min(left, b.v);
+          const double left = t.order.qty - t.filled, cap = std::min(left, std::floor(part * b.v));
           const auto& o = t.order;
           // a limit the bar opens through fills at the open (at most the bar's volume); else only on the shares the bar
           // traded beyond it (its volume spread evenly over its range): a low or a high that only touches the limit
           // trades nothing there (the order rests behind the queue), as the engine learns and backtests it
           const auto beyond = [&](double x, bool under) {
             if (!(b.h > b.l)) return 0.0;
-            return std::min(left, std::floor(b.v * (under ? std::min(b.h, x) - b.l : b.h - std::max(b.l, x)) / (b.h - b.l)));
+            return std::min(left, std::floor(part * b.v * (under ? std::min(b.h, x) - b.l : b.h - std::max(b.l, x)) / (b.h - b.l)));
           };
           if (o.action == "BUY" && o.type == "LMT" && b.o <= o.limit) fill(t, cap, b.o);
           else if (o.action == "BUY" && o.type == "LMT" && b.l < o.limit) fill(t, beyond(o.limit, true), o.limit);
@@ -315,6 +333,7 @@ int main(int argc, char** argv) {
     if (e.path().extension() == ".json") books[e.path().stem().string()] = ojson::parse(std::ifstream(e.path()));
   Sim sim;
   sim.zone = locate_zone(bridge::marketOpen().at(market).zone);
+  sim.part = std::clamp(std::atof(arg(a, "participation", "1").c_str()), 1e-6, 1.0);
   {  // every share any book names: its bars
     std::set<std::string> tickers;
     for (const auto& [d, bk] : books)
@@ -447,8 +466,13 @@ int main(int argc, char** argv) {
                 daily.back().first.c_str(), stats(0, h).c_str(), stats(h, daily.size()).c_str(), stats(0, daily.size()).c_str());
   if (const std::string fl = arg(a, "fills"); !fl.empty()) {  // every fill: the trades' check
     std::ofstream f(fl);
-    f << "day,symbol,side,qty,price,ref\n";
-    for (const auto& x : sim.fillList) f << x.time << "," << x.share.symbol << "," << x.side << "," << x.shares << "," << x.price << "," << x.ref << "\n";
+    f << "day,symbol,side,qty,price,ref,minute,type,placed,leg,cost\n";
+    for (std::size_t k = 0; k < sim.fillList.size(); ++k) {
+      const auto& x = sim.fillList[k];
+      const auto& e = sim.details[k];
+      f << x.time << "," << x.share.symbol << "," << x.side << "," << x.shares << "," << x.price << "," << x.ref << "," << e.minute << "," << e.type << "," << e.placed << ","
+        << (e.parent ? "child" : "parent") << "," << e.cost << "\n";
+    }
   }
   if (!out.empty()) {
     std::ofstream f(out);

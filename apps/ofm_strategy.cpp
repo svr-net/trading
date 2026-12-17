@@ -593,6 +593,14 @@ int main(int argc, char** argv) {
   // correlation over the volatility's window, as many groups as the book has slots) and places one order per group,
   // its representative: the Monte Carlo's choice within it; the rest of each group goes to the watchlist
   P.emplace("groups", 0.0);
+  // dayentry: 0 buys in the opening auction only (each trade's all-day mode never learnt: its limit order resting
+  // through the session fills mostly as the share falls through it, the replay's 5-minute fills after the auction
+  // lost after costs in both halves of the UK's year while the auction's gained); 1: the learner may choose the
+  // auction then the whole session
+  P.emplace("dayentry", 1.0);
+  // auctionpart: the most of the session's opening 5-minute bar an order buys in the auction (1: all of it); an order
+  // as large as the whole opening print would set the price itself, not trade at it
+  P.emplace("auctionpart", 1.0);
   // mcgrow: the number of orders learnt by the simulation (orders added while each raises the book's value), not k
   P.emplace("mcgrow", 0.0);
   for (const auto& [k, v] : o.params) {
@@ -786,7 +794,8 @@ int main(int argc, char** argv) {
   if (lcOn) {
     const std::string ver = "tradelv-17";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs; 16: at the order size's power of two; 17: a buy during the day fills only on the value traded under its limit
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
-    for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
+    for (const auto& [pk, pv] : P)
+      if (!((pk == "dayentry" || pk == "auctionpart") && pv == 1)) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);  // at their defaults: the caches before them
     lcGlobal = fnv(fnv(lcGlobal, &learnCap, sizeof learnCap), &unit, sizeof unit);
     char hx[32];
     std::snprintf(hx, sizeof hx, "%016llx", static_cast<unsigned long long>(lcGlobal));
@@ -815,9 +824,10 @@ int main(int argc, char** argv) {
   // The part of an order the opening auction fills: at most what the session's opening 5-minute bar traded (a thin
   // share's opening print is often a few shares at the day's extreme: an order of thousands does not fill there; the
   // replay's rule, ofm_replay); unknown: whole.
+  const double auctionShare = std::clamp(P["auctionpart"], 1e-6, 1.0);
   const auto auctionPart = [&](std::size_t q, std::size_t i, double amount = 0) {
     const double v = d.V5.empty() ? kNaN : d.V5[q * N + i], a = amount > 0 ? amount : learnCap;
-    return std::isfinite(v) && a > 0 ? std::min(1.0, v / unit / a) : 1.0;
+    return std::isfinite(v) && a > 0 ? std::min(1.0, auctionShare * v / unit / a) : 1.0;
   };
   // A share's learner is an actor of its own: its scratch (the grid's sums, kept from one decision to the next) and
   // the share's own days, read only; it writes nothing another share reads, so every share learns at once (below,
@@ -829,7 +839,7 @@ int main(int argc, char** argv) {
   const double halfLife = P["halflife"];
   const bool staleOpenLv = P["staleopen"] > 0;
   const double stopMax = P["stopmax"];
-  const bool downside = P["downside"] > 0, recovery = P["recovery"] > 0;
+  const bool downside = P["downside"] > 0, recovery = P["recovery"] > 0, dayEntryOk = P["dayentry"] > 0;
   // holdFrom > 0: a position already held, judged from now: in it at each replayed session's start (its open, the
   // whole of it), its bracket from there, held at most holdFrom sessions; its buying cost is paid already and its
   // selling cost is paid whether it is sold now or later, so its expected return from now is the rescan's whole case
@@ -945,6 +955,7 @@ int main(int argc, char** argv) {
     const auto scoreOf = [&](std::size_t kq, std::size_t f) -> double {
       const std::size_t hq = kq % nXH / nX, bq = kq % nX % nB;
       if (holdFrom && (kq / nXH != 0 || hq >= holdFrom)) return -1e300;  // a position: held from now, its sessions left
+      if (!dayEntryOk && kq / nXH / nEn == 1) return -1e300;            // dayentry 0: the auction only
       // never without a stop, held over the night or not (a position is protected from its fill: without one a trade
       // lost up to 27% overnight in the UK's backtest, and on 8 Dec MOON, bought for the day without one, fell 17% in
       // its first hour), and at most stopmax daily volatilities under the buy's limit

@@ -442,6 +442,25 @@ ojson deskOrders(const ojson& report, const ojson& book, double total) {
   return out;
 }
 
+// A published record's days (date -> the day's result): a day published without a number (null: APAC's two days of
+// 8 June 2026 made every other market's scan fail reading it) left out.
+Record recordOf(const ojson& r) {
+  Record out;
+  if (r.is_object())
+    for (auto it = r.begin(); it != r.end(); ++it)
+      if (it.value().is_number()) out[it.key()] = it.value().get<double>();
+  return out;
+}
+
+// funded (the account's): the markets that may get money; one not listed gets none and its record is left out of the
+// split (the others' shares as if it were not there). No list: every market.
+bool fundedMarket(const ojson& acc, const std::string& m) {
+  if (!acc.contains("funded") || !acc["funded"].is_array()) return true;
+  for (const auto& x : acc["funded"])
+    if (x.is_string() && x.get<std::string>() == m) return true;
+  return false;
+}
+
 // The split's shares a market cannot use (its share of the account under one order for each slot of its smallest
 // book) given to the others in proportion; need: each market's least usable share.
 std::map<std::string, double> moveIdle(std::map<std::string, double> alloc, const std::map<std::string, double>& need) {
@@ -730,6 +749,9 @@ int cmdRun(const std::vector<std::string>& args) {
       engine.push_back("--param"), engine.push_back(it.key() + "=" + g(it.value().get<double>()));
       params += (params.empty() ? "" : " ") + it.key() + "=" + g(it.value().get<double>());
     }
+  // the replay's fills at most the part of a bar the engine learns an auction buy takes (auctionpart): judged on the
+  // same market it learnt on, not on whole opening prints it could not have bought
+  const double replayPart = s.contains("params") && s["params"].contains("auctionpart") && s["params"]["auctionpart"].is_number() ? s["params"]["auctionpart"].get<double>() : 1.0;
   const std::string describe = std::string("the model") + (params.empty() ? "" : " (" + params + ")") + (s.contains("backend") ? " on " + s["backend"].get<std::string>() : "");
   std::map<std::string, std::string> senv;
   if (s.contains("env"))
@@ -905,6 +927,7 @@ int cmdRun(const std::vector<std::string>& args) {
                                      "--capital", g(learnt ? total : twoFigures(total / k)), "--slots", learnt ? "1" : K, "--from", sessions[bl * inBlock],
                                      "--to", sessions[std::min(sessions.size(), (bl + 1) * inBlock) - 1], "--out", "data/budget/replay-" + B + ".csv"};
         if (lcDir) cmd.insert(cmd.end(), {"--rescan", "data/budget/rescan-args-" + K + ".json", "--learn-cache", lcDir});
+        if (replayPart < 1) cmd.insert(cmd.end(), {"--participation", g(replayPart)});
         rp.emplace_back(k, bl, spawn(cmd, {{"OFM_ENGINE", engineAbs}, {"OFM_THREADS", "1"}}, "data/budget/replay-" + B + ".txt"));
       }
     }
@@ -938,7 +961,8 @@ int cmdRun(const std::vector<std::string>& args) {
   // the last year's daily results of the choice, after costs (the split's record): the engine's own walk-forward
   // results alone (no paper-account days)
   Record record;
-  for (std::size_t i = days.size() > 250 ? days.size() - 250 : 0; i < days.size(); ++i) record[days[i]] = ch.meta[i];
+  for (std::size_t i = days.size() > 250 ? days.size() - 250 : 0; i < days.size(); ++i)
+    if (std::isfinite(ch.meta[i])) record[days[i]] = ch.meta[i];  // a day without a number (written as null) left out
   const std::vector<double> lastMeta(ch.meta.end() - long(std::min<std::size_t>(SPLIT_WINDOW, ch.meta.size())), ch.meta.end());
   const double score = shrunk(lastMeta, HALF_LIFE);
   double share = 1.0, floor_ = 0.0;
@@ -950,14 +974,14 @@ int cmdRun(const std::vector<std::string>& args) {
     std::map<std::string, Record> recs;
     std::map<std::string, double> held;
     for (const auto& [m, bb] : pub) {
-      if (m == market || !fresh(bb)) continue;
+      if (m == market || !fresh(bb) || !fundedMarket(acc, m)) continue;
       if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
-        for (auto it = bb["record"].begin(); it != bb["record"].end(); ++it) recs[m][it.key()] = it.value().get<double>();
+        recs[m] = recordOf(bb["record"]);
       } else {
         held[m] = bb.value("share", 0.0);
       }
     }
-    recs[market] = record;
+    if (fundedMarket(acc, market)) recs[market] = record;  // a market not funded: no share (its record still published)
     double room = 1.0;
     for (const auto& [m, v] : held) room -= v;
     room = std::max(0.0, room);
@@ -1076,7 +1100,8 @@ int cmdRun(const std::vector<std::string>& args) {
     for (std::size_t i = 0; i < sorted.size(); ++i) split_ += (i ? ", " : "") + sorted[i].first + " " + f("%.0f", 100 * sorted[i].second) + "%";
     if (!splitRule.empty()) lines.push_back(splitRule);
     lines.push_back("budget:   the split (the learnt rule on their records after costs, the replay's, over the last " + std::to_string(SPLIT_WINDOW) + " sessions; at most " +
-                    f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" + (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") + "): " + split_);
+                    f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" + (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") +
+                    (acc.contains("funded") && acc["funded"].is_array() ? "; only " + acc["funded"].dump() + " funded" : "") + "): " + split_);
   }
   // A book no larger than the money allows: each order at least the smallest, else fewer and larger positions.
   if (!learnt && total > 0 && total / nxt < MIN_ORDER) {
@@ -1965,8 +1990,14 @@ int cmdTest() {
     std::cout << "the split across scans: each scan's noise from the records' own error (" << f("%.1f", secs) << " s), the shares moved by the evidence: steady under noise (moved "
               << f("%.0f%%", 100 * filtMove / rawMove) << " of the scans' moves), following a real change; OK\n";
   }
+  {  // funded: only the markets listed get money; no list: every market
+    const ojson acc = ojson::parse(R"({"funded": ["UK"]})");
+    check(fundedMarket(acc, "UK") && !fundedMarket(acc, "US") && fundedMarket(ojson::object(), "US"), "the funded markets");
+    const Record r = recordOf(ojson::parse(R"({"2026-06-05": 0.01, "2026-06-08": null, "2026-06-09": -0.002})"));
+    check(r.size() == 2 && r.at("2026-06-05") == 0.01 && !r.count("2026-06-08"), "a published record's day without a number left out");
+  }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
-            << SPLIT_WINDOW << " sessions only; the walk-forward choice; OK\n";
+            << SPLIT_WINDOW << " sessions only; only the funded markets; the walk-forward choice; OK\n";
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
     const auto L = jsonLines(
         R"({"kind":"placed","date":"2026-11-20","market":"UK","orders":[{"ticker":"LSE:BBB"},{"ticker":"LSE:BT A"}]})"
