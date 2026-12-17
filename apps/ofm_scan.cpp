@@ -739,6 +739,9 @@ int cmdRun(const std::vector<std::string>& args) {
       engine.push_back("--param"), engine.push_back(it.key() + "=" + g(it.value().get<double>()));
       params += (params.empty() ? "" : " ") + it.key() + "=" + g(it.value().get<double>());
     }
+  // the replay's fills at most the part of a bar the engine learns an auction buy takes (auctionpart): judged on the
+  // same market it learnt on, not on whole opening prints it could not have bought
+  const double replayPart = s.contains("params") && s["params"].contains("auctionpart") && s["params"]["auctionpart"].is_number() ? s["params"]["auctionpart"].get<double>() : 1.0;
   const std::string describe = std::string("the model") + (params.empty() ? "" : " (" + params + ")") + (s.contains("backend") ? " on " + s["backend"].get<std::string>() : "");
   std::map<std::string, std::string> senv;
   if (s.contains("env"))
@@ -914,6 +917,7 @@ int cmdRun(const std::vector<std::string>& args) {
                                      "--capital", g(learnt ? total : twoFigures(total / k)), "--slots", learnt ? "1" : K, "--from", sessions[bl * inBlock],
                                      "--to", sessions[std::min(sessions.size(), (bl + 1) * inBlock) - 1], "--out", "data/budget/replay-" + B + ".csv"};
         if (lcDir) cmd.insert(cmd.end(), {"--rescan", "data/budget/rescan-args-" + K + ".json", "--learn-cache", lcDir});
+        if (replayPart < 1) cmd.insert(cmd.end(), {"--participation", g(replayPart)});
         rp.emplace_back(k, bl, spawn(cmd, {{"OFM_ENGINE", engineAbs}, {"OFM_THREADS", "1"}}, "data/budget/replay-" + B + ".txt"));
       }
     }
