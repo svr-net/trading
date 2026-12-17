@@ -123,9 +123,9 @@ jobs:
           STAMP=(); if [ "$MARKET" = UK ]; then ofm ofm_eod aim tools/eoddata/aim.txt --cache data/eoddata/lists/aim.txt || true; STAMP=(--stamp-free tools/eoddata/aim.txt); fi
           # EU, APAC and INDEX (Xetra): each exchange's costs, taxes and amount a trade (tools/venues.txt: EUR 5,000 in Europe, AUD/SGD 5,000 in Asia-Pacific).
           case "$MARKET" in EU|APAC|INDEX) STAMP=(--venues tools/venues.txt);; esac
-          # The amount a trade (IBKR's fixed pricing, the account's): GBP 5,000 in the UK (GBP 3 an order up
-          # to GBP 6,000), USD 5,000 in the US, EUR 5,000 in Europe, 5,000 in Asia-Pacific (AUD, SGD; the
-          # exchanges' amounts are in tools/venues.txt).
+          # The amount a trade (IBKR's fixed pricing, the account's, as its fills charge it): GBP 5,000 in
+          # the UK (GBP 4 an order), USD 5,000 in the US, EUR 5,000 in Europe, 5,000 in Asia-Pacific (AUD,
+          # SGD; the exchanges' amounts and commissions are in tools/venues.txt).
           CAPITAL=5000
           # The market's strategy (config/markets.json), run by the strategy engine: its orders are the ones the bridge places.
           # each share's quoted spread measured at IBKR (the store's spreads/<MARKET>), in every round trip

@@ -39,6 +39,9 @@ struct McOrder {
   double lim = 0, take = 0, stop = 0, slip = 1;
   bool allDay = false;
   std::size_t hold = 1;
+  // the order's size (the market's currency; 0: any) and the prices' unit (100: pence): a limit during the day, the buy's
+  // or the take-profit's, fills only on the value the day traded beyond it, as in the learner and the backtest
+  double amount = 0, unit = 1;
 };
 
 // A share's drift adjustment for a reset (a factor on each simulated day's bar): exp(market's mean daily log move
@@ -85,10 +88,11 @@ inline void mcDays(std::size_t t0, std::size_t T, const McSpec& s, std::uint64_t
 // adjustment; scale: the network's volatility scale, each drawn day's relative bar raised to it; pre: those bars as
 // ratios to their day's previous close raised to `scale`, 4 a day: open, high, low, close; null: computed here),
 // traded as the order says. The first day: bought at the open under the limit, else (allDay) at the limit once the
-// low reaches it; the stop then sells at its level (or the open through a gap) with its slip, the take-profit at its
-// level (bought during the day: only when the day closed over it); a day that reached both: the stop. The next days:
-// an open through either level sells there, else the stop, then the take-profit; the close of its holding period's last
-// session (or the horizon's) otherwise.
+// value the day traded under it covers the order; the stop then sells at its level (or the open through a gap) with
+// its slip, the take-profit at its level once the value traded over it covers the order (bought during the day: only
+// when the day closed over it); a day that reached both: the stop. The next days: an open through either level sells
+// there, else the stop, then the take-profit; the close of its holding period's last session (or the horizon's)
+// otherwise.
 // Its return after the round trip (not bought: 0).
 inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::vector<std::size_t>& days, const McOrder& ord, double adj = 1.0,
                      double scale = 1.0, const double* pre = nullptr) {
@@ -109,14 +113,22 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     const double o = r4 ? base * r4[0] : bar(d.O[q * N + i]), h = r4 ? base * r4[1] : bar(d.H[q * N + i]), l = r4 ? base * r4[2] : bar(d.L[q * N + i]),
                  c = r4 ? base * r4[3] : bar(C);
     last = c;
+    // the value the drawn day traded beyond level x on the path (its volume spread evenly over its range, under x for a
+    // buy, over it for a sale) covers the order: a low or a high that only touches a limit fills nothing there
+    const double V = d.V[q * N + i];
+    const auto covers = [&](double x, bool under) {
+      if (!(ord.amount > 0) || !(V > 0) || !(h > l)) return true;
+      const double part = under ? (std::min(h, x) - l) / (h - l) : (h - std::max(l, x)) / (h - l);
+      return V * part * x / ord.unit >= ord.amount;
+    };
     if (!in) {  // the buy: its first session only
       if (kq > 1) return 0.0;
       bool late = false;
       if (o <= lim) E = o;
-      else if (ord.allDay && l <= lim) E = lim, late = true;
+      else if (ord.allDay && l < lim && covers(lim, true)) E = lim, late = true;
       else return 0.0;
       in = true;
-      const bool tH = tk > 0 && (late ? tk > E && c >= tk : h >= tk);
+      const bool tH = tk > 0 && (late ? tk > E && c >= tk : o >= tk || (h >= tk && covers(tk, false)));
       const bool stopped = sl > 0 && l <= sl && !(tH && !late && (o >= tk || d.highFirst(q, i)));
       X = stopped ? std::min(sl, E) * ord.slip : tH ? std::max(tk, E) : c, mark = c;
       open = !stopped && !tH;
@@ -125,8 +137,8 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     }
     if (sl > 0 && o <= sl) X = o * ord.slip, open = false;
     else if (tk > 0 && o >= tk) X = o, open = false;
-    else if (sl > 0 && l <= sl && !(tk > 0 && h >= tk && d.highFirst(q, i))) X = sl * ord.slip, open = false;
-    else if (tk > 0 && h >= tk) X = tk, open = false;
+    else if (sl > 0 && l <= sl && !(tk > 0 && h >= tk && covers(tk, false) && d.highFirst(q, i))) X = sl * ord.slip, open = false;
+    else if (tk > 0 && h >= tk && covers(tk, false)) X = tk, open = false;
     else mark = c;
     if (!open || kq >= ord.hold) break;
   }

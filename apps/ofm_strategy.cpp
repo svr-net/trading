@@ -361,9 +361,12 @@ struct Costs {
       const double sh = price > 0 ? std::max(1.0, std::floor(value / price)) : 1.0;
       return tiered ? std::max(0.35, 0.0035 * sh) + 0.0005 * sh : std::min(0.01 * value, std::max(1.0, 0.005 * sh));
     }
-    if (market == "UK") return tiered ? std::max(1.0, 0.0005 * value) + std::max(0.10, 0.000045 * value) + 0.06 : std::max(3.0, 0.0005 * value);
+    // fixed pricing as the account's fills charge it (8-16 Dec 2026): GBP 4 an order in London (every order, GBP 843 to
+    // 3,747); 0.1% above GBP 4,000 as in the euro area's exchanges, where the fills charged 0.1%, at least EUR 4 (not yet
+    // seen on a London order that large)
+    if (market == "UK") return tiered ? std::max(1.0, 0.0005 * value) + std::max(0.10, 0.000045 * value) + 0.06 : std::max(4.0, 0.001 * value);
     const auto* v = venueOf(t);
-    if (!v) return std::max(3.0, 0.0005 * value);
+    if (!v) return std::max(4.0, 0.001 * value);
     // tiered pricing in the euro area's exchanges (IBKR: 0.05% of the value at the lowest monthly tier, at least EUR 1.25
     // an order, instead of fixed pricing's EUR 3), plus about 0.01% for the exchange's and clearing fees fixed pricing
     // includes; elsewhere (Oslo, ASX, SGX) the table's fixed rates are kept
@@ -733,6 +736,17 @@ int main(int argc, char** argv) {
     if (!(V > 0)) return 1e300;
     return H > Lw ? V * (H - tk) / (H - Lw) * tk / unit : 0.0;
   };
+  // Its mirror for a buy: the value traded under a buy's limit at lim on day u (the day's volume spread evenly over its
+  // range). A limit buy during the day fills only when that covers the order, as a take-profit does: a low that only
+  // touches the limit trades nothing under it (the order rests behind the queue there, and the touches it misses are the
+  // days the price turned at once, the best of them: counted as fills, the UK's paper account, 8-16 Dec, bought more
+  // often than the model said and lost where the backtest gained). No volumes: any trade under it.
+  const auto valueUnder = [&](std::size_t u, std::size_t i, double lim) {
+    const double H = d.H[u * N + i], Lw = d.L[u * N + i], V = d.V[u * N + i];
+    if (!(Lw < lim)) return 0.0;
+    if (!(V > 0)) return 1e300;
+    return H > Lw ? V * (std::min(H, lim) - Lw) / (H - Lw) * lim / unit : V * lim / unit;
+  };
   // The grids, in the trade's daily volatilities: the buy's limit from the close (and whether it works through the
   // day after the auction); the take-profit over the buy's limit and the stop under it (0: none), the bracket measured
   // from the price the order is placed at, so every buy risks its own stop's distance (measured from the close, a deep
@@ -763,10 +777,14 @@ int main(int argc, char** argv) {
   const bool lcOn = lcDir && *lcDir;
   std::uint64_t lcGlobal = 1469598103934665603ull;
   std::unordered_map<std::uint64_t, std::array<double, 9>> lcOld, lcNew;
+  // the file's entries in its own order: saved in it, the evening's new ones after them, so a day's file differs from
+  // the day before only by what that day added (and the days that left the window): the store keeps only what is new,
+  // not the whole file again in another order (the map's, before: 5.5 MB in the UK, 44 MB in the US, every scan)
+  std::vector<std::uint64_t> lcOrder;
   std::string lcPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-16";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs; 16: at the order size's power of two
+    const std::string ver = "tradelv-17";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs; 16: at the order size's power of two; 17: a buy during the day fills only on the value traded under its limit
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);
     lcGlobal = fnv(fnv(lcGlobal, &learnCap, sizeof learnCap), &unit, sizeof unit);
@@ -776,7 +794,8 @@ int main(int argc, char** argv) {
     if (std::FILE* f = std::fopen(lcPath.c_str(), "rb")) {
       std::uint64_t ck;
       std::array<double, 9> cv;
-      while (std::fread(&ck, sizeof ck, 1, f) == 1 && std::fread(cv.data(), sizeof(double), 9, f) == 9) lcOld.emplace(ck, cv);
+      while (std::fread(&ck, sizeof ck, 1, f) == 1 && std::fread(cv.data(), sizeof(double), 9, f) == 9)
+        if (lcOld.emplace(ck, cv).second) lcOrder.push_back(ck);
       std::fclose(f);
     }
   }
@@ -904,7 +923,8 @@ int main(int argc, char** argv) {
       const double fa = auctionPart(q, i);  // the part the opening auction fills
       for (std::size_t e = 0; e < nEn && !holdFrom; ++e) {
         const double lim = c * (1 + tE[e] * s);
-        const bool inAuction = O <= lim, later = Lw <= lim;
+        // all day: the order (or the part the auction left) fills at its limit only on the value traded under it
+        const bool inAuction = O <= lim, later = Lw < lim && valueUnder(q, i, lim) >= (inAuction ? 1 - fa : 1.0) * learnCap;
         if (inAuction) holdVec(q, lim, s, O, false, yB, qB, dB);  // bought in the auction (either mode), its part
         if (later && (!inAuction || fa < 1)) holdVec(q, lim, s, lim, true, yL, qL, dL);  // all day: (the rest) at its limit
         for (std::size_t md = 0; md < 2; ++md) {
@@ -1013,7 +1033,7 @@ int main(int argc, char** argv) {
       double E;
       bool late;
       if (O <= lim) E = O, late = false;
-      else if (md == 1 && Lw <= lim) E = lim, late = true;
+      else if (md == 1 && Lw < lim && valueUnder(q, i, lim) >= learnCap) E = lim, late = true;
       else continue;  // not bought that day
       const double tk = tA[a] > 0 ? lim * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? lim * (1 - tB[b] * s) : 0.0;
       const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= learnCap));
@@ -1095,6 +1115,7 @@ int main(int argc, char** argv) {
     if (!(c0 > 0)) return od;
     od.lim = lv[3] / c0, od.take = lv[0] / c0, od.stop = lv[1] / c0, od.slip = slipAt(t + 1, i), od.allDay = lv[4] > 0;
     od.hold = lv[5] >= 0 ? std::size_t(lv[8]) : 1;
+    od.amount = learnCap, od.unit = unit;  // its limits fill only on the value traded beyond them, at the learnt order size
     return od;
   };
   strat::McSpec mc;
@@ -1568,7 +1589,8 @@ int main(int argc, char** argv) {
       // known opening price: not bought (nor learnt from)
       const bool noOpen = staleOpen && O > 0 && O == d.C[t * N + i];
       if (noOpen) ++nStale;
-      const double E = noOpen ? 0.0 : O > 0 && O <= r.limit ? O : dayEntry && O > 0 && Lo > 0 && Lo <= r.limit ? r.limit : 0.0;
+      // during the day: only on the value traded under the limit (valueUnder), at the order's size, as its take-profit
+      const double E = noOpen ? 0.0 : O > 0 && O <= r.limit ? O : dayEntry && O > 0 && Lo > 0 && Lo < r.limit && valueUnder(u, i, r.limit) >= o.capital ? r.limit : 0.0;
       if (E > 0 && E < O) ++tradeDayEntries;
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
@@ -1888,7 +1910,19 @@ int main(int argc, char** argv) {
     const std::string tmp = lcPath + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     if (std::FILE* f = std::fopen(tmp.c_str(), "wb")) {
       bool ok = true;
-      for (const auto& [ck, cv] : lcNew) ok = ok && std::fwrite(&ck, sizeof ck, 1, f) == 1 && std::fwrite(cv.data(), sizeof(double), 9, f) == 9;
+      const auto put = [&](std::uint64_t ck) {
+        const auto& cv = lcNew.at(ck);
+        ok = ok && std::fwrite(&ck, sizeof ck, 1, f) == 1 && std::fwrite(cv.data(), sizeof(double), 9, f) == 9;
+      };
+      // the entries kept, in the file's order; then the ones this run added, in the keys' order (the same file for the
+      // same run); every run writes it (the scan deletes a cache file its run did not write: a configuration not run)
+      std::vector<std::uint64_t> added;
+      for (const auto& kv : lcNew)
+        if (!lcOld.count(kv.first)) added.push_back(kv.first);
+      std::sort(added.begin(), added.end());
+      for (const std::uint64_t ck : lcOrder)
+        if (lcNew.count(ck)) put(ck);
+      for (const std::uint64_t ck : added) put(ck);
       ok = std::fclose(f) == 0 && ok;
       if (ok) std::filesystem::rename(tmp, lcPath);
       else std::filesystem::remove(tmp);
