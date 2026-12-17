@@ -442,6 +442,16 @@ ojson deskOrders(const ojson& report, const ojson& book, double total) {
   return out;
 }
 
+// A published record's days (date -> the day's result): a day published without a number (null: APAC's two days of
+// 8 June 2026 made every other market's scan fail reading it) left out.
+Record recordOf(const ojson& r) {
+  Record out;
+  if (r.is_object())
+    for (auto it = r.begin(); it != r.end(); ++it)
+      if (it.value().is_number()) out[it.key()] = it.value().get<double>();
+  return out;
+}
+
 // funded (the account's): the markets that may get money; one not listed gets none and its record is left out of the
 // split (the others' shares as if it were not there). No list: every market.
 bool fundedMarket(const ojson& acc, const std::string& m) {
@@ -951,7 +961,8 @@ int cmdRun(const std::vector<std::string>& args) {
   // the last year's daily results of the choice, after costs (the split's record): the engine's own walk-forward
   // results alone (no paper-account days)
   Record record;
-  for (std::size_t i = days.size() > 250 ? days.size() - 250 : 0; i < days.size(); ++i) record[days[i]] = ch.meta[i];
+  for (std::size_t i = days.size() > 250 ? days.size() - 250 : 0; i < days.size(); ++i)
+    if (std::isfinite(ch.meta[i])) record[days[i]] = ch.meta[i];  // a day without a number (written as null) left out
   const std::vector<double> lastMeta(ch.meta.end() - long(std::min<std::size_t>(SPLIT_WINDOW, ch.meta.size())), ch.meta.end());
   const double score = shrunk(lastMeta, HALF_LIFE);
   double share = 1.0, floor_ = 0.0;
@@ -965,7 +976,7 @@ int cmdRun(const std::vector<std::string>& args) {
     for (const auto& [m, bb] : pub) {
       if (m == market || !fresh(bb) || !fundedMarket(acc, m)) continue;
       if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
-        for (auto it = bb["record"].begin(); it != bb["record"].end(); ++it) recs[m][it.key()] = it.value().get<double>();
+        recs[m] = recordOf(bb["record"]);
       } else {
         held[m] = bb.value("share", 0.0);
       }
@@ -1982,6 +1993,8 @@ int cmdTest() {
   {  // funded: only the markets listed get money; no list: every market
     const ojson acc = ojson::parse(R"({"funded": ["UK"]})");
     check(fundedMarket(acc, "UK") && !fundedMarket(acc, "US") && fundedMarket(ojson::object(), "US"), "the funded markets");
+    const Record r = recordOf(ojson::parse(R"({"2026-06-05": 0.01, "2026-06-08": null, "2026-06-09": -0.002})"));
+    check(r.size() == 2 && r.at("2026-06-05") == 0.01 && !r.count("2026-06-08"), "a published record's day without a number left out");
   }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
             << SPLIT_WINDOW << " sessions only; only the funded markets; the walk-forward choice; OK\n";
