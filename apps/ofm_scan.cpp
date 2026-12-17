@@ -57,10 +57,14 @@ const std::size_t SPLIT_WINDOW = 250;  // the split's memory: a year of after-co
                                        // a Sharpe from 20 days is noise, and a weak month shut out the one market with an edge)
 const double HALF_LIFE = 60;           // a day this many sessions old counts half as much as the last
 // The paper account's own days in a market's record (the split's): blended in at n / (n + LIVE_CREDIBILITY) for n days
-// of them (half after 20 days, most after a few months); the reports from LIVE_FROM on (before it they left the
-// multi-day book's trades out, every day empty).
+// of them (half after 20 days, most after a few months); the reports from LIVE_FROM on: the first session every
+// market placed from the engine as fixed on 17 Dec (#427: a buy filled only on the value traded under its limit,
+// IBKR's real commissions); the days before it were the old engine's orders, no measure of this one.
 const double LIVE_CREDIBILITY = 20;
-const std::string LIVE_FROM = "2026-12-08";
+const std::string LIVE_FROM = "2026-12-18";
+// The split's filter state a book carries counts only from a scan that stamped it with this (the books before it were
+// the old engine's: their split learnt from its records, no start for the fixed engine's).
+const int SPLIT_STATE = 2;
 const std::map<std::string, std::string> CURRENCY{{"UK", "GBP"}, {"EU", "EUR"}, {"US", "USD"}, {"APAC", "AUD"}, {"INDEX", "EUR"}, {"FOREX", "USD"}};
 
 [[noreturn]] void die(const std::string& why, int code = 1) {
@@ -579,6 +583,7 @@ std::map<std::string, SplitState> priorSplit(const ojson& config) {
     ojson b;
     if (!tryOJson("data/eoddata/orders/" + it.key() + ".json", b) || !b.contains("budget") || !b["budget"].is_object()) continue;
     const ojson& bb = b["budget"];
+    if (bb.value("splitState", 0) != SPLIT_STATE) continue;  // an older engine's split: no start for this one
     if (bb.contains("split") && bb["split"].is_object() && bb.contains("at") && bb["at"].is_string() && bb["at"].get<std::string>() > at) at = bb["at"].get<std::string>(), best = bb;
   }
   std::map<std::string, SplitState> st;
@@ -1284,7 +1289,7 @@ int cmdRun(const std::vector<std::string>& args) {
     if (!filterState.empty()) {
       ojson fs_ = ojson::object();
       for (const auto& [m, fst] : filterState) fs_[m] = {{"p", fst.p}, {"q", fst.q}, {"n", fst.n}};
-      book["budget"]["filter"] = fs_;
+      book["budget"]["filter"] = fs_, book["budget"]["splitState"] = SPLIT_STATE;
     }
     const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     std::tm u{};
@@ -2041,15 +2046,15 @@ int cmdTest() {
     std::cout << "desk: the history merged by day, newest first, ready to show; OK\n";
   }
   {  // the split's own days and its idle shares
-    const std::string hist = R"({"kind":"result","date":"2026-12-05","market":"UK","trades":[]})" "\n"
-                             R"({"kind":"result","date":"2026-12-08","market":"UK","trades":[{"ret":0.02},{"ret":-0.01},{"ret":null}]})" "\n"
-                             R"({"kind":"result","date":"2026-12-08","market":"EU","trades":[{"ret":0.05}]})" "\n"
-                             R"({"kind":"placed","date":"2026-12-09","market":"UK","orders":[]})" "\n";
+    const std::string hist = R"({"kind":"result","date":"2026-12-17","market":"UK","trades":[{"ret":0.03}]})" "\n"
+                             R"({"kind":"result","date":"2026-12-18","market":"UK","trades":[{"ret":0.02},{"ret":-0.01},{"ret":null}]})" "\n"
+                             R"({"kind":"result","date":"2026-12-18","market":"EU","trades":[{"ret":0.05}]})" "\n"
+                             R"({"kind":"placed","date":"2026-12-19","market":"UK","orders":[]})" "\n";
     const Record live = liveDays(hist, "UK", 10);
-    check(live.size() == 1 && std::fabs(live.at("2026-12-08") - 0.001) < 1e-12, "split: a live day the trades' returns over the slots, the reports before the fix left out");
-    const Record b = blendLive({{"2026-12-08", 0.011}, {"2026-12-05", 0.004}}, live);
+    check(live.size() == 1 && std::fabs(live.at("2026-12-18") - 0.001) < 1e-12, "split: a live day the trades' returns over the slots, the old engine's days before LIVE_FROM left out");
+    const Record b = blendLive({{"2026-12-18", 0.011}, {"2026-12-05", 0.004}}, live);
     const double wLive = 1.0 / 21.0;
-    check(std::fabs(b.at("2026-12-08") - ((1 - wLive) * 0.011 + wLive * 0.001)) < 1e-12 && b.at("2026-12-05") == 0.004, "split: a live day blended in at n / (n + 20)");
+    check(std::fabs(b.at("2026-12-18") - ((1 - wLive) * 0.011 + wLive * 0.001)) < 1e-12 && b.at("2026-12-05") == 0.004, "split: a live day blended in at n / (n + 20)");
     const auto moved = moveIdle({{"UK", 0.5}, {"EU", 0.3}, {"US", 0.01}, {"INDEX", 0.19}}, {{"US", 0.05}, {"UK", 0.05}, {"EU", 0.05}, {"INDEX", 0.03}});
     check(moved.at("US") == 0.0 && std::fabs(moved.at("UK") + moved.at("EU") + moved.at("INDEX") - 1.0) < 1e-12 && std::fabs(moved.at("UK") / moved.at("EU") - 0.5 / 0.3) < 1e-9,
           "split: a share too small for one order a slot given to the others in proportion");
