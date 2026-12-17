@@ -43,7 +43,6 @@
 #include "eod/http.hpp"
 #include "strategy/groups.hpp"
 #include "scan/opening.hpp"
-#include "scan/dips.hpp"
 
 extern char** environ;
 
@@ -1266,13 +1265,8 @@ int cmdRun(const std::vector<std::string>& args) {
           const auto bars5 = opening::loadBars(dir);
           const auto w = opening::of(bars5, "9999-12-31", sessions);
           if (w.until >= 0) o["openUntil"] = opening::hhmm(w.until), o["openDrop"] = w.drop, ++openings;
-          // its buy limit and its bracket through the session, learnt from the same bars (the bridge's 5-minute checks)
-          const int hold = o.contains("days") && o["days"].is_number() ? std::max(1, o["days"].get<int>()) : 1;
-          const double cost = o.contains("cost") && o["cost"].is_number() ? o["cost"].get<double>() : 0.0;
-          if (auto t = dips::table(bars5, "9999-12-31", sessions, hold, cost, double(sessions)); !t.empty()) o["dips"] = std::move(t);
-          if (auto t = dips::brackets(bars5, "9999-12-31", sessions, hold, double(sessions)); !t.empty()) o["brackets"] = std::move(t);
         }
-    std::cout << "budget:   the openings, buy limits and brackets learnt from the 5-minute bars (the bridge's checks use them): " << openings << " of " << asked << " shares\n";
+    std::cout << "budget:   the openings learnt from the 5-minute bars (the bridge's checks use them): " << openings << " of " << asked << " shares\n";
   }
   writeFile("data/budget/orders-" + K + ".json", book.dump());
   if (publish) {
@@ -2122,57 +2116,6 @@ int cmdTest() {
     check(std::fabs(ow.drop - (1 - 95.1 / prev)) < 1e-9, "opening: the deepest fall, the news day's (80) left out");
     check(opening::of(d, "2026-03-02", 60).until == -1, "opening: one session is not enough");
     std::cout << "opening: the share's opening noise (its outlier bars) and its depth (its sessions' deepest fall, news left out), from its 5-minute bars; OK\n";
-    // the buy limits and brackets through the session from the same bars: a row every 30 minutes, each dip's and each
-    // bracket's score; a dip of 0 always fills (buying at the price then); the choice one of the grid's
-    const auto t = dips::table(d, "2026-04-01", 60, 1, 0.0, 60);
-    check(t.contains("minute") && t["minute"].size() == t["score"].size() && t["score"][0].size() == dips::grid().size(), "dips: a row per half hour, a score per dip");
-    const auto dc = dips::choose(t, 600);
-    check(std::isfinite(dc.score) && dc.dip >= 0 && dc.p >= 0 && dc.p <= 1 && t.contains("win"), "dips: a dip chosen at 10:00, with its chance of a net profit");
-    check(t.contains("edge") && t["edge"].size() == t["score"].size() && t["edge"][0].size() == dips::grid().size(), "dips: each dip's edge (bought: a net profit more often than a loss)");
-    check(t.contains("fill") && t["fill"][0][0] == 1.0 && dc.bought >= dc.p && dc.bought <= 1, "dips: each dip's chance of filling (a dip of 0 always), the chance once bought at least the chance with its fill");
-    {  // among the dips that pay, the most likely to end in a net profit; none pays: the best score (no buy)
-      ojson tt = {{"minute", ojson::array({600})}, {"rest", ojson::array({0.01})},
-                  {"score", ojson::array({ojson::array({0.002, 0.001, -0.001, 0.0005, -0.1, -0.1, -0.1})})}, {"win", ojson::array({ojson::array({0.4, 0.55, 0.9, 0.5, 0.0, 0.0, 0.0})})}};
-      const auto c1 = dips::choose(tt, 610);
-      check(c1.p == 0.55 && std::fabs(c1.dip - 0.0025) < 1e-12, "dips: the paying dip most likely to profit (not the likelier one that does not pay)");
-      // bought, a net profit no more often than a loss (beyond their error): it does not pay, however its mean
-      tt["edge"] = ojson::array({ojson::array({0.1, -0.05, 0.2, 0.1, -1.0, -1.0, -1.0})});
-      tt["fill"] = ojson::array({ojson::array({1.0, 0.8, 0.95, 0.625, 0.1, 0.1, 0.1})});
-      const auto c2 = dips::choose(tt, 610);
-      check(c2.p == 0.5 && std::fabs(c2.dip - 0.0075) < 1e-12 && std::fabs(c2.bought - 0.8) < 1e-12, "dips: a dip whose losses match its wins does not pay: the likeliest of the rest (once bought: 0.5 over its 0.625 fill)");
-      tt.erase("fill");
-      tt["edge"][0] = ojson::array({-0.1, -0.05, 0.2, -0.1, -1.0, -1.0, -1.0});
-      check(dips::choose(tt, 610).score == 0.0, "dips: none with an edge: no buy (its score 0)");
-      tt.erase("edge");
-      tt["score"][0] = ojson::array({-0.002, -0.001, -0.003, -0.004, -0.1, -0.1, -0.1});
-      check(dips::choose(tt, 610).score == -0.001, "dips: none pays: the best score, 0 or under");
-    }
-    const auto br = dips::brackets(d, "2026-04-01", 60, 1, 60);
-    check(br.contains("rows") && br["rows"][0]["score"].size() == dips::bracketGrid().size() * dips::bracketGrid().size(), "dips: a bracket's score per take and stop");
-    check(std::isfinite(dips::chooseBracket(br, 600, 1).score) && std::isnan(dips::chooseBracket(br, 600, 2).score), "dips: a bracket for the sessions left it was learnt for, none for others");
-    {  // a bracket's chance of a net profit: its take's exits over the price paid count, its stop's under it do not, the
-       // close's by its spread; among those that gain, the likeliest
-      const auto& g = dips::bracketGrid();
-      ojson row = {{"minute", 600}, {"left", 1}, {"rest", 0.02}, {"score", ojson::array()}, {"pt", ojson::array()}, {"ps", ojson::array()}, {"em", ojson::array()}, {"es", ojson::array()}};
-      for (std::size_t q = 0; q < g.size() * g.size(); ++q)
-        row["score"].push_back(q == 5 || q == 10 ? 0.001 : -0.001), row["pt"].push_back(q == 10 ? 0.7 : 0.5), row["ps"].push_back(0.3), row["em"].push_back(0.0), row["es"].push_back(0.01);
-      const ojson bt = {{"rows", ojson::array({row})}};
-      const double w10 = dips::winOf(row, 10, 0.0);  // take 1.5 moves, stop 1.5: 0.7 at the take, the close's 0 left
-      check(std::fabs(w10 - 0.7) < 1e-9 && std::fabs(dips::winOf(row, 10, 0.05) - 0.0) < 1e-9, "dips: a bracket's chance of a net profit over the price paid");
-      const auto cb = dips::chooseBracket(bt, 610, 1, 0.0);
-      check(std::fabs(cb.take - 1.5 * 0.02) < 1e-12 && std::fabs(cb.p - 0.7) < 1e-9, "dips: among the brackets that gain, the likeliest to end in a net profit");
-      // the recovery time: a stop-out's loss over the mean gain, the trades it takes to win back; the likelier
-      // bracket's wider stop (3% against 2%) recovered surely slower than the other's: the faster one, though less likely
-      ojson timed = row;
-      timed["mean"] = ojson::array();
-      for (std::size_t q = 0; q < g.size() * g.size(); ++q) timed["mean"].push_back(q == 5 ? 0.002 : q == 10 ? 0.0011 : -0.001);
-      const auto cf = dips::chooseBracket(ojson{{"rows", ojson::array({timed})}}, 610, 1, 0.0);
-      check(std::fabs(cf.take - 0.02) < 1e-12 && std::fabs(cf.stop - 0.02) < 1e-12 && std::fabs(cf.p - 0.6) < 1e-9, "dips: the bracket that wins back a stop-out surely faster, before a likelier slower one");
-      timed["mean"][10] = 0.003;  // its recovery maybe as fast: the likelier of the two
-      const auto cs = dips::chooseBracket(ojson{{"rows", ojson::array({timed})}}, 610, 1, 0.0);
-      check(std::fabs(cs.take - 0.03) < 1e-12 && std::fabs(cs.p - 0.7) < 1e-9, "dips: brackets that may win a stop-out back as fast: the likeliest to end in a net profit");
-    }
-    std::cout << "dips: the buy limit and the bracket through the session, learnt from the share's 5-minute bars (a score per dip, per take and stop); a dip pays only with an edge; the bracket among those that win a stop-out back fastest; OK\n";
   }
   return 0;
 }

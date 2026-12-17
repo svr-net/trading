@@ -41,7 +41,6 @@
 #include "bridge/holds.hpp"
 #include "bridge/rescan.hpp"
 #include "scan/opening.hpp"
-#include "scan/dips.hpp"
 
 namespace fs = std::filesystem;
 using bridge::ojson;
@@ -413,12 +412,6 @@ int main(int argc, char** argv) {
             if (s == sim.bars.end()) continue;
             const auto w = opening::of(s->second, d, openingSessions);
             if (w.until >= 0) o["openUntil"] = opening::hhmm(w.until), o["openDrop"] = w.drop;
-            if (!std::getenv("OFM_REPLAY_NO_DIPS")) {  // its buy limit and bracket through the session (as the scan learns them)
-              const int hold = o.contains("days") && o["days"].is_number() ? std::max(1, o["days"].get<int>()) : 1;
-              const double cost = o.contains("cost") && o["cost"].is_number() ? o["cost"].get<double>() : 0.0;
-              if (auto t = dips::table(s->second, d, openingSessions, hold, cost, double(openingSessions)); !t.empty()) o["dips"] = std::move(t);
-              if (auto t = dips::brackets(s->second, d, openingSessions, hold, double(openingSessions)); !t.empty()) o["brackets"] = std::move(t);
-            }
           }
       run("place", b, open - 15);
     }
