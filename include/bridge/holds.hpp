@@ -892,9 +892,14 @@ class Holds {
       ojson withPx = o;
       withPx["limit"] = num(o, "limit");
       const double qty = sharesFor(o, capitalOf(o, capital_), perShare(withPx, market_));
-      const double takeAt = has(o, "bracketTake") && num(o, "bracketTake") > 0 ? num(o, "bracketTake") * c.scale : NAN;
-      const double stopAt = has(o, "bracketStop") && num(o, "bracketStop") > 0 ? num(o, "bracketStop") * c.scale : NAN;
-      if (qty < 1 || std::isnan(stopAt)) continue;  // never without a stop
+      // its bracket measured from the price the buy is placed at, as the engine learns it: the take-profit and the stop at
+      // their learnt distances from the engine's limit, moved with the buy to a dip's limit (placed as the engine had
+      // them, measured from another price, a dip's buy had its stop over it, stopped out as it filled: EU SIFG 17 Dec,
+      // bought at 2.555 with its stop at 2.635; US EQH 16 Dec, 46.69 and 46.72; and take-profits a hair over it)
+      const double base = num(o, "limit") * c.scale, moved = base > 0 ? lim / base : NAN;
+      const double takeAt = has(o, "bracketTake") && num(o, "bracketTake") > 0 ? num(o, "bracketTake") * c.scale * moved : NAN;
+      const double stopAt = has(o, "bracketStop") && num(o, "bracketStop") > 0 ? num(o, "bracketStop") * c.scale * moved : NAN;
+      if (qty < 1 || !(stopAt < lim) || (std::isfinite(takeAt) && !(takeAt > lim))) continue;  // never without a stop under it
       if (qty * perShare(withPx, market_) > moneyLeft()) {  // no margin: the market's money held or asked already
         if (w == working.end()) ++free;
         continue;
