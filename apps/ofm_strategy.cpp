@@ -601,6 +601,11 @@ int main(int argc, char** argv) {
   // auctionpart: the most of the session's opening 5-minute bar an order buys in the auction (1: all of it); an order
   // as large as the whole opening print would set the price itself, not trade at it
   P.emplace("auctionpart", 1.0);
+  // learnsize: the order size every trade is learnt at, in the market's money (what a take-profit's session must trade,
+  // the auction's part); 0: the slot's amount to its power of two, so the learning moved with the scan's slot count (the
+  // UK, 17 Dec: learnt at 2,048 it replayed +15.3% a year at 20% of the opening bar, at 4,096 +8.9%; sized to each
+  // share's own auction, +4.5% to +8.3%, and its orders capped there +4.7%)
+  P.emplace("learnsize", 0.0);
   // mcgrow: the number of orders learnt by the simulation (orders added while each raises the book's value), not k
   P.emplace("mcgrow", 0.0);
   for (const auto& [k, v] : o.params) {
@@ -775,7 +780,7 @@ int main(int argc, char** argv) {
   // the order's size to its power of two. Learning moves with it only where a share's trading is about that size, and
   // the learn cache, keyed by it, holds over the account's daily moves (keyed by the exact size, every scan learnt every
   // trade again: 0 read back from the cache in every market, 15 Dec, 70,000 to 154,000 trades a scan).
-  const double learnCap = o.capital > 0 ? std::exp2(std::floor(std::log2(o.capital))) : o.capital;
+  const double learnCap = P["learnsize"] > 0 ? P["learnsize"] : o.capital > 0 ? std::exp2(std::floor(std::log2(o.capital))) : o.capital;
   // OFM_LEARN_CACHE (a folder): each trade's learnt buy and bracket kept from earlier runs, under the fingerprint of
   // everything it is learnt from (the share's bars and volatility over its window, every
   // parameter, the order size): an evening's scan learns only its new day, the rest
@@ -795,7 +800,8 @@ int main(int argc, char** argv) {
     const std::string ver = "tradelv-17";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs; 16: at the order size's power of two; 17: a buy during the day fills only on the value traded under its limit
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P)
-      if (!((pk == "dayentry" || pk == "auctionpart") && pv == 1)) lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);  // at their defaults: the caches before them
+      if (!((pk == "dayentry" || pk == "auctionpart") && pv == 1) && pk != "learnsize")  // learnsize: in learnCap, below
+        lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);  // at their defaults: the caches before them
     lcGlobal = fnv(fnv(lcGlobal, &learnCap, sizeof learnCap), &unit, sizeof unit);
     char hx[32];
     std::snprintf(hx, sizeof hx, "%016llx", static_cast<unsigned long long>(lcGlobal));
