@@ -533,7 +533,7 @@ double Ib::lastClose(const Share& s) {
   return it == barsKept_.end() ? NAN : it->second.prevClose;
 }
 
-bool Ib::modify(int orderId, double limit, double aux) {
+bool Ib::modify(int orderId, double limit, double aux, double qty) {
   auto& m = *impl_;
   std::pair<::Contract, ::Order> x;
   {
@@ -542,6 +542,7 @@ bool Ib::modify(int orderId, double limit, double aux) {
     if (it == m.placed.end()) return false;
     if (limit != 0) it->second.second.lmtPrice = limit;
     if (aux != 0) it->second.second.auxPrice = aux;
+    if (qty > 0) it->second.second.totalQuantity = DecimalFunctions::doubleToDecimal(qty);
     it->second.second.transmit = true;
     x = it->second;
   }

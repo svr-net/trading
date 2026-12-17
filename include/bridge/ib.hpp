@@ -64,7 +64,9 @@ class Ib : public Broker {
   // check asking for 19 shares' bars ran past its 10 minutes)
   static constexpr std::size_t kBarRequests = 60;
   static constexpr int kBarWindowSeconds = 600;
-  bool modify(const Ord& o, double limit, double aux) override { return modify(o.orderId, limit, aux); }
+  // its prices changed, at the size IBKR has it now: a bracket's leg IBKR cut as the other leg partly filled is never
+  // sent again at the size first placed (the 5-minute checks move both legs: that would sell more than is held)
+  bool modify(const Ord& o, double limit, double aux) override { return modify(o.orderId, limit, aux, o.qty); }
   void sleep(double seconds) override;
 
   // The account's values from the last portfolio() read (IBKR's keys, e.g. "NetLiquidation:GBP").
@@ -95,8 +97,9 @@ class Ib : public Broker {
   double openToday(const Share& s) override;
   // IBKR's clock (its servers' time, seconds since 1970), or 0 when it does not answer within `seconds`.
   long long serverTime(int seconds);
-  // An order this connection placed changed in place (its id kept; a bracket's child stays its child): its new prices.
-  bool modify(int orderId, double limit, double aux);
+  // An order this connection placed changed in place (its id kept; a bracket's child stays its child): its new prices,
+  // and its size when `qty` is given (IBKR's size for it now).
+  bool modify(int orderId, double limit, double aux, double qty = 0);
 
   // IBKR's messages that belong to no request (the data's notices: 354 not subscribed, 2188, ...).
   std::vector<std::string> notes() const;
