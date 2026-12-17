@@ -442,6 +442,15 @@ ojson deskOrders(const ojson& report, const ojson& book, double total) {
   return out;
 }
 
+// funded (the account's): the markets that may get money; one not listed gets none and its record is left out of the
+// split (the others' shares as if it were not there). No list: every market.
+bool fundedMarket(const ojson& acc, const std::string& m) {
+  if (!acc.contains("funded") || !acc["funded"].is_array()) return true;
+  for (const auto& x : acc["funded"])
+    if (x.is_string() && x.get<std::string>() == m) return true;
+  return false;
+}
+
 // The split's shares a market cannot use (its share of the account under one order for each slot of its smallest
 // book) given to the others in proportion; need: each market's least usable share.
 std::map<std::string, double> moveIdle(std::map<std::string, double> alloc, const std::map<std::string, double>& need) {
@@ -950,14 +959,14 @@ int cmdRun(const std::vector<std::string>& args) {
     std::map<std::string, Record> recs;
     std::map<std::string, double> held;
     for (const auto& [m, bb] : pub) {
-      if (m == market || !fresh(bb)) continue;
+      if (m == market || !fresh(bb) || !fundedMarket(acc, m)) continue;
       if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
         for (auto it = bb["record"].begin(); it != bb["record"].end(); ++it) recs[m][it.key()] = it.value().get<double>();
       } else {
         held[m] = bb.value("share", 0.0);
       }
     }
-    recs[market] = record;
+    if (fundedMarket(acc, market)) recs[market] = record;  // a market not funded: no share (its record still published)
     double room = 1.0;
     for (const auto& [m, v] : held) room -= v;
     room = std::max(0.0, room);
@@ -1076,7 +1085,8 @@ int cmdRun(const std::vector<std::string>& args) {
     for (std::size_t i = 0; i < sorted.size(); ++i) split_ += (i ? ", " : "") + sorted[i].first + " " + f("%.0f", 100 * sorted[i].second) + "%";
     if (!splitRule.empty()) lines.push_back(splitRule);
     lines.push_back("budget:   the split (the learnt rule on their records after costs, the replay's, over the last " + std::to_string(SPLIT_WINDOW) + " sessions; at most " +
-                    f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" + (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") + "): " + split_);
+                    f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" + (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") +
+                    (acc.contains("funded") && acc["funded"].is_array() ? "; only " + acc["funded"].dump() + " funded" : "") + "): " + split_);
   }
   // A book no larger than the money allows: each order at least the smallest, else fewer and larger positions.
   if (!learnt && total > 0 && total / nxt < MIN_ORDER) {
@@ -1965,8 +1975,12 @@ int cmdTest() {
     std::cout << "the split across scans: each scan's noise from the records' own error (" << f("%.1f", secs) << " s), the shares moved by the evidence: steady under noise (moved "
               << f("%.0f%%", 100 * filtMove / rawMove) << " of the scans' moves), following a real change; OK\n";
   }
+  {  // funded: only the markets listed get money; no list: every market
+    const ojson acc = ojson::parse(R"({"funded": ["UK"]})");
+    check(fundedMarket(acc, "UK") && !fundedMarket(acc, "US") && fundedMarket(ojson::object(), "US"), "the funded markets");
+  }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
-            << SPLIT_WINDOW << " sessions only; the walk-forward choice; OK\n";
+            << SPLIT_WINDOW << " sessions only; only the funded markets; the walk-forward choice; OK\n";
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
     const auto L = jsonLines(
         R"({"kind":"placed","date":"2026-11-20","market":"UK","orders":[{"ticker":"LSE:BBB"},{"ticker":"LSE:BT A"}]})"

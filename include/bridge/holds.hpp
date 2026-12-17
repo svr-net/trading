@@ -833,6 +833,17 @@ class Holds {
       const auto cd = cands.find(tk);
       if (cd == cands.end() || cd->second.held || bought.count(cd->second.sym) || !bars.count(tk) || !(num(o, "limit") > 0)) continue;
       const Cand& c = cd->second;
+      // a trade the engine learnt as the opening auction's only (entryDay false): its auction is over, so it is not the
+      // trade learnt; a limit resting through the session fills mostly as the share falls through it (the UK's replayed
+      // year: the rescan's buys lost after costs in both halves, its auction buys gained). Said once a session.
+      if (has(o, "entryDay") && !isTrue(o, "entryDay")) {
+        ojson& p = map("plans")[c.sym];
+        if (str(asMap(p), "auctionOnly") != today_) {
+          p["auctionOnly"] = today_;
+          lines_.push_back(c.sym + ": the rescan's trade is the opening auction's only (the auction is over): not bought");
+        }
+        continue;
+      }
       const Share cx = ib_.exitShare(c.share);
       const Ticks t = !c.share.exchange.empty() && cx.valid() && c.share.exchange != cx.exchange ? ib_.ticks(c.share) : ib_.ticks(cx.valid() ? cx : c.share);
       double lim = roundTo(num(o, "limit") * c.scale, t.at(num(o, "limit") * c.scale), "down");
