@@ -697,90 +697,8 @@ static std::string openingCheck() {
   return placed + early + after + next + open2;
 }
 
-// The learnt limits through the session (the scan's tables from the shares' 5-minute bars): a buy placed at the dip
-// that pays most now, none when no dip pays (a working buy cancelled); a held share's take-profit and stop moved to the
-// bracket learnt for now (among those that gain, the one whose stop-out its gain wins back soonest).
-static std::string learntLimitsCheck() {
-  at("Europe/London", 7, 45);
-  FakeBroker b;
-  const fs::path st = dir / "holds-UK-learnt.json";
-  ojson a = order("AAA", 350, 349, nullptr, 2, 1000, 20000), d = order("DDD", 100, 99, nullptr, 2, 1000, 20000);
-  a["bracketStop"] = 330, a["bracketTake"] = 360, d["bracketStop"] = 92;
-  ojson sc = ojson::array();  // AAA's brackets: only a take of 1 move and a stop of half a move gain
-  for (int q = 0; q < 16; ++q) sc.push_back(q == 1 * 4 + 0 ? 0.002 : -0.001);
-  a["brackets"] = {{"rows", ojson::array({{{"minute", 480}, {"left", 2}, {"rest", 0.04}, {"score", sc}}})}};
-  d["dips"] = {{"minute", ojson::array({480})}, {"rest", ojson::array({0.02})}, {"score", ojson::array({ojson::array({0.001, 0.003, -0.001, -0.002, -0.003, -0.004, -0.005})})}};
-  ojson bk = book("uk", 2, 3, ojson::array({a}));
-  bk["watch"] = ojson::array({d});
-  const std::string placed = run(b, "UK", "place", st, bk);
-  b.fill(b.find("AAA", "BUY"), 2, 349.0);
-  b.bars5["AAA"] = {{349.0, 352, 348, 351}}, b.bars5["DDD"] = {{100.0, 100.5, 99.8, 100.0}};
-  ojson answer{{"orders", ojson::array({{{"ticker", "AAA"}, {"held", true}, {"bracketTake", nullptr}, {"bracketStop", nullptr}, {"days", 2}, {"expected", 0.001}},
-                                         {{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
-  const auto check5 = [&](int h, int m) {
-    at("Europe/London", h, m);
-    bridge::Holds hd(b, "UK", "protect", st, 5000, TODAY);
-    hd.setRescan([&](const auto&, const auto&) { return answer; });
-    std::string out = hd.run(ojson());
-    for (const auto& l : hd.lines()) out += "\n  " + l;
-    return out;
-  };
-  const std::string first = check5(9, 0);
-  const auto ddd = b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; });
-  check(ddd.size() == 1 && ddd[0]->order.limit == 99.5 && contains(first, "at the dip most likely to end in a net profit now"), "bought at the learnt dip (a quarter of its 2% move left under 100): " + first);
-  const auto aTake = b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "LMT" && t.status != "Cancelled"; });
-  const auto aStop = b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "STP" && t.status != "Cancelled"; });
-  check(aTake.size() == 1 && aTake[0]->order.limit == 365.5 && aStop.size() == 1 && aStop[0]->order.aux == 343.5 && contains(first, "(learnt for now)"),
-        "the held share's bracket learnt for now: a take 4% over 351, a stop 2% under it: " + first);
-  const ojson rec = state(st)["intraday"];  // the day's record for the desk's 5-minute charts
-  check(rec.value("day", std::string()) == TODAY && rec["bars"].contains("DDD") && rec["bars"]["DDD"][0][0] == "08:00" && rec["bars"]["DDD"][0][4] == 100.0 &&
-            rec["levels"][TODAY]["DDD"].back()[1] == 99.5 && rec["levels"][TODAY]["DDD"].back()[3] == 95.0 && rec["levels"][TODAY]["AAA"].back()[2] == 365.5 &&
-            rec["levels"][TODAY]["AAA"].back()[3] == 343.5 && rec["levels"][TODAY]["AAA"].back()[0] == "09:00",
-        "the day's record: today's bars as read, the levels working at the check: " + rec.dump());
-  ojson s2 = state(st);
-  s2["plans"]["DDD"]["dips"]["score"] = ojson::array({ojson::array({-0.001, -0.002, -0.001, -0.002, -0.003, -0.004, -0.005})});
-  save(st, s2);
-  const std::string none = check5(9, 5);
-  check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; }).empty() && contains(none, "no dip pays now: its buy cancelled"),
-        "no dip pays now: its buy cancelled: " + none);
-  return placed + first + none + "\n";
-}
-
-// A rescan buy placed at a dip under the engine's limit: its bracket moved with it, the take-profit and the stop at their
-// learnt distances from the buy, never a stop over the price paid (EU SIFG 17 Dec: bought at 2.555, its stop at 2.635).
-static std::string dipBracketCheck() {
-  at("Europe/London", 7, 45);
-  FakeBroker b;
-  const fs::path st = dir / "holds-UK-dipbracket.json";
-  ojson d = order("DDD", 100, 99, nullptr, 2, 1000, 20000);
-  d["bracketStop"] = 92;
-  d["dips"] = {{"minute", ojson::array({480})}, {"rest", ojson::array({0.02})}, {"score", ojson::array({ojson::array({0.001, 0.003, -0.001, -0.002, -0.003, -0.004, -0.005})})}};
-  ojson bk = book("uk", 2, 3, ojson::array());
-  bk["watch"] = ojson::array({d});
-  const std::string placed = run(b, "UK", "place", st, bk);
-  b.bars5["DDD"] = {{100.0, 100, 89.8, 90.0}};  // fallen 10% since the engine's limit
-  const ojson answer{{"orders", ojson::array({{{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 98.0}, {"bracketTake", 102.0}, {"days", 1}, {"capital", 1000}}})}};
-  at("Europe/London", 9, 0);
-  bridge::Holds hd(b, "UK", "protect", st, 5000, TODAY);
-  hd.setRescan([&](const auto&, const auto&) { return answer; });
-  std::string out = hd.run(ojson());
-  for (const auto& l : hd.lines()) out += "\n  " + l;
-  const auto buy = b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; });
-  check(buy.size() == 1 && buy[0]->order.limit == 89.5, "bought at the dip, a quarter of its 2% move under 90: " + out);
-  const int id = buy.empty() ? -1 : buy[0]->id;
-  const auto stop = b.where([&](const T& t) { return t.order.parentId == id && t.order.type == "STP"; });
-  const auto take = b.where([&](const T& t) { return t.order.parentId == id && t.order.type == "LMT"; });
-  // 98 and 102 are 1% under and 3% over the engine's 99: from 89.5, 88.6 (down to 88.5) and 92.2 (up to 92.5)
-  check(stop.size() == 1 && stop[0]->order.aux == 88.5 && take.size() == 1 && take[0]->order.limit == 92.5,
-        "its stop 1% under the buy and its take-profit 3% over it, not at the engine's 98 and 102: " + out);
-  const ojson p = state(st)["plans"]["DDD"];
-  check(p["bracketStopAt"].get<double>() < p["limit"].get<double>() && p["bracketTake"].get<double>() > p["limit"].get<double>(),
-        "the plan's bracket around its buy: " + p.dump());
-  return placed + out + "\n";
-}
-
-// A scan during the session: its learnt tables reach the book's plans at the next check (by the engine's name),
-// nothing else changed; the check then buys at the learnt dip.
+// A scan during the session: its learnt openings reach the book's plans at the next check (by the engine's name),
+// nothing else changed, an older book's dip tables dropped; the check then buys at the rescan's own limit.
 static std::string refreshTablesCheck() {
   at("Europe/London", 7, 45);
   FakeBroker b;
@@ -792,12 +710,15 @@ static std::string refreshTablesCheck() {
   ojson bk = book("uk", 2, 3, ojson::array({e}));
   bk["watch"] = ojson::array({d});
   const std::string placed = run(b, "UK", "place", st, bk);
-  check(!state(st)["plans"]["DDD"].contains("dips"), "placed without tables");
+  check(!state(st)["plans"]["DDD"].contains("openUntil"), "placed without an opening");
+  ojson old = state(st);  // an older book's tables in the plan: dropped at the refresh, never used
+  old["plans"]["DDD"]["dips"] = {{"minute", ojson::array({480})}, {"rest", ojson::array({0.02})}, {"score", ojson::array({ojson::array({0.001, 0.003})})}};
+  save(st, old);
   b.bars5["DDD"] = {{100.0, 100.5, 99.8, 100.0}};
   b.bars5["EEE"] = {{50.0, 50.2, 49.4, 49.5}};
   ojson d2 = d;
   d2["limit"] = 50.0;  // another limit in the newer scan: not taken from it (only its tables)
-  d2["dips"] = {{"minute", ojson::array({480})}, {"rest", ojson::array({0.02})}, {"score", ojson::array({ojson::array({0.001, 0.003, -0.001, -0.002, -0.003, -0.004, -0.005})})}};
+  d2["openUntil"] = "08:30", d2["openDrop"] = 0.02;
   ojson newer = book("uk", 2, 3, ojson::array());
   newer["watch"] = ojson::array({d2});
   at("Europe/London", 9, 0);
@@ -810,9 +731,10 @@ static std::string refreshTablesCheck() {
   std::string out = hd.run(ojson::parse(newer.dump()));
   for (const auto& l : hd.lines()) out += "\n  " + l;
   const ojson pl = state(st)["plans"]["DDD"];
-  check(pl.contains("dips") && pl.value("limit", 0.0) != 50.0 && contains(out, "learnt tables refreshed from the newest scan for 1 share"), "the newer scan's tables in the plan, its limit not: " + out);
+  check(pl.value("openUntil", std::string()) == "08:30" && !pl.contains("dips") && pl.value("limit", 0.0) != 50.0 && contains(out, "learnt openings refreshed from the newest scan for 1 share"),
+        "the newer scan's opening in the plan, the older tables dropped, its limit not: " + out);
   const auto ddd = b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; });
-  check(ddd.size() == 1 && ddd[0]->order.limit == 99.5, "bought at the refreshed table's dip: " + out);
+  check(ddd.size() == 1 && ddd[0]->order.limit == 99 && contains(out, "at its rescanned limit"), "bought at the rescan's own limit, not a dip: " + out);
   const auto eee = [&] { return b.where([](const T& t) { return t.share.symbol == "EEE" && t.order.action == "BUY" && t.status != "Cancelled"; }); };
   check(eee().empty() && contains(out, "1 share the newest scan no longer lists, no longer bought today: EEE"),
         "a share the newest scan dropped: not bought on its older tables: " + placed + out);
@@ -881,9 +803,7 @@ int main() {
             bridge::tickerOf({9, "BRK B", "SMART", "NYSE", "USD"}, "US") == "BRK.B" && bridge::tickerOf({10, "VTU", "LSE", "LSE", "GBP"}, "UK") == "VTU",
         "tickerOf: the engine's name of an IBKR share");
   show(openingCheck(), "a share's opening: its stop kept down by its learnt drop until its opening's noise is over, then back at its level; again before each open; OK");
-  show(learntLimitsCheck(), "the learnt limits through the session: a buy at the dip that pays most now, none when no dip pays; a held share's bracket learnt for now; OK");
-  show(dipBracketCheck(), "a rescan buy at a dip under the engine's limit: its bracket moved with it, its stop under the buy; OK");
-  show(refreshTablesCheck(), "a scan during the session: its learnt tables refresh the plans at the next check (nothing else), the buy at the refreshed dip; a share it no longer lists not bought, bought again when listed again; OK");
+  show(refreshTablesCheck(), "a scan during the session: its learnt openings refresh the plans at the next check (nothing else, an older book's dip tables dropped), the buy at the rescan's limit; a share it no longer lists not bought, bought again when listed again; OK");
   show(fundedLaterCheck(), "a market given money during the session: its money from the newest split at the next check, its book's shares watched, the rescan buys; OK");
   show(rescanCheck(), "the 5-minute rescan: its book is the book now: a held position's new bracket, a dropped one sold; a buy working at each new limit with its stop, moved with it, cancelled when dropped; nothing without an answer or near the close; OK");
   show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
