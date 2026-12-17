@@ -228,12 +228,17 @@ class Sim : public bridge::Broker {
     fillList.push_back(f), today.push_back(f);
     const double value = qty * px, c = value * (costOf.count(t.share.symbol) ? costOf.at(t.share.symbol) : 0.0) / 2;
     cash += (t.order.action == "BUY" ? -value : value) - c, costs += c;
-    if (t.status == "Filled")  // its bracket's legs work now; one leg filled cancels the others
-      for (auto& u : trades) {
-        if (u.get() == &t || !live(*u)) continue;
-        if (t.order.parentId != 0 && u->order.parentId == t.order.parentId) u->status = "Cancelled";
-        if (!t.order.ocaGroup.empty() && u->order.ocaGroup == t.order.ocaGroup) u->status = "Cancelled";
+    // as IBKR: a bracket's leg that fills, even in part, cuts its other legs by as much (filled, it cancels them; they
+    // never sell more than was bought: the replay sold MOON twice, 10 Feb, its take-profit 1228 of 1927 and then its
+    // stop all 1927); an OCA group's order (ocaType 1, cancel with block) cancels the others at its first fill
+    for (auto& u : trades) {
+      if (u.get() == &t || !live(*u)) continue;
+      if (t.order.parentId != 0 && u->order.parentId == t.order.parentId) {
+        u->order.qty = std::max(u->filled, u->order.qty - qty);
+        if (t.status == "Filled" || u->order.qty - u->filled < 1e-9) u->status = "Cancelled";
       }
+      if (!t.order.ocaGroup.empty() && u->order.ocaGroup == t.order.ocaGroup) u->status = "Cancelled";
+    }
   }
   bool active(const T& t) const {  // a bracket's leg works once its buy has filled
     if (t.order.parentId == 0) return true;
