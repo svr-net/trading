@@ -541,11 +541,16 @@ class Holds {
   // of each share: a scan during the session reaches the checks at once, not at the next placing. Only the openings: no
   // limit, quantity or bracket changes here.
   void refreshTables(const ojson& book) {
-    std::map<std::string, const ojson*> by;
+    std::map<std::string, const ojson*> by, funded;
     for (const char* k : {"orders", "watch", "unfunded"})
       if (book.contains(k) && book.at(k).is_array())
         for (const auto& o : book.at(k))
-          if (o.is_object() && o.contains("ticker") && o.at("ticker").is_string()) by[o.at("ticker").get<std::string>()] = &o;
+          if (o.is_object() && o.contains("ticker") && o.at("ticker").is_string()) {
+            by[o.at("ticker").get<std::string>()] = &o;
+            // only the book's funded lists are bought: its kept-apart (unfunded) orders carry the scan's judging amount,
+            // not this market's money (onSplit moves them into the orders, sized on the split, once the split funds it)
+            if (std::string(k) != "unfunded") funded[o.at("ticker").get<std::string>()] = &o;
+          }
     std::size_t n = 0;
     std::vector<std::string> dropped;
     for (const char* where : {"plans", "positions"})
@@ -573,7 +578,7 @@ class Holds {
     // buy it as soon as the market's money and the rescan allow
     std::size_t added = 0;
     if (st_.contains("money") && st_["money"].is_number() && st_["money"].get<double>() > 0)
-      for (const auto& [tk, o] : by) added += addWatchPlan(*o);
+      for (const auto& [tk, o] : funded) added += addWatchPlan(*o);
     if (added) lines_.push_back(std::to_string(added) + " more share" + (added == 1 ? "" : "s") + " watched through the session (the market's money now allows buys)");
   }
   // The market's money taken from the newest split at every check (the book sized on it, as the placing is): a scan
@@ -582,7 +587,9 @@ class Holds {
     if (!book.contains("budget") || !book.at("budget").is_object() || !book.at("budget").contains("total") || !book.at("budget").at("total").is_number()) return;
     const double now = std::max(0.0, book.at("budget").at("total").get<double>());
     const double was = st_.contains("money") && st_["money"].is_number() ? st_["money"].get<double>() : NAN;
-    if (std::isfinite(was) && std::fabs(now - was) <= 0.005 * std::max(1.0, was)) return;
+    // a move to or from nothing is always taken: a tiny leftover (a split's weight under the floor, times the whole) is
+    // within the tolerance of 0 and kept the market's money above 0 (US, 18 Dec)
+    if (std::isfinite(was) && (now > 0) == (was > 0) && std::fabs(now - was) <= 0.005 * std::max(1.0, was)) return;
     st_["money"] = now;
     if (book.contains("slots") && book.at("slots").is_number() && book.at("slots").get<long long>() > 0) st_["slots"] = book.at("slots").get<long long>();
     lines_.push_back("the market's money from the newest split: " + g(now) + (std::isfinite(was) ? " (was " + g(was) + ")" : ""));
