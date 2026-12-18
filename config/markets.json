@@ -135,6 +135,7 @@
     "paper": true,
     "reserve": 12000,
     "paper_floor": 0,
-    "fund_t": 1
+    "fund_t": 1,
+    "funded": ["EU", "US", "APAC", "INDEX"]
   }
 }
