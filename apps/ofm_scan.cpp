@@ -461,6 +461,26 @@ bool fundedMarket(const ojson& acc, const std::string& m) {
   return false;
 }
 
+// fund_t (the account's): a market gets money only while its own record shows an edge: its days' mean result at least
+// fund_t standard errors over nothing (t = mean / sd * sqrt(days), 60 days at least) and still gaining over its last 120
+// days (an edge that has gone: the US, 18 Dec, replayed +22% a year, +61% to June, -7% since). One that does not is left
+// out of the split as one not funded. No fund_t: every market's record counts. The reason, said: t and the recent mean.
+bool edgeShown(const Record& r, double tMin, std::string* why = nullptr) {
+  std::vector<double> v;
+  for (const auto& [d, x] : r) v.push_back(x);
+  const std::size_t n = v.size();
+  double m = 0, q = 0, mr = 0;
+  for (double x : v) m += x;
+  m = n ? m / double(n) : 0.0;
+  for (double x : v) q += (x - m) * (x - m);
+  const double sd = n > 1 ? std::sqrt(q / double(n - 1)) : 0.0, t = sd > 0 ? m / sd * std::sqrt(double(n)) : 0.0;
+  const std::size_t k = std::min<std::size_t>(120, n);
+  for (std::size_t i = n - k; i < n; ++i) mr += v[i];
+  mr = k ? mr / double(k) : 0.0;
+  if (why) *why = f("t %.2f", t) + f(", the last %zu days ", k) + f("%+.1f%% a year", 100 * 252 * mr);
+  return n >= 60 && t >= tMin && mr > 0;
+}
+
 // The split's shares a market cannot use (its share of the account under one order for each slot of its smallest
 // book) given to the others in proportion; need: each market's least usable share.
 std::map<std::string, double> moveIdle(std::map<std::string, double> alloc, const std::map<std::string, double>& need) {
@@ -969,19 +989,30 @@ int cmdRun(const std::vector<std::string>& args) {
   std::map<std::string, double> alloc;
   std::map<std::string, SplitState> filterState;  // the split's filter, carried to the next scan in the book
   std::string splitRule;  // the split's rule learnt, said
+  std::string splitEdges;  // fund_t: each market's case for money, said
   if (daily > 0) {  // this market's share of the account's limit
     const auto pub = publishedBudgets(config);
     std::map<std::string, Record> recs;
     std::map<std::string, double> held;
+    const bool byEdge = acc.contains("fund_t") && acc["fund_t"].is_number();
+    std::string edges;  // fund_t: each market's case, said
+    const auto edgeOk = [&](const std::string& m, const Record& r) {
+      if (!byEdge) return true;
+      std::string why;
+      const bool ok = edgeShown(r, acc["fund_t"].get<double>(), &why);
+      edges += std::string(edges.empty() ? "" : "; ") + m + (ok ? " funded (" : " not funded (") + why + ")";
+      return ok;
+    };
     for (const auto& [m, bb] : pub) {
       if (m == market || !fresh(bb) || !fundedMarket(acc, m)) continue;
       if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
-        recs[m] = recordOf(bb["record"]);
+        if (Record r = recordOf(bb["record"]); edgeOk(m, r)) recs[m] = r;
       } else {
         held[m] = bb.value("share", 0.0);
       }
     }
-    if (fundedMarket(acc, market)) recs[market] = record;  // a market not funded: no share (its record still published)
+    if (fundedMarket(acc, market) && edgeOk(market, record)) recs[market] = record;  // a market not funded: no share (its record still published)
+    if (!edges.empty()) splitEdges = edges;
     double room = 1.0;
     for (const auto& [m, v] : held) room -= v;
     room = std::max(0.0, room);
@@ -1102,6 +1133,7 @@ int cmdRun(const std::vector<std::string>& args) {
     lines.push_back("budget:   the split (the learnt rule on their records after costs, the replay's, over the last " + std::to_string(SPLIT_WINDOW) + " sessions; at most " +
                     f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" + (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") +
                     (acc.contains("funded") && acc["funded"].is_array() ? "; only " + acc["funded"].dump() + " funded" : "") + "): " + split_);
+    if (!splitEdges.empty()) lines.push_back("budget:   money only on a record's edge (t at least " + g(acc["fund_t"].get<double>()) + ", still gaining over its last 120 days): " + splitEdges);
   }
   // A book no larger than the money allows: each order at least the smallest, else fewer and larger positions.
   if (!learnt && total > 0 && total / nxt < MIN_ORDER) {
@@ -1993,6 +2025,19 @@ int cmdTest() {
   {  // funded: only the markets listed get money; no list: every market
     const ojson acc = ojson::parse(R"({"funded": ["UK"]})");
     check(fundedMarket(acc, "UK") && !fundedMarket(acc, "US") && fundedMarket(ojson::object(), "US"), "the funded markets");
+    {  // fund_t: money only on a record's edge, and only while it still gains
+      Record steady, faded, flat;
+      std::mt19937 gen7(7);
+      std::normal_distribution<double> noise(0.0, 0.01);
+      for (int i = 0; i < 250; ++i) {
+        char d[16];
+        std::snprintf(d, sizeof d, "2026-%02d-%02d", 1 + i / 28, 1 + i % 28);
+        steady[d] = 0.0015 + noise(gen7), faded[d] = (i < 130 ? 0.004 : -0.0015) + noise(gen7), flat[d] = noise(gen7);
+      }
+      std::string why;
+      check(edgeShown(steady, 1.0, &why) && !edgeShown(faded, 1.0) && !edgeShown(flat, 1.0) && !edgeShown(Record{{"2026-01-01", 0.01}}, 1.0),
+            "money only on a record's edge (" + why + "), none once it has gone or without one");
+    }
     const Record r = recordOf(ojson::parse(R"({"2026-06-05": 0.01, "2026-06-08": null, "2026-06-09": -0.002})"));
     check(r.size() == 2 && r.at("2026-06-05") == 0.01 && !r.count("2026-06-08"), "a published record's day without a number left out");
   }
