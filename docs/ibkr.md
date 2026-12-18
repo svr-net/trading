@@ -109,14 +109,14 @@ auction samples stay empty and the bars are refused.
 
 ## 2h. Before the first live day: settings the model assumes
 
-- **Fixed pricing.** The backtest charges IBKR's fixed commissions as the account's fills charge them
-  (measured on the paper account's fills, 8-16 Dec 2026): UK GBP 4 an order (every order, GBP 843 to
-  3,747; 0.1% above GBP 4,000 is assumed, as in Europe, until a larger London fill shows it); the euro
-  area's exchanges 0.1%, at least EUR 4 (`tools/venues.txt`); US USD 0.005 a share, at least USD 1;
-  ASX 0.08%, at least AUD 6. At GBP 3,000 a UK trade that is 0.13% each way. An account on tiered
-  pricing runs the model with `--pricing tiered` (in `config/markets.json`, the market's `args`): the
-  engine's tiered rates are cheaper, so set it only once the account is on tiered pricing and its
-  fills show it.
+- **Tiered pricing** (the account's since 18 Dec 2026; fixed before). The backtest charges IBKR's tiered
+  commissions (`--pricing tiered`, set for every market in the scan's workflow, since the pricing is the
+  account's): UK 0.05% an order, at least GBP 1, plus the exchange's (0.0045%, at least GBP 0.10) and
+  clearing (GBP 0.06) fees; the euro area's exchanges 0.05%, at least EUR 1.25, plus about 0.01% of fees;
+  US USD 0.0035 a share, at least USD 0.35, plus USD 0.0005 a share of fees; Oslo, ASX and SGX keep the
+  fixed rates in `tools/venues.txt`. On a GBP 5,000 UK order that is about GBP 2.77 a side, where fixed
+  pricing (the larger of GBP 4 and 0.1%, as the paper account's fills charged it, 8-16 Dec 2026) was
+  GBP 5. The per-trade learning is before costs, so a change of pricing needs no relearning.
 - **The orders as the backtest trades them:** each buy good only through the opening auction, its stop
   a good-till-cancelled stop sell at the Parabolic SAR level, moved each morning; its buy-back coupled
   to the stop (a buy stop over the level the stop sold at); sold in the closing auction on its last day

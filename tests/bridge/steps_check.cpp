@@ -135,6 +135,18 @@ static std::string state() {
         "the held rows (one sold since: not shown): " + h.dump());
   check(h[0]["status"] == "stop working" && h[0]["protected"] == true, "its protection as IBKR has it: its stop working, no take-profit: " + h[0].dump());
   check(h[0]["p"] == 0.61, "the held row's chance of a net profit: " + h[0].dump());
+  // an LSE share: the book's prices in pence, IBKR's in pounds (DOCS, 18 Dec: shown at -99%, its stop 9,000% above): each
+  // level shown in IBKR's unit, its moves from the price the same
+  {
+    ojson pence = book;
+    for (const char* k : {"entry", "bracketTake", "bracketStop"}) pence["positions"]["AAA"][k] = pence["positions"]["AAA"][k].get<double>() * 100;
+    const ojson hp = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, pence)["held"];
+    check(hp.size() == 1 && std::fabs(hp[0]["ret"].get<double>() - h[0]["ret"].get<double>()) < 1e-12 &&
+              std::fabs(hp[0]["stopRel"].get<double>() - h[0]["stopRel"].get<double>()) < 1e-12 &&
+              std::fabs(hp[0]["takeRel"].get<double>() - h[0]["takeRel"].get<double>()) < 1e-12 && std::fabs(hp[0]["stop"].get<double>() - 320) < 1e-9 &&
+              std::fabs(hp[0]["entry"].get<double>() - 350) < 1e-9,
+          "the book's prices in pence, IBKR's in pounds: " + hp.dump());
+  }
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19" && x.status != "Cancelled"; })[0]->id);
   const ojson s2 = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
   check(s2["held"][0]["status"] == "NO STOP WORKING" && s2["held"][0]["protected"] == false, "its stop cancelled: not protected, said so: " + s2["held"][0].dump());
