@@ -58,6 +58,8 @@ const double HALF_LIFE = 60;           // a day this many sessions old counts ha
 // The split's filter state a book carries counts only from a scan that stamped it with this (the books before it were
 // the old engine's: their split learnt from its records, no start for the fixed engine's).
 const int SPLIT_STATE = 2;
+// the least share of the account's money a split gives a market: under it none (the bridge's and the page's rule too)
+const double SPLIT_FLOOR = 1e-6;
 const std::map<std::string, std::string> CURRENCY{{"UK", "GBP"}, {"EU", "EUR"}, {"US", "USD"}, {"APAC", "AUD"}, {"INDEX", "EUR"}, {"FOREX", "USD"}};
 
 [[noreturn]] void die(const std::string& why, int code = 1) {
@@ -1391,8 +1393,10 @@ int cmdRun(const std::vector<std::string>& args) {
   book["budget"] = {{"total", total}, {"trades", split}, {"amount", total / split}, {"share", share}};
   if (daily > 0) book["budget"]["full"] = daily * rates.at(mcur);  // the whole account's money in this market's currency
   if (!alloc.empty()) {  // the whole split this scan learnt, and when: the bridge sizes every market on the newest one
+    // a share under SPLIT_FLOOR written as none: the split's weights never reach 0 exactly (US 2.4e-129, EU 4e-13, 18 Dec),
+    // and a market given any share was taken as funded (the desk listed its kept orders at 0, the bridge watched them)
     ojson sp = ojson::object();
-    for (const auto& [m, v] : alloc) sp[m] = v;
+    for (const auto& [m, v] : alloc) sp[m] = v >= SPLIT_FLOOR ? v : 0.0;
     book["budget"]["split"] = sp;
     if (!filterState.empty()) {
       ojson fs_ = ojson::object();
@@ -1732,9 +1736,12 @@ int cmdCharts(const std::vector<std::string>& a) {
     std::string lower = M;
     std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
     ojson j;
-    if (tryOJson(site + "/data/" + lower + ".json", j) && j.contains("orders") && j["orders"].is_array())
-      for (const auto& o : j["orders"])
-        if (o.contains("ticker") && o["ticker"].is_string()) want.insert(code(o["ticker"]));
+    if (tryOJson(site + "/data/" + lower + ".json", j))
+      for (const char* list : {"orders", "unfunded"})  // a market its own scan gave no money keeps its orders apart: the
+                                                       // desk places them when the newest split funds it, charts and all
+        if (j.contains(list) && j[list].is_array())
+          for (const auto& o : j[list])
+            if (o.contains("ticker") && o["ticker"].is_string()) want.insert(code(o["ticker"]));
     if (tryOJson(site + "/store/bridge/cloud/" + M + "/state.json", j))
       for (const char* k : {"shares", "held"})
         if (j.contains(k) && j[k].is_array())
@@ -1746,9 +1753,11 @@ int cmdCharts(const std::vector<std::string>& a) {
     std::set<std::string> wantRaw;  // the tickers as the desk names them (an exchange's prefix kept)
     {
       ojson j2;
-      if (tryOJson(site + "/data/" + lower + ".json", j2) && j2.contains("orders") && j2["orders"].is_array())
-        for (const auto& o : j2["orders"])
-          if (o.contains("ticker") && o["ticker"].is_string()) wantRaw.insert(o["ticker"]);
+      if (tryOJson(site + "/data/" + lower + ".json", j2))
+        for (const char* list : {"orders", "unfunded"})
+          if (j2.contains(list) && j2[list].is_array())
+            for (const auto& o : j2[list])
+              if (o.contains("ticker") && o["ticker"].is_string()) wantRaw.insert(o["ticker"]);
       for (const auto& w : want) wantRaw.insert(w);
     }
     std::vector<fs::path> files;
@@ -2260,6 +2269,22 @@ int cmdTest() {
     const auto& last5 = c5["LSE:AAA"].back();
     check(last5.size() == 8 && near(last5[5], 1.0 * 185 / 5 - 1) && near(last5[6], 1.01 * 185 / 5 - 1) && c5["LSE:AAA"][0].size() == 5,
           "charts: the 5-minute bars carry their session's bracket the same way");
+    {  // a market its own scan gave no money: its kept (unfunded) orders charted too, as the desk places them when the
+       // newest split funds it (none were, 18 Dec: the US's and the EU's orders opened no chart)
+      fs::create_directories(cd / "eod/ibkr/EU/daily");
+      std::string e = "date,ticker,open,high,low,close\n";
+      for (int k = 1; k <= 20; ++k) {
+        char day[16];
+        std::snprintf(day, sizeof day, "2026-11-%02d", k);
+        e += std::string(day) + ",AMS:EEE,10,11,9," + std::to_string(10 + k % 3) + "\n";
+      }
+      writeFile((cd / "eod/ibkr/EU/daily/2026-11.csv").string(), e);
+      writeFile((cd / "site/data/eu.json").string(), R"({"orders":[],"unfunded":[{"ticker":"AMS:EEE"}]})");
+      cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string(), (cd / "ix").string()});
+      ojson ce;
+      tryOJson((cd / "site/store/charts/EU.json").string(), ce);
+      check(ce.contains("AMS:EEE") && ce["AMS:EEE"].size() == 20, "charts: a market's kept (unfunded) orders charted too: " + ce.dump().substr(0, 200));
+    }
     {  // the bridge's record (svr-net/eod): today's bars as its checks read them added as the newest session, and the
        // levels it worked at each check stepping through each session (the session's learnt bracket before the first)
       const ojson holdsUK = {{"intraday", {{"day", "2026-11-04"},

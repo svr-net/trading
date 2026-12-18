@@ -117,6 +117,11 @@ int main() {
   check(funded["orders"].size() == 2 && funded["budget"]["total"] == 10000.0 && funded["orders"][0]["capital"] == 5000.0 && funded["orders"][1]["capital"] == 3000.0 &&
             unfunded["orders"].empty() && unfunded["budget"]["total"] == 0.0,
         "on the newest split with the whole account's money: funded, the kept orders placed at their part; not funded, none");
+  // a share of nothing as a split's weights come (US 2.4e-129, 18 Dec: its kept orders placed at 0 each, watched): none
+  const auto tiny = bridge::book::withinAccount(fb, 0.9, "UK", {{"UK", 2.4e-129}, {"EU", 0.5}});
+  const auto tinyOwn = bridge::book::withinAccount(bk, 0.9, "UK", {{"UK", 4e-13}, {"EU", 0.5}});
+  check(tiny["orders"].empty() && tiny["watch"].empty() && tiny["budget"]["total"] == 0.0 && tinyOwn["orders"].empty() && tinyOwn["budget"]["total"] == 0.0,
+        "a share under the split's floor (1e-6) is none: no orders, no money");
   put(root / "UK.json", R"({"budget":{"share":0.5,"at":"2026-12-13T20:00:00Z","split":{"UK":0.5,"EU":0.5}}})");
   put(root / "EU.json", R"({"budget":{"share":0.3,"at":"2026-12-13T21:00:00Z","split":{"UK":0.7,"EU":0.3}}})");
   ::setenv("ORDERS_FILE_EU", (root / "EU.json").c_str(), 1);

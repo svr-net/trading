@@ -78,7 +78,8 @@ function nextOf(m) {
   if (!nx) return null;
   const sp = newestSplit();
   if (sp && nx.budget?.full > 0) {
-    const whole = Math.max(1, Object.values(sp.split).reduce((a, v) => a + Math.max(0, v), 0)), share = Math.max(0, sp.split[m] || 0) / whole;
+    // a share under 1e-6 is none (the bridge's rule: a split's weights never reach 0 exactly)
+    const whole = Math.max(1, Object.values(sp.split).reduce((a, v) => a + Math.max(0, v), 0)), raw = Math.max(0, sp.split[m] || 0) / whole, share = raw >= 1e-6 ? raw : 0;
     const total = share * nx.budget.full, trades = Math.max(1, nx.budget.trades || 1), amount = total / trades;
     const list = share > 0 ? ((nx.orders || []).length ? nx.orders : nx.unfunded || []) : [];
     let used = 0;
