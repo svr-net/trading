@@ -1987,7 +1987,10 @@ int main(int argc, char** argv) {
     f << "}\n";
   }
   }
-  if (lcOn && !rescan) {  // the learn cache: every trade learnt or read this run, for the next (a rescan leaves it as the evening wrote it) (a temporary file renamed: whole or not at all)
+  // the learn cache: every trade learnt or read this run, for the next (a rescan leaves it as the evening wrote it; a
+  // run that learnt and read nothing leaves it too: its empty file over the budget run's wiped the UK's, 18 Dec) (a
+  // temporary file renamed: whole or not at all)
+  if (lcOn && !rescan && lcHits + lcMiss > 0) {
     std::filesystem::create_directories(lcDir);
     const std::string tmp = lcPath + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     if (std::FILE* f = std::fopen(tmp.c_str(), "wb")) {
