@@ -789,6 +789,45 @@ static std::string fundedLaterCheck() {
   return placed + out + "\n";
 }
 
+// A market the newest split gives nothing, its money a tiny leftover from an older split (US, 18 Dec: a weight of 2.4e-129
+// times the whole): the check takes its money to 0, and never watches its kept-apart (unfunded) orders, whose amount is
+// the scan's judging one, not this market's money.
+static std::string unfundedCheck() {
+  at("Europe/London", 7, 45);
+  FakeBroker b;
+  const fs::path st = dir / "holds-UK-unfunded.json";
+  ojson d = order("DDD", 100, 99, nullptr, 2, 1000, 20000);
+  d["bracketStop"] = 92;
+  ojson bk = book("uk", 2, 3, ojson::array());
+  bk["budget"] = {{"total", 0.0}};
+  bk["unfunded"] = ojson::array({d});
+  const std::string placed = run(b, "UK", "place", st, bk);
+  ojson s0 = state(st);
+  s0["money"] = 1.3e-124;  // the leftover an older split's weight left in the market's money
+  save(st, s0);
+  b.bars5["DDD"] = {{100.0, 100.5, 99.8, 100.0}};
+  at("Europe/London", 11, 0);
+  bridge::Holds hd(b, "UK", "protect", st, 5000, TODAY);
+  hd.setRescan([&](const auto& bars, const auto&) {
+    return bars.count("DDD") ? ojson{{"orders", ojson::array({{{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}} : ojson{{"orders", ojson::array()}};
+  });
+  std::string out = hd.run(ojson::parse(bk.dump()));
+  for (const auto& l : hd.lines()) out += "\n  " + l;
+  const ojson s1 = state(st);
+  check(s1.value("money", -1.0) == 0 && contains(out, "the market's money from the newest split: 0"), "a tiny leftover taken to 0: " + out);
+  check(!contains(out, "more share") && !s1["plans"].contains("DDD"), "a kept-apart order never watched: " + out);
+  check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY"; }).empty(), "nothing bought: " + out);
+  // money from the market's own book while the share is still only kept apart: still not watched
+  ojson withMoney = bk;
+  withMoney["budget"] = {{"total", 5000.0}};
+  at("Europe/London", 11, 5);
+  bridge::Holds h2(b, "UK", "protect", st, 5000, TODAY);
+  std::string again = h2.run(ojson::parse(withMoney.dump()));
+  for (const auto& l : h2.lines()) again += "\n  " + l;
+  check(!contains(again, "more share") && !state(st)["plans"].contains("DDD"), "kept apart with money: still not watched: " + again);
+  return placed + out + "\n" + again + "\n";
+}
+
 int main() {
   TODAY = std::format("{:%F}", floor<days>(system_clock::now()));
   dir = fs::temp_directory_path() / ("holds-check-" + std::to_string(::getpid()));
@@ -815,6 +854,7 @@ int main() {
   show(openingCheck(), "a share's opening: its stop kept down by its learnt drop until its opening's noise is over, then back at its level; again before each open; OK");
   show(refreshTablesCheck(), "a scan during the session: its learnt openings refresh the plans at the next check (nothing else, an older book's dip tables dropped), the buy at the rescan's limit; a share it no longer lists not bought, bought again when listed again; OK");
   show(fundedLaterCheck(), "a market given money during the session: its money from the newest split at the next check, its book's shares watched, the rescan buys; OK");
+  show(unfundedCheck(), "a market the newest split gives nothing: a tiny leftover of money taken to 0, its kept-apart orders never watched or bought; OK");
   show(rescanCheck(), "the 5-minute rescan: its book is the book now: a held position's new bracket, a dropped one sold; a buy working at each new limit with its stop, moved with it, cancelled when dropped; nothing without an answer or near the close; OK");
   show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");
