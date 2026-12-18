@@ -244,6 +244,8 @@ const PARAMS = {
   hold: 'Held at most (sessions)', minvalue: 'Least traded value a day', mcesl: 'Tail penalty (expected shortfall)', stopslip: 'Stop slip (daily volatilities)',
   tradewindow: 'Learnt on (sessions)', staleopen: 'Days without a known open left out', mcpaths: 'Simulated futures', mcwindow: 'Futures drawn from (sessions)',
   mcblock: 'Block of real days', mcnnstep: 'Network learns every (sessions)', mcnndrift: 'Network relearns when worse by', mcseed: 'Random seed', warmup: 'History needed (sessions)',
+  dayentry: 'Buys during the day (learnt; 0: the opening auction only)', learnsize: 'Trades learnt at an order of (learnt; 0: the slot\'s)',
+  auctionpart: 'Auction fill at most (part of the opening 5-minute bar)',
 };
 const code = (x) => x.split(':').pop().replace(' ', '.');
 function renderParams(markets, ticker) {

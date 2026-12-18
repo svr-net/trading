@@ -16,6 +16,11 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **Each trade's buy and bracket:** its buy limit (in the opening auction or all day), take-profit and stop are learnt
   on its own share's last 250 sessions, replayed after the trade's round-trip costs; an order is placed only when that
   pays; the all-day order is the engine's choice per share where its own history pays.
+- **Each market's own settings (`live.learn` in `config/markets.json`):** the settings a market lists (buying during the
+  day or only in the opening auction, `dayentry`; the order size its trades are learnt at, `learnsize`) are learnt per
+  market: every combination is run and replayed at each scan and chosen walk-forward on the market's own replayed record,
+  each day the one whose year before was best, so they move with its results. Every market's auction fills are judged at
+  most 20% of the opening 5-minute bar (`auctionpart`, not learnt: the yardstick every combination is judged by).
 - **Held up to 2 sessions (`hold`), each trade its own period:** learnt with its buy and bracket (1 or 2 sessions,
   scored per session held); the bracket is fixed at the buy and, held overnight, always has a stop; it works at IBKR from the
   fill (good till cancelled, kept working by the bridge's checks); the trade sells at the take-profit, the stop, or the
@@ -29,9 +34,13 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the
-  learner's grid sums are one fused, branch-free sweep. The scan runs its engines (one per book size, then the final
-  sizes) as actors of their own, at once as the memory allows, the CPU's threads shared out among them
-  (`OFM_THREADS`).
+  learner's grid sums are one fused, branch-free sweep. In the 5-minute checks the learners are virtual actors: a
+  share's state (its window's sums over the sessions the day so far cannot change) is kept in the session's folder
+  under the fingerprint of all it read, so each check after the session's first adds only the last sessions, with the
+  same numbers; a check reads none of the learn cache and the bridge reads the evening's bars once a session (a check:
+  about 114 ms of engine time to 14 ms in the UK; a replayed fortnight 143 s to 40 s, the same days and fills).
+  The scan runs its engines (one per book size, then the final sizes) as actors of their own, at once as the memory
+  allows, the CPU's threads shared out among them (`OFM_THREADS`).
 - **Back ends (`backends/*.cpp`):** `serial` (one thread) and `threads` (the default) give identical results.
 - **No look-ahead by construction:** the model sees the market through a `View` that ends at the close it decides on.
 

@@ -477,7 +477,7 @@ bool edgeShown(const Record& r, double tMin, std::string* why = nullptr) {
   const std::size_t k = std::min<std::size_t>(120, n);
   for (std::size_t i = n - k; i < n; ++i) mr += v[i];
   mr = k ? mr / double(k) : 0.0;
-  if (why) *why = f("t %.2f", t) + f(", the last %zu days ", k) + f("%+.1f%% a year", 100 * 252 * mr);
+  if (why) *why = f("t %.2f", t) + ", the last " + std::to_string(k) + " days " + f("%+.1f%% a year", 100 * 252 * mr);
   return n >= 60 && t >= tMin && mr > 0;
 }
 
@@ -504,8 +504,9 @@ struct Choice {
   int next = 0;
 };
 
-// Walk-forward: each day the k with the best shrunk mean over the window before it (the most trades before `least` days).
-Choice choose(const std::map<int, Record>& series, std::size_t window = 250, std::size_t least = 60) {
+// Walk-forward: each day the k with the best shrunk mean over the window before it; before `least` days, `start` (no
+// start given: the last k, the most trades).
+Choice choose(const std::map<int, Record>& series, std::size_t window = 250, std::size_t least = 60, std::optional<int> start = std::nullopt) {
   Choice c;
   std::vector<int> ks;
   for (const auto& [k, r] : series) ks.push_back(k);
@@ -524,7 +525,7 @@ Choice choose(const std::map<int, Record>& series, std::size_t window = 250, std
   c.days.assign(common.begin(), common.end());
   const auto best = [&](std::size_t upto) {
     const std::size_t lo = upto > window ? upto - window : 0;
-    if (upto - lo < least) return ks.back();
+    if (upto - lo < least) return start && series.count(*start) ? *start : ks.back();
     int bk = ks.back();
     double bv = -1e300;
     for (auto it = ks.rbegin(); it != ks.rend(); ++it) {  // ties to the most trades (Python's max over reversed ks)
@@ -736,6 +737,37 @@ std::vector<std::string> checksArgs(const std::vector<std::string>& engine, cons
   return a;
 }
 
+// A market's learnt settings (its live.learn: {"dayentry": [0, 1], "learnsize": [1024, 2048, 4096]}): every combination of
+// their values, each its label ("dayentry=0,learnsize=2048") and its --param overrides (after the live params, so
+// they win); no learn: one, the live params alone. Not auctionpart (the fills every combination is judged by), at
+// most 8 combinations (each a budget run and a replay every scan).
+struct Variant {
+  std::string label;              // its settings, said (none: the live params alone)
+  std::vector<std::string> args;  // its --param overrides
+  ojson params = ojson::object();
+};
+std::vector<Variant> learnVariants(const ojson& live, const std::string& market) {
+  std::vector<Variant> variants{Variant{}};
+  if (!live.contains("learn")) return variants;
+  if (!live["learn"].is_object()) die(market + ": bad learn");
+  for (auto it = live["learn"].begin(); it != live["learn"].end(); ++it) {
+    if (!std::regex_match(it.key(), std::regex("^[a-z][a-z0-9_]{0,30}$")) || it.key() == "auctionpart" || !it.value().is_array() || it.value().empty()) die(market + ": bad learn");
+    std::vector<Variant> next;
+    for (const auto& v : variants)
+      for (const auto& x : it.value()) {
+        if (!x.is_number()) die(market + ": bad learn");
+        Variant w = v;
+        w.label += (w.label.empty() ? "" : ",") + it.key() + "=" + g(x.get<double>());
+        w.args.push_back("--param"), w.args.push_back(it.key() + "=" + g(x.get<double>()));
+        w.params[it.key()] = x.get<double>();
+        next.push_back(w);
+      }
+    variants = next;
+  }
+  if (variants.size() > 8) die(market + ": learn: " + std::to_string(variants.size()) + " combinations (at most 8: each a budget run and a replay every scan)");
+  return variants;
+}
+
 int cmdRun(const std::vector<std::string>& args) {
   std::vector<std::string> mine, model;
   bool after = false;
@@ -781,6 +813,12 @@ int cmdRun(const std::vector<std::string>& args) {
     }
   std::vector<std::string> argsM = model;
   for (const auto& x : s.value("args", ojson::array())) argsM.push_back(x.get<std::string>());
+  // live.learn: the settings a market learns for itself, each with its candidate values ({"dayentry": [0, 1], "learnsize":
+  // [1024, 2048, 4096]}): every combination run (a budget run each, replayed as the others) and chosen walk-forward with the number
+  // of trades, each day the one whose year before was best (its replay's shrunk mean), the live book the chosen one's. So
+  // every market has its own settings, chosen again every scan on its own record. Not auctionpart: the replay's fills
+  // (the yardstick every combination is judged by) stay the live params'.
+  const std::vector<Variant> variants = learnVariants(s, market);
   fs::create_directories("report");
   ojson index{{"market", market}, {"strategies", ojson::array()}};
   const auto entry = [&](const ojson& extra) {
@@ -811,6 +849,25 @@ int cmdRun(const std::vector<std::string>& args) {
   std::sort(slots.begin(), slots.end());
   slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
   if (total <= 0 || slots.empty()) die(market + ": a bad budget");
+  // the candidates: every number of trades with every learnt combination; each one's files by its id (the number of
+  // trades alone without learn: as before)
+  struct Cand {
+    int k;
+    std::size_t v;
+    std::string id, label;
+  };
+  std::vector<Cand> cands;
+  for (int k : slots)
+    for (std::size_t v = 0; v < variants.size(); ++v) {
+      const std::string id = variants.size() > 1 ? std::to_string(k) + "v" + std::to_string(v) : std::to_string(k);
+      const std::string label = variants.size() > 1 ? (slots.size() > 1 ? std::to_string(k) + " trades, " : std::string()) + variants[v].label : std::to_string(k);
+      cands.push_back({k, v, id, label});
+    }
+  const auto argsOf = [&](const Cand& c) {  // a candidate's engine arguments: the live ones, then its learnt settings
+    std::vector<std::string> a = argsM;
+    a.insert(a.end(), variants[c.v].args.begin(), variants[c.v].args.end());
+    return a;
+  };
   fs::create_directories("data/budget");
   const ojson acc = config.value("account", ojson::object());
   double daily = std::max(0.0, acc.value("daily_max", 0.0) - acc.value("reserve", 0.0));
@@ -848,7 +905,6 @@ int cmdRun(const std::vector<std::string>& args) {
                 << "): an equal part among the " << config["markets"].size() << " markets\n";
     }
   }
-  const std::vector<std::string> finalArgs = argsM;
   // The runs the memory allows at once (a large market's run holds about 1 GB per million share-days).
   std::size_t rows = 0;
   const auto c = std::find(model.begin(), model.end(), "--csv");
@@ -874,43 +930,45 @@ int cmdRun(const std::vector<std::string>& args) {
   const std::size_t cores = std::max(1u, std::thread::hardware_concurrency());
   const auto widthOf = [&](std::size_t n) { return avail > 0 ? std::max<std::size_t>(1, std::min<std::size_t>(n, std::size_t(0.7 * avail / per))) : n; };
   const auto threadsOf = [&](std::size_t running) { return std::to_string(std::max<std::size_t>(1, cores / std::max<std::size_t>(1, running))); };
-  const std::size_t width = widthOf(slots.size());
-  std::cout << "strategies: " << market << ": " << slots.size() << " budget runs, " << width << " at a time (" << rows << " share-days, " << f("%.1f", avail / 1073741824.0) << " GB free, "
+  const std::size_t width = widthOf(cands.size());
+  std::cout << "strategies: " << market << ": " << cands.size() << " budget runs, " << width << " at a time (" << rows << " share-days, " << f("%.1f", avail / 1073741824.0) << " GB free, "
             << cores << " threads)\n";
   std::cout.flush();
   {
     std::vector<std::pair<int, Proc>> running;
     std::size_t next = 0;
-    while (next < slots.size() || !running.empty()) {
-      while (next < slots.size() && running.size() < width) {
-        const int k = slots[next++];
+    while (next < cands.size() || !running.empty()) {
+      while (next < cands.size() && running.size() < width) {
+        const int ci = int(next);
+        const Cand& cd = cands[next++];
         auto env = senv;
-        env["X_NPICK"] = std::to_string(k), env["X_TRADELOG"] = "data/budget/trades-" + std::to_string(k) + ".csv";
-        env["OFM_THREADS"] = threadsOf(std::min(width, slots.size()));
+        env["X_NPICK"] = std::to_string(cd.k), env["X_TRADELOG"] = "data/budget/trades-" + cd.id + ".csv";
+        env["OFM_THREADS"] = threadsOf(std::min(width, cands.size()));
         std::vector<std::string> cmd = engine;
-        const auto wa = withCapital(argsM, twoFigures(total / k), std::to_string(k));
+        const auto wa = withCapital(argsOf(cd), twoFigures(total / cd.k), cd.id);
         cmd.insert(cmd.end(), wa.begin(), wa.end());
         if (learnt) cmd.push_back("--money"), cmd.push_back(g(total));
-        for (const char* x : {"--json", "--orders"}) cmd.push_back(x), cmd.push_back(std::string("data/budget/") + (x[2] == 'j' ? "report-" : "orders-") + std::to_string(k) + ".json");
+        for (const char* x : {"--json", "--orders"}) cmd.push_back(x), cmd.push_back(std::string("data/budget/") + (x[2] == 'j' ? "report-" : "orders-") + cd.id + ".json");
         if (replayOn) {  // each evening's book, for the replay
-          const std::string bk = "data/budget/books-" + std::to_string(k);
+          const std::string bk = "data/budget/books-" + cd.id;
           fs::remove_all(bk), cmd.push_back("--books"), cmd.push_back(bk);
         }
-        running.emplace_back(k, spawn(cmd, env, "data/budget/report-" + std::to_string(k) + ".txt"));
+        running.emplace_back(ci, spawn(cmd, env, "data/budget/report-" + cd.id + ".txt"));
       }
-      const auto [k, p] = running.front();
+      const auto [ci, p] = running.front();
       running.erase(running.begin());
       const int code = waitFor(p);
       if (code) {
-        std::cout << readFile("data/budget/report-" + std::to_string(k) + ".txt");
+        std::cout << readFile("data/budget/report-" + cands[std::size_t(ci)].id + ".txt");
         for (auto& r : running) kill(r.second.pid, SIGKILL), waitFor(r.second);
-        die("the live strategy " + s["name"].get<std::string>() + " with " + std::to_string(k) + " trades failed (" + std::to_string(code) + ")");
+        die("the live strategy " + s["name"].get<std::string>() + " with " + cands[std::size_t(ci)].label + " failed (" + std::to_string(code) + ")");
       }
     }
   }
+  // the candidates' records, by their place in cands (the walk-forward choice's keys: ties to the last, the most trades)
   std::map<int, Record> series;
   std::map<int, std::size_t> replayed;  // the days each run's record took from the replay
-  for (int k : slots) series[k] = daysOf("data/budget/trades-" + std::to_string(k) + ".csv.days");
+  for (std::size_t ci = 0; ci < cands.size(); ++ci) series[int(ci)] = daysOf("data/budget/trades-" + cands[ci].id + ".csv.days");
   const std::map<int, Record> engineOwn = series;  // the engine's own backtest, shown beside the replay
   if (replayOn) {  // the replays (each a process; a failed one leaves the engine's record, said)
     // The live system: the evening's book placed by the bridge's own code, and its 5-minute checks run as the bridge
@@ -927,12 +985,13 @@ int cmdRun(const std::vector<std::string>& args) {
     const char* lcDir = std::getenv("OFM_LEARN_CACHE");
     const std::size_t blocks = std::max(1u, std::thread::hardware_concurrency());
     std::vector<std::tuple<int, std::size_t, Proc>> rp;
-    for (int k : slots) {
-      const std::string K = std::to_string(k);
+    for (std::size_t ci = 0; ci < cands.size(); ++ci) {
+      const int k = int(ci);
+      const std::string K = cands[ci].id;
       // the checks' engine arguments: the budget run's, its files' paths absolute (the checks run in their own folders)
-      std::vector<std::string> ra = withCapital(argsM, twoFigures(total / k), K);
+      std::vector<std::string> ra = withCapital(argsOf(cands[ci]), twoFigures(total / cands[ci].k), K);
       if (learnt) ra.push_back("--money"), ra.push_back(g(total));
-      ra.push_back("--slots"), ra.push_back(K);  // as the run's (its X_NPICK), as the live checks' (writeRescan)
+      ra.push_back("--slots"), ra.push_back(std::to_string(cands[ci].k));  // as the run's (its X_NPICK), as the live checks' (writeRescan)
       ra = checksArgs(engine, ra);
       for (std::size_t q = 0; q + 1 < ra.size(); ++q)
         if (ra[q] == "--csv") ra.erase(ra.begin() + long(q), ra.begin() + long(q) + 2), --q;
@@ -944,7 +1003,7 @@ int cmdRun(const std::vector<std::string>& args) {
       for (std::size_t bl = 0; bl * inBlock < sessions.size(); ++bl) {
         const std::string B = K + "-" + std::to_string(bl);
         std::vector<std::string> cmd{replayBin, "--market", market, "--books", "data/budget/books-" + K, "--intraday", intraday, "--csv", csvPath,
-                                     "--capital", g(learnt ? total : twoFigures(total / k)), "--slots", learnt ? "1" : K, "--from", sessions[bl * inBlock],
+                                     "--capital", g(learnt ? total : twoFigures(total / cands[ci].k)), "--slots", learnt ? "1" : std::to_string(cands[ci].k), "--from", sessions[bl * inBlock],
                                      "--to", sessions[std::min(sessions.size(), (bl + 1) * inBlock) - 1], "--out", "data/budget/replay-" + B + ".csv"};
         if (lcDir) cmd.insert(cmd.end(), {"--rescan", "data/budget/rescan-args-" + K + ".json", "--learn-cache", lcDir});
         if (replayPart < 1) cmd.insert(cmd.end(), {"--participation", g(replayPart)});
@@ -954,9 +1013,9 @@ int cmdRun(const std::vector<std::string>& args) {
     std::map<int, std::string> merged;  // each run's replay, its blocks' days together
     std::set<int> failed;
     for (auto& [k, bl, p] : rp) {
-      const std::string B = std::to_string(k) + "-" + std::to_string(bl);
+      const std::string B = cands[std::size_t(k)].id + "-" + std::to_string(bl);
       if (const int code = waitFor(p)) {
-        std::cout << "budget:   " << k << " trades: a block of the replay failed (" << code << "): the engine's own record\n" << readFile("data/budget/replay-" + B + ".txt");
+        std::cout << "budget:   " << cands[std::size_t(k)].label << (variants.size() > 1 ? "" : " trades") << ": a block of the replay failed (" << code << "): the engine's own record\n" << readFile("data/budget/replay-" + B + ".txt");
         failed.insert(k);
         continue;
       }
@@ -965,18 +1024,28 @@ int cmdRun(const std::vector<std::string>& args) {
       std::getline(in, line);
       while (std::getline(in, line)) merged[k] += line + "\n";
     }
-    for (int k : slots) {
+    for (std::size_t ci = 0; ci < cands.size(); ++ci) {
+      const int k = int(ci);
       if (failed.count(k)) continue;
-      const std::string K = std::to_string(k);
+      const std::string K = cands[ci].id;
       writeFile("data/budget/replay-" + K + ".csv", "date,ret,bars\n" + merged[k]);
       series[k] = withReplay(series[k], "data/budget/replay-" + K + ".csv", replayed[k]);
-      std::cout << "budget:   " << k << " trades: the replay with the 5-minute checks (the bridge's own code, the engine's rescan every 5 minutes), "
+      std::cout << "budget:   " << cands[ci].label << (variants.size() > 1 ? "" : " trades") << ": the replay with the 5-minute checks (the bridge's own code, the engine's rescan every 5 minutes), "
                 << replayed[k] << " sessions, in " << blocks << " blocks at once" << (lcDir ? "" : " (no learn cache: without the checks)") << "\n";
     }
   }
-  Choice ch = choose(series);
+  // before a record (the first 60 days), the most trades with the market's first listed combination (each market's
+  // list starts with its settings before: the scan's own choice decides only once its records do; the last listed,
+  // the day entries in the UK's first scan, 18 Dec, had the replay's record +5.4% a year where the first had +10.2%)
+  int startC = 0;
+  for (std::size_t ci = 0; ci < cands.size(); ++ci)
+    if (cands[ci].k == slots.back() && cands[ci].v == 0) startC = int(ci);
+  Choice ch = choose(series, 250, 60, startC);
   const auto& days = ch.days;
-  int nxt = ch.next;
+  const Cand chosenC = cands[std::size_t(ch.next)];  // the candidate chosen for the next session: its trades, its settings
+  const Variant& chosenV = variants[chosenC.v];
+  int nxt = chosenC.k;
+  std::vector<std::string> finalArgs = argsOf(chosenC);  // the final run's and the live checks' arguments: the chosen settings
   const double runTotal = total;
   // the last year's daily results of the choice, after costs (the split's record): the engine's own walk-forward
   // results alone (no paper-account days)
@@ -1072,21 +1141,28 @@ int cmdRun(const std::vector<std::string>& args) {
       share = std::min({share, own + freeRoom / double(growers), std::max(0.0, 1.0 - others)});
     }
     total = daily * share * rates.at(mcur);
+    // less than one order is no money (the split's leftovers, 3e-08 of a share, made a final run at nothing: it learnt
+    // nothing and wrote its empty learn cache over the budget run's, the same configuration's)
+    if (total < MIN_ORDER) total = 0.0, share = 0.0;
   }
   std::vector<std::string> lines;
   {
     std::string each;
     for (std::size_t i = 0; i < slots.size(); ++i) each += (i ? ", " : "") + std::to_string(slots[i]) + ": " + thousands(runTotal / slots[i]);
-    lines.push_back("budget: " + market + " " + thousands(runTotal) + " a day run over k trades (each " + each + "); each day the k whose year before was best (walk-forward)");
+    lines.push_back("budget: " + market + " " + thousands(runTotal) + " a day run over k trades (each " + each + ")" +
+                    (variants.size() > 1 ? " and " + std::to_string(variants.size()) + " combinations of its learnt settings" : std::string()) +
+                    "; each day the one whose year before was best (walk-forward)");
   }
   ojson annual = ojson::object(), chosen = ojson::object();
-  for (int k : slots) {
+  for (std::size_t ci = 0; ci < cands.size(); ++ci) {
+    const int k = int(ci);
     std::vector<double> x;
     for (const auto& d : days) x.push_back(series[k][d]);
     const auto [an, sh] = stats(x);
     const long cnt = std::count(ch.picks.begin(), ch.picks.end(), k);
-    char line[256];
-    std::snprintf(line, sizeof line, "budget:   %2d trades of %s: %+.1f%% a year, Sharpe %.2f; chosen on %ld of %zu days", k, thousands(runTotal / k).c_str(), 100 * an, sh, cnt, days.size());
+    char line[320];
+    std::snprintf(line, sizeof line, "budget:   %2d trades of %s%s: %+.1f%% a year, Sharpe %.2f; chosen on %ld of %zu days", cands[ci].k, thousands(runTotal / cands[ci].k).c_str(),
+                  variants.size() > 1 ? (", " + variants[cands[ci].v].label).c_str() : "", 100 * an, sh, cnt, days.size());
     lines.push_back(line);
     if (replayOn) {
       std::vector<double> e;
@@ -1097,8 +1173,9 @@ int cmdRun(const std::vector<std::string>& args) {
       lines.push_back("budget:      the replay (the bridge's own code on the 5-minute bars, its 5-minute checks too) on " + std::to_string(replayed[k]) + " of its sessions" +
                       (replayed[k] ? "; the engine's own record on the days without bars" : ": no 5-minute bars, the engine's own record") + own);
     }
-    annual[std::to_string(k)] = an, chosen[std::to_string(k)] = cnt;
+    annual[cands[ci].label] = an, chosen[cands[ci].label] = cnt;
   }
+  if (variants.size() > 1) lines.push_back("budget:   learnt settings for the next session: " + chosenV.label);
   const auto [aAll, shAll] = stats(ch.meta);
   {
     const std::size_t h = ch.meta.size() / 2;
@@ -1109,7 +1186,7 @@ int cmdRun(const std::vector<std::string>& args) {
     lines.push_back(line);
   }
   std::map<int, std::map<std::string, std::vector<double>>> orders;
-  for (int k : slots) orders[k] = ordersOf("data/budget/trades-" + std::to_string(k) + ".csv");
+  for (std::size_t ci = 0; ci < cands.size(); ++ci) orders[int(ci)] = ordersOf("data/budget/trades-" + cands[ci].id + ".csv");
   const auto [ed, ey, opd, fr] = expectedOf(days, ch.picks, orders);
   const std::size_t y0 = days.size() > 252 ? days.size() - 252 : 0;
   const auto [ed1, ey1, opd1, fr1] = expectedOf(std::vector<std::string>(days.begin() + long(y0), days.end()), std::vector<int>(ch.picks.begin() + long(y0), ch.picks.end()), orders);
@@ -1227,7 +1304,7 @@ int cmdRun(const std::vector<std::string>& args) {
       writeRescan(checksArgs(engine, ra), "data/budget/net-" + Kb + ".bin", nxt);
     }
   }
-  const std::string K = std::to_string(nxt);  // the run whose orders are the book (its files)
+  const std::string K = money > 0 ? std::to_string(nxt) : chosenC.id;  // the run whose orders are the book (its files)
   // the book's number of orders: the run's count, or the one the engine learnt for the next session
   int trades = nxt;
   if (ojson fb; learnt && money > 0 && tryOJson("data/budget/orders-" + K + ".json", fb)) trades = std::max(1, fb.value("slots", nxt));
@@ -1342,7 +1419,7 @@ int cmdRun(const std::vector<std::string>& args) {
   writeFile("report/budget.json", ojson{{"market", market}, {"date", days.empty() ? "" : days.back()}, {"score", score}, {"share", share}, {"allocation", al}, {"record", rec},
                                         {"total", total}, {"currency", mcur}, {"slots", slotsJ},
                                         {"next", trades}, {"amount", total / trades}, {"chosen", chosen}, {"annual", annual}, {"auto", {{"annual", aAll}, {"sharpe", shAll}}},
-                                        {"expected", expectedJ}}
+                                        {"expected", expectedJ}, {"learnt", variants.size() > 1 ? ojson{{"settings", chosenV.label}, {"params", chosenV.params}} : ojson()}}
                                       .dump(1));
   ojson rj;
   if (tryOJson("report/ofm.json", rj)) {  // the page's report carries the expected return, the budget and the edge
@@ -1355,9 +1432,13 @@ int cmdRun(const std::vector<std::string>& args) {
     if (book.contains("unfunded")) rj["unfunded"] = deskOrders(report, book["unfunded"], money);  // the page funds them as the bridge does
     writeFile("report/ofm.json", rj.dump());
   }
-  std::cout << "strategies: " << market << " live " << s["name"].get<std::string>() << " (budget " << g(total) << ", " << trades << " trades of " << g(total / trades) << "): " << describe << "\n";
+  std::cout << "strategies: " << market << " live " << s["name"].get<std::string>() << " (budget " << g(total) << ", " << trades << " trades of " << g(total / trades) << "): " << describe << (variants.size() > 1 ? ", learnt: " + chosenV.label : std::string()) << "\n";
   std::cout << readFile("report/ofm.txt");
-  index["strategies"].push_back(entry({{"budget", {{"total", total}, {"trades", trades}, {"amount", total / trades}}}}));
+  {
+    ojson ps = s.value("params", ojson::object());  // the live params with the settings learnt for the next session
+    for (auto it = chosenV.params.begin(); it != chosenV.params.end(); ++it) ps[it.key()] = it.value();
+    index["strategies"].push_back(entry({{"budget", {{"total", total}, {"trades", trades}, {"amount", total / trades}}}, {"params", ps}}));
+  }
   writeFile("report/strategies.json", index.dump(1));
   return 0;
 }
@@ -2038,11 +2119,21 @@ int cmdTest() {
       check(edgeShown(steady, 1.0, &why) && !edgeShown(faded, 1.0) && !edgeShown(flat, 1.0) && !edgeShown(Record{{"2026-01-01", 0.01}}, 1.0),
             "money only on a record's edge (" + why + "), none once it has gone or without one");
     }
+    {  // each market's learnt settings: every combination, the later setting fastest; none without learn
+      const auto none = learnVariants(ojson::parse(R"({"params": {"hold": 2}})"), "T");
+      const auto vs = learnVariants(ojson::parse(R"({"params": {"hold": 2}, "learn": {"dayentry": [0, 1], "learnsize": [0, 2048]}})"), "T");
+      std::string labels;
+      for (const auto& v : vs) labels += (labels.empty() ? "" : "; ") + v.label;
+      check(none.size() == 1 && none[0].label.empty() && none[0].args.empty() && vs.size() == 4 &&
+                labels == "dayentry=0,learnsize=0; dayentry=0,learnsize=2048; dayentry=1,learnsize=0; dayentry=1,learnsize=2048" &&
+                vs[1].args == std::vector<std::string>{"--param", "dayentry=0", "--param", "learnsize=2048"} && vs[3].params.value("learnsize", 0.0) == 2048,
+            "a market's learnt settings: every combination (" + labels + ")");
+    }
     const Record r = recordOf(ojson::parse(R"({"2026-06-05": 0.01, "2026-06-08": null, "2026-06-09": -0.002})"));
     check(r.size() == 2 && r.at("2026-06-05") == 0.01 && !r.count("2026-06-08"), "a published record's day without a number left out");
   }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
-            << SPLIT_WINDOW << " sessions only; only the funded markets; the walk-forward choice; OK\n";
+            << SPLIT_WINDOW << " sessions only; only the funded markets; the walk-forward choice; each market's learnt settings, every combination; OK\n";
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
     const auto L = jsonLines(
         R"({"kind":"placed","date":"2026-11-20","market":"UK","orders":[{"ticker":"LSE:BBB"},{"ticker":"LSE:BT A"}]})"

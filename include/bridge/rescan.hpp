@@ -1,8 +1,10 @@
 // The engine's 5-minute rescan from the bridge: the evening scan's final run again (ofm_strategy --rescan), on the same
 // data and arguments (the store's learn-cache/<MARKET>/rescan, written by ofm_scan: args.json, the files it names,
-// net.bin), its learn cache (learn-cache/<MARKET>/*.bin), and its last day the session so far: each candidate's 5-minute
-// bars made one daily bar (the open, the high and low so far, the last close; which of the low and the high came
-// first).
+// net.bin), and its last day the session so far: each candidate's 5-minute bars made one daily bar (the open, the high
+// and low so far, the last close; which of the low and the high came first). A check learns only the session so far,
+// so the learn cache's files are not copied (the engine reads none of them in a check: their fingerprint is its
+// settings'); its learners are virtual actors whose state is kept in the session's folder (actors/: OFM_ACTORS), so
+// each check after the session's first adds only the sessions the day so far can change.
 #pragma once
 
 #include <fcntl.h>
@@ -11,12 +13,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -57,12 +62,50 @@ inline fs::path prepared(const std::string& market, const std::string& day) {
   if (fs::exists(dir / "ready")) return dir;
   fs::remove_all(dir);
   if (!copyOut("learn-cache/" + market + "/rescan", dir)) return {};
-  fs::create_directories(dir / "lc");
-  for (const auto& n : store::list("learn-cache/" + market))
-    if (n.size() > 4 && n.compare(n.size() - 4, 4, ".bin") == 0)
-      if (const auto body = store::get("learn-cache/" + market + "/" + n)) std::ofstream(dir / "lc" / n, std::ios::binary) << *body;
+  fs::create_directories(dir / "lc");  // the engine's learn cache: none read in a check (its settings' fingerprint only)
   std::ofstream(dir / "ready") << day;
   return dir;
+}
+
+// The evening's bars, each share's lines with their places in the file (read once a session, then kept: the market's
+// whole two years read at every check took most of the bridge's side of it); a few files kept, the oldest dropped.
+struct Evening {
+  fs::file_time_type at;
+  std::uintmax_t size = 0;
+  std::string header;
+  std::vector<std::string> cols;
+  std::map<std::string, std::vector<std::pair<std::size_t, std::string>>> rows;  // ticker: (its place, its line)
+};
+inline std::shared_ptr<const Evening> evening(const fs::path& file) {
+  static std::mutex mu;
+  static std::vector<std::pair<fs::path, std::shared_ptr<const Evening>>> kept;
+  std::error_code e1, e2;
+  const auto at = fs::last_write_time(file, e1);
+  const auto size = fs::file_size(file, e2);
+  if (e1 || e2) return nullptr;
+  std::lock_guard<std::mutex> lock(mu);
+  for (const auto& [f, ev] : kept)
+    if (f == file && ev->at == at && ev->size == size) return ev;
+  auto ev = std::make_shared<Evening>();
+  ev->at = at, ev->size = size;
+  std::ifstream in(file);
+  std::getline(in, ev->header);
+  std::istringstream hs(ev->header);
+  for (std::string c; std::getline(hs, c, ',');) ev->cols.push_back(c);
+  const std::size_t tcol = std::size_t(std::find(ev->cols.begin(), ev->cols.end(), "ticker") - ev->cols.begin());
+  std::size_t place = 0;
+  for (std::string line; std::getline(in, line); ++place) {
+    std::size_t a = 0;
+    for (std::size_t k = 0; k < tcol && a != std::string::npos; ++k)
+      if ((a = line.find(',', a)) != std::string::npos) ++a;
+    if (a == std::string::npos) continue;
+    const std::size_t z = line.find(',', a);
+    ev->rows[line.substr(a, z == std::string::npos ? std::string::npos : z - a)].emplace_back(place, std::move(line));
+  }
+  std::erase_if(kept, [&](const auto& k) { return k.first == file; });
+  kept.emplace_back(file, ev);
+  if (kept.size() > 4) kept.erase(kept.begin());
+  return ev;
 }
 
 // The session so far as a row of the engine's CSV, its columns as the header names them.
@@ -100,25 +143,18 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
   std::vector<std::string> args = nlohmann::json::parse(std::ifstream(dir / "args.json")).get<std::vector<std::string>>();
   const auto csv = std::find(args.begin(), args.end(), "--csv");
   if (csv == args.end() || csv + 1 == args.end()) return nullptr;
-  {  // the evening's bars of the shares checked (only theirs: the whole market's two years read at every check took most
-     // of its time) and the session so far
-    std::ifstream in(dir / *(csv + 1));
-    std::string header;
-    std::getline(in, header);
-    std::vector<std::string> cols;
-    std::istringstream hs(header);
-    for (std::string c; std::getline(hs, c, ',');) cols.push_back(c);
-    const std::size_t tcol = std::size_t(std::find(cols.begin(), cols.end(), "ticker") - cols.begin());
+  {  // the evening's bars of the shares checked (only theirs, in the file's order) and the session so far
+    const auto ev = evening(dir / *(csv + 1));
+    if (!ev) return nullptr;
+    const auto& cols = ev->cols;
+    std::vector<const std::pair<std::size_t, std::string>*> lines;
+    for (const auto& [tk, b] : bars)
+      if (const auto r = ev->rows.find(tk); r != ev->rows.end())
+        for (const auto& x : r->second) lines.push_back(&x);
+    std::sort(lines.begin(), lines.end(), [](const auto* x, const auto* y) { return x->first < y->first; });
     std::ofstream out(dir / "now.csv");
-    out << header << "\n";
-    for (std::string line; std::getline(in, line);) {
-      std::size_t a = 0;
-      for (std::size_t k = 0; k < tcol && a != std::string::npos; ++k)
-        if ((a = line.find(',', a)) != std::string::npos) ++a;
-      if (a == std::string::npos) continue;
-      const std::size_t z = line.find(',', a);
-      if (bars.count(line.substr(a, z == std::string::npos ? std::string::npos : z - a))) out << line << "\n";
-    }
+    out << ev->header << "\n";
+    for (const auto* x : lines) out << x->second << "\n";
     std::ofstream uni(dir / "now.txt");
     for (const auto& [tk, b] : bars)
       if (!b.empty()) {
@@ -138,6 +174,8 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
   std::vector<std::string> envs;
   for (char** e = environ; *e; ++e) envs.emplace_back(*e);
   envs.push_back("OFM_LEARN_CACHE=" + (dir / "lc").string());
+  fs::create_directories(dir / "actors");
+  envs.push_back("OFM_ACTORS=" + (dir / "actors").string());  // the learners' state, kept for the session's later checks
   std::vector<char*> envp;
   for (auto& e : envs) envp.push_back(e.data());
   envp.push_back(nullptr);
@@ -152,12 +190,14 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
   if (rc != 0) return nullptr;
   int status = 0;
   const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+  auto nap = std::chrono::microseconds(250);  // short at first (a check takes milliseconds now), longer while it runs
   while (waitpid(pid, &status, WNOHANG) == 0) {
     if (std::chrono::steady_clock::now() > until) {
       kill(pid, SIGKILL), waitpid(pid, &status, 0);
       return nullptr;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    std::this_thread::sleep_for(nap);
+    nap = std::min(nap * 2, std::chrono::microseconds(50000));
   }
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || !fs::exists(dir / "now.json")) return nullptr;
   try {

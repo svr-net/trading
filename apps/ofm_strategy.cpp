@@ -35,6 +35,7 @@
 // split), --trace each day's orders (the look-ahead check: a run on fewer days must give the same lines).
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cmath>
@@ -806,7 +807,9 @@ int main(int argc, char** argv) {
     char hx[32];
     std::snprintf(hx, sizeof hx, "%016llx", static_cast<unsigned long long>(lcGlobal));
     lcPath = std::string(lcDir) + "/tradelv-" + hx + ".bin";
-    if (std::FILE* f = std::fopen(lcPath.c_str(), "rb")) {
+    // a 5-minute check reads none of it: it learns only the session so far, a day the cache cannot hold (the UK's
+    // check: its 7 trades learnt, 0 read back), and loading the cache's 68,000 entries took most of the check's time
+    if (std::FILE* f = rescan ? nullptr : std::fopen(lcPath.c_str(), "rb")) {
       std::uint64_t ck;
       std::array<double, 9> cv;
       while (std::fread(&ck, sizeof ck, 1, f) == 1 && std::fread(cv.data(), sizeof(double), 9, f) == 9)
@@ -846,6 +849,57 @@ int main(int argc, char** argv) {
   const bool staleOpenLv = P["staleopen"] > 0;
   const double stopMax = P["stopmax"];
   const bool downside = P["downside"] > 0, recovery = P["recovery"] > 0, dayEntryOk = P["dayentry"] > 0;
+  // The learners as virtual actors in the 5-minute checks (OFM_ACTORS, a folder: the bridge gives each session its own).
+  // A check learns each candidate's trade again on the session so far, but of the ~250 sessions its learner replays
+  // only the last ones can change during the day: those whose holding periods reach today (holdN of them). The actor's
+  // state, the window's sums over every session before those, is kept in a file under the fingerprint of everything it
+  // read (the share's bars over its window, every parameter, the order size, the holding still allowed, the window's
+  // place), so each later check of the session activates the actor from it and adds only the last sessions, today's
+  // bar among them: the same sums, added in the same order, the same numbers. (A check is a fresh process each time: a
+  // virtual actor, its state passivated to the file between activations; the first check of a session writes it.)
+  const char* actorsDir = rescan && lcOn && std::getenv("OFM_ACTORS") && *std::getenv("OFM_ACTORS") ? std::getenv("OFM_ACTORS") : nullptr;
+  std::atomic<std::size_t> actorsRead{0}, actorsWritten{0};
+  const auto actorKey = [&](std::size_t t, std::size_t i, std::size_t holdFrom) {
+    std::uint64_t h = fnv(lcGlobal, "actor-1", 7);
+    const std::size_t par = t % 2;  // the folds alternate by the session's place
+    for (const std::size_t v : {holdFrom, holdN, tradeW, par}) h = fnv(h, &v, sizeof v);
+    const std::size_t q0 = t + 1 > tradeW + 2 ? t - tradeW - 2 : 0;
+    for (std::size_t q = q0; q < t; ++q) {  // today's bar left out: the state never reads it
+      const std::size_t x = q * N + i;
+      const double v[9] = {d.O[x], d.H[x], d.L[x], d.C[x], d.Cf[x], d.V[x], d.sigma[x], d.LF.empty() ? kNaN : d.LF[x], d.V5.empty() ? kNaN : d.V5[x]};
+      h = fnv(h, v, sizeof v);
+    }
+    h = fnv(h, d.days[q0].data(), d.days[q0].size());
+    return fnv(h, d.days[t - 1].data(), d.days[t - 1].size());
+  };
+  // the state's arrays, in turn (each its exact size: a file of other sizes is not this actor's)
+  const auto actorArrays = [](LvScratch& w) { return std::array<std::vector<double>*, 8>{&w.sm, &w.s2, &w.sd, &w.sn, &w.fc, &w.nh, &w.nw, &w.nw2}; };
+  const auto actorLoad = [&](const std::string& path, LvScratch& w) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    bool ok = true;
+    for (auto* v : actorArrays(w)) {
+      std::uint64_t n = 0;
+      ok = ok && std::fread(&n, sizeof n, 1, f) == 1 && n == v->size() && std::fread(v->data(), sizeof(double), v->size(), f) == v->size();
+    }
+    ok = ok && std::fgetc(f) == EOF;
+    std::fclose(f);
+    return ok;
+  };
+  const auto actorSave = [&](const std::string& path, LvScratch& w) {  // a temporary file renamed: whole or not at all
+    static std::atomic<unsigned> seq{0};
+    const std::string tmp = path + ".tmp" + std::to_string(::getpid()) + "-" + std::to_string(seq++);
+    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return;
+    bool ok = true;
+    for (auto* v : actorArrays(w)) {
+      const std::uint64_t n = v->size();
+      ok = ok && std::fwrite(&n, sizeof n, 1, f) == 1 && std::fwrite(v->data(), sizeof(double), v->size(), f) == v->size();
+    }
+    ok = std::fclose(f) == 0 && ok;
+    if (ok) std::rename(tmp.c_str(), path.c_str());
+    else std::remove(tmp.c_str());
+  };
   // holdFrom > 0: a position already held, judged from now: in it at each replayed session's start (its open, the
   // whole of it), its bracket from there, held at most holdFrom sessions; its buying cost is paid already and its
   // selling cost is paid whether it is sold now or later, so its expected return from now is the rescan's whole case
@@ -908,7 +962,18 @@ int main(int argc, char** argv) {
           }
         }
     };
-    for (std::size_t q = t + 1 - tradeW; q <= t; ++q) {
+    // the actor: its state read back (the sessions up to qBase already in the sums), or written once they are
+    std::size_t q1 = t + 1 - tradeW;
+    const std::size_t qBase = t - holdN;  // the last session whose holding periods all end before today
+    std::string actorPath;
+    if (actorsDir && qBase >= q1) {
+      char hx[40];
+      std::snprintf(hx, sizeof hx, "/%016llx.bin", static_cast<unsigned long long>(actorKey(t, i, holdFrom)));
+      actorPath = actorsDir + std::string(hx);
+      if (actorLoad(actorPath, w)) q1 = qBase + 1, actorPath.clear(), ++actorsRead;
+    }
+    for (std::size_t q = q1; q <= t; ++q) {
+      if (q == qBase + 1 && !actorPath.empty()) actorSave(actorPath, w), actorPath.clear(), ++actorsWritten;
       const double c = d.Cf[(q - 1) * N + i], s = d.sigma[(q - 1) * N + i];
       const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i];
       if (!(c > 0 && std::isfinite(s) && s > 0 && O > 0 && H > 0 && Lw > 0 && C > 0)) continue;
@@ -1922,7 +1987,10 @@ int main(int argc, char** argv) {
     f << "}\n";
   }
   }
-  if (lcOn && !rescan) {  // the learn cache: every trade learnt or read this run, for the next (a rescan leaves it as the evening wrote it) (a temporary file renamed: whole or not at all)
+  // the learn cache: every trade learnt or read this run, for the next (a rescan leaves it as the evening wrote it; a
+  // run that learnt and read nothing leaves it too: its empty file over the budget run's wiped the UK's, 18 Dec) (a
+  // temporary file renamed: whole or not at all)
+  if (lcOn && !rescan && lcHits + lcMiss > 0) {
     std::filesystem::create_directories(lcDir);
     const std::string tmp = lcPath + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     if (std::FILE* f = std::fopen(tmp.c_str(), "wb")) {
@@ -1946,6 +2014,9 @@ int main(int argc, char** argv) {
     }
     std::printf("strategy: the per-trade learning: %zu read back from the learn cache, %zu learnt (%s)\n", lcHits, lcMiss, lcPath.c_str());
   }
+  if (rescan && lcOn)
+    std::printf("strategy: the check's per-trade learning: %zu read back from the learn cache, %zu learnt; its learners' actors: %zu read back, %zu written\n", lcHits, lcMiss,
+                std::size_t(actorsRead), std::size_t(actorsWritten));
   if (!o.ordersOut.empty()) {
     writeBook(B, L, o.ordersOut);
     std::printf("strategy: the watchlist: %zu shares after the target expected to gain after their costs\n", B.watch.size());
