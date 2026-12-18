@@ -56,8 +56,9 @@ seconds the bridge does whichever of the day's steps is due and not yet done:
 - **hold-protect** (every 5 minutes through the session): a buy-back filled after a stop becomes a
   position with its own stop and buy-back at once;
 - **close** and **hold-close** (UK 16:20, `AUTO_<MARKET>_CLOSE`; retried): the day's own orders
-  closed, and the book's positions offered in the closing auction (sold at any price on their last
-  day; where the exchange takes no LOC or MOC, a day limit instead);
+  closed, and the book's positions sold at market on their last day (before that, with an exit
+  level, offered at it by a day limit). No closing-auction order: sent to the exchange, IBKR refused
+  every one (387); through smart routing they were taken but never filled (LSE, 17-18 Dec);
 - **flat** (30 minutes after the close): none of the model's shares held outside the book, or the
   step fails;
 - **report** (UK 16:45, `AUTO_<MARKET>_REPORT`): the day's fills into the history.
@@ -119,8 +120,8 @@ auction samples stay empty and the bars are refused.
   GBP 5. The per-trade learning is before costs, so a change of pricing needs no relearning.
 - **The orders as the backtest trades them:** each buy good only through the opening auction, its stop
   a good-till-cancelled stop sell at the Parabolic SAR level, moved each morning; its buy-back coupled
-  to the stop (a buy stop over the level the stop sold at); sold in the closing auction on its last day
-  or when the strategy drops it.
+  to the stop (a buy stop over the level the stop sold at); sold at market before the close on its
+  last day, or when the strategy drops it.
 - **Price units:** before placing, each order's price is checked against IBKR's close (its daily
   bars with the exchange's data, else its free delayed quote); an order whose units cannot be
   confirmed is skipped, never sent.

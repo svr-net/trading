@@ -62,7 +62,7 @@ Ord ordOf(const ::Contract& c, const ::Order& o, const ::OrderState* st) {
   Ord r;
   r.orderId = int(o.orderId), r.permId = o.permId, r.parentId = int(o.parentId), r.share = shareOf(c), r.action = o.action, r.type = o.orderType;
   r.qty = num(o.totalQuantity), r.limit = fin(o.lmtPrice), r.aux = fin(o.auxPrice), r.trailPercent = fin(o.trailingPercent), r.trailStop = fin(o.trailStopPrice);
-  r.ref = o.orderRef, r.tif = o.tif, r.goodTill = o.goodTillDate, r.status = st ? st->status : "", r.filled = 0, r.remaining = num(o.totalQuantity);
+  r.ref = o.orderRef, r.tif = o.tif, r.goodTill = o.goodTillDate, r.ocaGroup = o.ocaGroup, r.status = st ? st->status : "", r.filled = 0, r.remaining = num(o.totalQuantity);
   return r;
 }
 

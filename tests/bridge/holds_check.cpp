@@ -89,9 +89,13 @@ static std::string holdBook() {
   b.fill(buy, 990, 100.0);
   at("Europe/London", 16, 30);
   const std::string closed = run(b, "UK", "close", st, ojson());
-  const auto locs = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && t.order.type == "LOC"; });  // its stop: a sell too
-  T* sell = locs.empty() ? nullptr : locs[0];
-  check(sell && sell->order.type == "LOC" && sell->order.limit == 101.5 && sell->order.qty == 990, closed);
+  const auto closing = [](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && t.order.ref.ends_with("-close"); };  // its bracket: sells too
+  const auto offers = b.where(closing);
+  T* sell = offers.empty() ? nullptr : offers[0];
+  // offered at its exit level for the rest of the day: a day limit, no closing-auction order (none ever sold, 11-18 Dec)
+  check(offers.size() == 1 && sell->order.type == "LMT" && sell->order.tif == "DAY" && sell->order.limit == 101.5 && sell->order.qty == 990 &&
+            contains(closed, "at or above its exit level for the rest of the day"),
+        closed);
   ojson s = state(st);
   ojson& p = s["positions"]["XXX"];
   check(bridge::num(p, "entry") == 100 && bridge::num(p, "exitAbove") == 0.012 && bridge::num(p, "days") == 5 && bridge::num(p, "closes") == 1, p.dump());
@@ -99,9 +103,9 @@ static std::string holdBook() {
   p["closes"] = 4, p["offered"] = "2000-01-01";
   save(st, s);
   const std::string last = run(b, "UK", "close", st, ojson());
-  auto moc = b.where([](const T& t) { return t.share.symbol == "XXX" && t.order.action == "SELL" && t.order.type == "MOC"; });
-  check(moc.size() == 1 && moc[0]->order.qty == 990 && contains(last, "its last day (5)"), last);
-  moc[0]->status = "Cancelled";
+  auto sale = b.where([&](const T& t) { return closing(t) && t.order.type == "MKT"; });
+  check(sale.size() == 1 && sale[0]->order.qty == 990 && contains(last, "its last day (5)") && contains(last, "at market before the close"), last);
+  sale[0]->status = "Cancelled";
   s = state(st);
   s["positions"]["XXX"]["closes"] = 2, s["positions"]["XXX"]["offered"] = "2000-01-01";
   save(st, s);
@@ -164,7 +168,7 @@ static std::string bracketBook() {
 
 // Held over two sessions under its bracket: good till cancelled; kept at the first close (not sold, the bracket
 // working); the 5-minute protection places a bracket that is no longer working again (both levels, one cancelling the
-// other, once); sold in the closing auction of its second session, its bracket cancelled first.
+// other, once); sold at market before the close of its second session, its bracket cancelled first.
 static std::string bracketHold() {
   at("America/New_York", 9, 20);
   FakeBroker b;
@@ -178,7 +182,7 @@ static std::string bracketHold() {
   b.fill(buy, buy->order.qty, 482);
   at("America/New_York", 15, 52);
   const std::string first = run(b, "US", "close", st, ojson());
-  const auto auction = [](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "SELL" && (t.order.type == "MOC" || t.order.type == "LOC"); };
+  const auto auction = [](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "SELL" && t.order.ref.ends_with("-close"); };
   check(b.where(auction).empty() && sells[0]->status != "Cancelled" && sells[1]->status != "Cancelled" && contains(first, "held (1 of at most 2"),
         "kept over the night, its bracket working: " + first);
   const std::string next = std::format("{:%F}", sys_days{bridge::parseDay(TODAY).time_since_epoch()} + days(1));
@@ -322,53 +326,51 @@ static std::string legacyPositions() {
   return placed;
 }
 
-static std::string closeOrdersRefused() {
+// The close's orders: an offer at the exit level is a day limit in its bracket's group (one fill cancels the others:
+// the take-profit and the offer never both sold), on its own when the group refuses it; its last day sold at market
+// before the close. No closing-auction order: sent to the exchange, every one was refused (IBKR 387, 11-16 Dec);
+// through smart routing they were taken but never filled (LSE 17-18 Dec: DOCS and BYIT held over the night, no stop).
+static std::string closeOrders() {
   at("Europe/London", 16, 20);
   FakeBroker b;
-  b.noCloseOrders = {"XXX"};
   b.fillList.push_back(bot("XXX", 990, 100.0, "ofm-UKH-" + TODAY, "x1"));
-  const fs::path st = dir / "holds-UK-refused.json";
+  const fs::path st = dir / "holds-UK-closing.json";
   ojson pending = ojson::object();
   pending["XXX"] = {{"conId", 6}, {"qty", 990}, {"exitAbove", 0.012}, {"days", 5}};
   save(st, {{"positions", ojson::object()}, {"pending", pending}});
+  // its bracket working: a take-profit and a stop, one cancelling the other
+  b.place(b.qualify({0, "XXX", "LSE", "", "GBP"}), bridge::NewOrder::of("SELL", "LMT", 990, 104, 0, "ofm-UKST-" + TODAY, "GTC").oca("grp-XXX"));
+  b.place(b.qualify({0, "XXX", "LSE", "", "GBP"}), bridge::NewOrder::of("SELL", "STP", 990, 0, 95, "ofm-UKSL-" + TODAY, "GTC").oca("grp-XXX"));
   const std::string closed = run(b, "UK", "close", st, ojson());
-  auto sells = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type != "STP"; });  // the closing sales (its stop aside)
-  // the LOC refused through smart routing and on the exchange itself: a day limit at the exit level
-  check(sells.size() == 3 && sells[0]->order.type == "LOC" && sells[0]->share.exchange == "SMART" && sells[1]->order.type == "LOC" && sells[1]->share.exchange != "SMART" &&
-            sells[2]->order.type == "LMT" && sells[2]->order.limit == 101.5 && sells[2]->order.tif == "DAY", closed);
-  check(sells[2]->status == "Submitted" && contains(closed, "for the rest of the day instead: live"), closed);
+  const auto closing = [](const T& t) { return t.order.action == "SELL" && t.order.ref.ends_with("-close"); };
+  auto sells = b.where(closing);
+  check(sells.size() == 1 && sells[0]->order.type == "LMT" && sells[0]->order.limit == 101.5 && sells[0]->order.tif == "DAY" && sells[0]->order.ocaGroup == "grp-XXX" &&
+            sells[0]->status == "Submitted" && contains(closed, "for the rest of the day (a day limit, close 1 of 5): live"),
+        closed);
+  check(b.where([](const T& t) { return t.order.type == "MOC" || t.order.type == "LOC" || t.share.exchange == "SMART"; }).empty(), "no closing-auction order: " + closed);
   ojson s = state(st);
-  sells[2]->status = "Cancelled";
+  sells[0]->status = "Cancelled";
   s["positions"]["XXX"]["closes"] = 4, s["positions"]["XXX"]["offered"] = "2000-01-01";
   save(st, s);
   const std::string last = run(b, "UK", "close", st, ojson());
-  auto s2 = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type != "STP"; });
-  check(s2.size() == 6 && s2[3]->order.type == "MOC" && s2[4]->order.type == "MOC" && s2[5]->order.type == "MKT" && contains(last, "at market instead: live"), last);
-  return closed + last;
-}
-
-// An exchange that refuses closing orders sent to it directly but takes them through IBKR's smart routing (every
-// closing order refused 14-16 Dec): its last day's sale in the closing auction, through smart routing.
-static std::string closeThroughSmart() {
-  at("Europe/London", 16, 20);
-  FakeBroker b;
-  b.noCloseDirect = {"XXX"};
-  b.fillList.push_back(bot("XXX", 990, 100.0, "ofm-UKH-" + TODAY, "x1"));
-  const fs::path st = dir / "holds-UK-smart.json";
-  ojson pending = ojson::object();
-  pending["XXX"] = {{"conId", 6}, {"qty", 990}, {"exitAbove", 0.012}, {"days", 5}};
-  save(st, {{"positions", ojson::object()}, {"pending", pending}});
-  run(b, "UK", "close", st, ojson());
-  ojson s = state(st);
-  s["positions"]["XXX"]["closes"] = 4, s["positions"]["XXX"]["offered"] = "2000-01-01";
-  save(st, s);
-  for (auto& t : b.trades)
-    if (t->order.action == "SELL" && t->order.type != "STP") t->status = "Cancelled";
-  const std::string last = run(b, "UK", "close", st, ojson());
-  const auto moc = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type == "MOC"; });
-  const auto mkt = b.where([](const T& t) { return t.order.action == "SELL" && t.order.type == "MKT"; });
-  check(moc.size() == 1 && moc[0]->share.exchange == "SMART" && moc[0]->status != "Cancelled" && mkt.empty() && contains(last, "at the close (smart routing): live"), last);
-  return last;
+  auto s2 = b.where(closing);
+  check(s2.size() == 2 && s2[1]->order.type == "MKT" && s2[1]->share.exchange != "SMART" && contains(last, "its last day (5): XXX: sell 990 at market before the close: live"), last);
+  check(b.where([](const T& t) { return t.order.ref.rfind("ofm-UKS", 0) == 0 && t.status != "Cancelled"; }).empty(), "its bracket cancelled for the sale: " + last);
+  // the group refusing the offer (IBKR may not take a new order into a bracket's group): offered on its own
+  FakeBroker r;
+  r.noOcaJoin = {"DDD"};
+  r.fillList.push_back(bot("DDD", 50, 100.0, "ofm-UKH-" + TODAY, "y1"));
+  const fs::path st2 = dir / "holds-UK-closing2.json";
+  ojson p2 = ojson::object();
+  p2["DDD"] = {{"conId", 7}, {"qty", 50}, {"exitAbove", 0.012}, {"days", 5}};
+  save(st2, {{"positions", ojson::object()}, {"pending", p2}});
+  r.place(r.qualify({0, "DDD", "LSE", "", "GBP"}), bridge::NewOrder::of("SELL", "STP", 50, 0, 95, "ofm-UKSL-" + TODAY, "GTC").oca("grp-DDD"));
+  const std::string alone = run(r, "UK", "close", st2, ojson());
+  auto s3 = r.where([](const T& t) { return t.order.action == "SELL" && t.order.ref.ends_with("-close"); });
+  check(s3.size() == 2 && s3[0]->status == "Cancelled" && s3[1]->order.ocaGroup.empty() && s3[1]->status == "Submitted" && contains(alone, "its bracket's group refused it") &&
+            contains(alone, "on its own): live"),
+        alone);
+  return closed + last + alone;
 }
 
 // 11 Dec, SXR8: a day's trade on its last day whose sale IBKR refused (no closing auction, no price for a limit) was
@@ -377,7 +379,7 @@ static std::string closeThroughSmart() {
 static std::string unsoldProtected() {
   at("Europe/London", 16, 20);
   FakeBroker b;
-  b.noCloseOrders = {"XXX"}, b.noSales = {"XXX"};
+  b.noSales = {"XXX"};
   const fs::path st = dir / "holds-UK-unsold.json";
   ojson pos = {{"conId", 6}, {"qty", 990}, {"entry", 100.0}, {"since", "2000-01-01"}, {"closes", 0}, {"days", 1}, {"bracketStop", 98.0}, {"bracketTake", 102.0}};
   save(st, {{"positions", {{"XXX", pos}}}});
@@ -821,8 +823,7 @@ int main() {
   show(indexBook(), "INDEX: a Xetra ETF on IBIS, good only through Frankfurt's opening auction; OK");
   show(legacyPositions(), "hold book: an earlier book's positions do not take the live book's slots; OK");
   show(unsoldProtected(), "hold book: a last-day sale IBKR refuses leaves the position under its stop and take-profit (good till cancelled), kept by the next checks; OK");
-  show(closeOrdersRefused(), "hold book: where the exchange takes no LOC or MOC, a day limit at the exit level (the last day: at market); OK");
-  show(closeThroughSmart(), "hold book: an exchange refusing closing orders sent to it takes them through smart routing: the last day sold in the closing auction; OK");
+  show(closeOrders(), "hold book: no closing-auction order: the exit level offered by a day limit in its bracket's group (on its own when refused), the last day sold at market before the close; OK");
   show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
   show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);
