@@ -246,6 +246,21 @@ int main() {
       const auto w = rec::walkBack(756, now, all, span, [&](const std::string& e, int s) { return fake.ask(now, e, s); }, [&] { return fake.err; });
       expect(w.requests == 0 && w.days.empty(), "the walk: a share held whole asks IBKR nothing (" + std::to_string(w.requests) + " requests)");
     }
+    {
+      // IBKR refusing the share's bars outright (no data for this account, as Frankfurt's 5-minute bars): asked once, not
+      // again, the refusal in IBKR's words; an empty answer, pacing or a span too long is no refusal
+      int asked = 0;
+      std::atomic<int> span{60};
+      const std::string no = "162: Historical Market Data Service error message:No market data permissions for FWB STK";
+      const auto w = rec::walkBack(5, now, none, span, [&](const std::string&, int) { ++asked; return std::vector<Bar>{}; }, [&] { return no; });
+      expect(asked == 1 && w.refused && w.days.empty() && w.why.count("162: No market data permissions for FWB STK") == 1,
+             "the walk: a share IBKR refuses is asked once, the refusal in its words (" + std::to_string(asked) + " requests)");
+      expect(rec::barsRefused(no) && rec::barsRefused("162: Historical Market Data Service error message:The requested market data requires additional subscription") &&
+                 !rec::barsRefused("162: Historical Market Data Service error message:HMDS query returned no data") &&
+                 !rec::barsRefused("162: Historical Market Data Service error message:Historical data request pacing violation") &&
+                 !rec::barsRefused("162 Historical Market Data Service error message:Time length exceed max.") && !rec::barsRefused("exception: 5-minute bars: no answer from IBKR in 27 s"),
+             "a refusal told from an empty answer, a pacing wait, a span too long and no answer");
+    }
   }
   return bad ? 1 : 0;
 }

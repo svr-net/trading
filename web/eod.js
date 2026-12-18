@@ -21,8 +21,12 @@ export const ago = (iso) => {
 };
 // A run as words: a data step (the bridge downloading bars or spreads from IBKR, no trading) says so.
 const DATA_STEPS = { intraday: '5-minute bars', bars: 'daily bars', spreads: 'quoted spreads' };
+// A data step that got nothing only because IBKR refuses this account the data (Frankfurt's 5-minute bars): no failure
+// of the bridge's, nothing downloaded either.
+const refusedAll = (r) => r.ok && DATA_STEPS[r.step] && /^\S+ [^:;]+: 0 of \d+ shares/.test(r.summary || '') && /; refused by IBKR for \d+/.test(r.summary || '');
 export const stepText = (r) => (DATA_STEPS[r.step]
-  ? `${r.ok ? 'downloaded' : 'failed to download'}${r.market ? ` ${r.market}` : ''} ${DATA_STEPS[r.step]}`
+  ? refusedAll(r) ? `got no${r.market ? ` ${r.market}` : ''} ${DATA_STEPS[r.step]}: IBKR refuses them`
+    : `${r.ok ? 'downloaded' : 'failed to download'}${r.market ? ` ${r.market}` : ''} ${DATA_STEPS[r.step]}`
   : `${r.ok ? 'ran' : 'failed'} ${r.step}${r.market ? ` ${r.market}` : ''}`);
 // The pill: the bridge's last run; none listed, when the bridge last wrote the desk (seen: the account's time).
 export function pill(c, list, why2 = '', seen = '') {
@@ -34,6 +38,6 @@ export function pill(c, list, why2 = '', seen = '') {
     c.textContent = `bridge ${fresh ? 'up' : 'last seen'} · the desk written ${ago(seen)}`;
     return;
   }
-  c.dataset.state = !last ? 'unknown' : last.ok ? 'ok' : 'bad';
+  c.dataset.state = !last || refusedAll(last) ? 'unknown' : last.ok ? 'ok' : 'bad';
   c.textContent = last ? `bridge ${stepText(last)} · ${ago(last.at)}` : 'the bridge has not run yet';
 }

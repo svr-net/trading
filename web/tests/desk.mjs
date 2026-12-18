@@ -179,6 +179,18 @@ await step('the pill with no run listed: the last 5-minute check (a check with n
   await p4.close();
   files['bridge/cloud/runs.json'] = saved;
 });
+await step('the pill: a data step IBKR refused whole (Frankfurt\'s 5-minute bars) is no failure, and no download', async () => {
+  const saved = files['bridge/cloud/runs.json'];
+  files['bridge/cloud/runs.json'] = JSON.stringify([{ at: new Date().toISOString(), step: 'intraday', market: 'INDEX', ok: true, active: false,
+    summary: 'INDEX 5-minute bars: 0 of 25 shares (1 sessions), 0 already whole in the store, 0 month files kept, 25 requests of up to 60 sessions; refused by IBKR for 25 {162: The required data=25}' }]);
+  const p4 = await ctx.newPage();
+  p4.on('pageerror', (e) => errors.push(e.message));
+  await p4.goto(base);
+  await p4.waitForFunction(() => { const c = document.getElementById('conn');
+    return /bridge got no INDEX 5-minute bars: IBKR refuses them · /.test(c.textContent) && c.dataset.state === 'unknown'; }, null, { timeout: 10000 });
+  await p4.close();
+  files['bridge/cloud/runs.json'] = saved;
+});
 await step('the pill with no run and no check: the bridge up, from when it last wrote the desk', async () => {
   const saved = [files['bridge/cloud/runs.json'], files['bridge/cloud/UK/state.json']];
   files['bridge/cloud/runs.json'] = '[]';

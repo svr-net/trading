@@ -385,10 +385,26 @@ inline bool spanRefused(const std::string& err) {
     if (err.find(k) != std::string::npos) return true;
   return false;
 }
+// IBKR refusing a share's bars outright (162: the data is not given to this account, as Frankfurt's 5-minute bars on
+// its free data), unlike an empty answer, a pacing wait, a span too long or no answer: asking again changes nothing.
+inline bool barsRefused(const std::string& err) {
+  if (err.find("162") == std::string::npos || pacingHit(err)) return false;
+  for (const char* k : {"requir", "ermission", "ubscri"})
+    if (err.find(k) != std::string::npos) return true;
+  return false;
+}
+// A refusal's words, as IBKR gave them (its common prefix left out).
+inline std::string refusalText(const std::string& err) {
+  std::string e = err;
+  const std::string head = "Historical Market Data Service error message:";
+  if (const auto k = e.find(head); k != std::string::npos) e.erase(k, head.size());
+  return e.substr(0, 120);
+}
 struct Walk {
   DayRows days;
   std::map<std::string, int> why;
   int requests = 0;
+  bool refused = false;  // IBKR refused the share's bars (barsRefused): not asked again
 };
 // A share's last `sessions` sessions, newest first: each request ends at the oldest day the one before it answered (a
 // day already had is kept: the newer answer's whole day), so a short answer leaves no hole; a chunk whose months the
@@ -429,6 +445,11 @@ inline Walk walkBack(int sessions, std::chrono::sys_seconds now, const std::func
         w.why["span " + std::to_string(want) + " refused"]++;
         continue;
       }
+      if (barsRefused(e)) {
+        w.why[refusalText(e)]++;
+        w.refused = true;
+        break;
+      }
       if (!e.empty()) w.why[e.substr(0, 60)]++;
       ++empties;
       endAt = endDay - cover;
@@ -457,7 +478,7 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
   Pause& p = pause();
   while (p.on()) p.ack(true), sleepFor(2);
   p.ack(false);
-  std::atomic<int> got{0}, none{0}, files{0}, requests{0}, whole{0};
+  std::atomic<int> got{0}, none{0}, refused{0}, files{0}, requests{0}, whole{0};
   std::mutex m;
   std::map<std::string, int> why;
   try {
@@ -493,6 +514,7 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
       DayRows& all = wk.days;
       if (all.empty()) {
         if (wk.requests == 0) whole++;  // every month already in the store: nothing asked
+        else if (wk.refused) refused++;  // IBKR gives this account none of them: no failure of the bridge's
         else none++;
         return;
       }
@@ -518,11 +540,12 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
   }
   std::string w;
   for (const auto& [k, v] : why) w += (w.empty() ? "" : ", ") + k + "=" + std::to_string(v);
-  return {got > 0 || whole > 0 || tickers.empty() ? 0 : 1, market + " 5-minute bars: " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares (" +
-                                                 std::to_string(days) + " sessions), " + std::to_string(whole) + " already whole in the store, " +
-                                                 std::to_string(files) + " month files kept, " + std::to_string(requests.load()) +
-                                                 " requests of up to " + std::to_string(intradaySpan().load()) + " sessions" +
-                                                 (none > 0 ? "; none for " + std::to_string(none) + (w.empty() ? "" : " {" + w + "}") : "")};
+  // a failure: no share got its bars for a reason other than IBKR refusing them
+  return {got > 0 || whole > 0 || tickers.empty() || none == 0 ? 0 : 1,
+          market + " 5-minute bars: " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares (" + std::to_string(days) + " sessions), " +
+              std::to_string(whole) + " already whole in the store, " + std::to_string(files) + " month files kept, " + std::to_string(requests.load()) +
+              " requests of up to " + std::to_string(intradaySpan().load()) + " sessions" + (none > 0 ? "; none for " + std::to_string(none) : "") +
+              (refused > 0 ? "; refused by IBKR for " + std::to_string(refused) : "") + (none + refused > 0 && !w.empty() ? " {" + w + "}" : "")};
 }
 
 // --- the quoted spreads: what a sale that crosses the spread pays (an opening reset, a stop, the checks' exits), from
@@ -584,7 +607,7 @@ inline Result spreads(const std::string& market, const std::vector<std::string>&
   Pause& p = pause();
   while (p.on()) p.ack(true), sleepFor(2);
   p.ack(false);
-  std::atomic<int> got{0}, none{0}, done{0};
+  std::atomic<int> got{0}, none{0}, refused{0}, done{0};
   std::mutex m;
   std::map<std::string, int> why;
   std::map<std::pair<std::string, std::string>, DaySpread> rows;
@@ -595,14 +618,16 @@ inline Result spreads(const std::string& market, const std::vector<std::string>&
       const std::string& t = tickers[k];
       const Share q = ib->qualify(shareOf(t, market));
       std::string reason;
+      bool refuses = false;
       std::map<std::string, DaySpread> days;
       if (!q.valid()) reason = "not found at IBKR";
       else {
         days = spreadsByDay(pacedBars([&] { return ib->quoteBars(q, std::to_string(span) + " D", std::max(30, 90 * span / 20)); }));
-        if (days.empty()) reason = Ib::barsError().empty() ? "no quotes" : Ib::barsError().substr(0, 60);
+        const std::string e = Ib::barsError();
+        if (days.empty()) refuses = barsRefused(e), reason = refuses ? refusalText(e) : e.empty() ? "no quotes" : e.substr(0, 60);
       }
       std::lock_guard<std::mutex> l(m);
-      if (days.empty()) ++none, ++why[reason];
+      if (days.empty()) ++(refuses ? refused : none), ++why[reason];
       else ++got;
       for (const auto& [d, sp] : days) rows[{d, t}] = sp;
       if (progress && ++done % 25 == 0) progress(market + " spreads: " + std::to_string(done.load()) + " of " + std::to_string(tickers.size()) + " shares");
@@ -624,9 +649,10 @@ inline Result spreads(const std::string& market, const std::vector<std::string>&
   }
   std::string w;
   for (const auto& [k, v] : why) w += (w.empty() ? "" : ", ") + k + "=" + std::to_string(v);
-  return {got > 0 || tickers.empty() ? 0 : 1, market + " spreads: " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares (" + std::to_string(span) +
-                                                 " sessions), " + std::to_string(rows.size()) + " share-days, " + std::to_string(out.size()) + " month files" +
-                                                 (none > 0 ? "; none for " + std::to_string(none) + (w.empty() ? "" : " {" + w + "}") : "")};
+  return {got > 0 || tickers.empty() || none == 0 ? 0 : 1,
+          market + " spreads: " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares (" + std::to_string(span) + " sessions), " +
+              std::to_string(rows.size()) + " share-days, " + std::to_string(out.size()) + " month files" + (none > 0 ? "; none for " + std::to_string(none) : "") +
+              (refused > 0 ? "; refused by IBKR for " + std::to_string(refused) : "") + (none + refused > 0 && !w.empty() ? " {" + w + "}" : "")};
 }
 
 // --- the IBKR check and the watchdog's ping
