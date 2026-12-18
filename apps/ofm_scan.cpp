@@ -984,7 +984,15 @@ int cmdRun(const std::vector<std::string>& args) {
     }();
     const char* lcDir = std::getenv("OFM_LEARN_CACHE");
     const std::size_t blocks = std::max(1u, std::thread::hardware_concurrency());
-    std::vector<std::tuple<int, std::size_t, Proc>> rp;
+    // every combination's blocks queued, at most one a CPU thread at once (each replay holds the market's 5-minute bars:
+    // the UK's about 0.5 GB; all six combinations' 24 blocks at once ran the US's 16 GB runner out of memory, 18 Dec)
+    struct ReplayJob {
+      int k;
+      std::size_t bl;
+      std::vector<std::string> cmd;
+      int code = -1;
+    };
+    std::vector<ReplayJob> rp;
     for (std::size_t ci = 0; ci < cands.size(); ++ci) {
       const int k = int(ci);
       const std::string K = cands[ci].id;
@@ -1007,14 +1015,28 @@ int cmdRun(const std::vector<std::string>& args) {
                                      "--to", sessions[std::min(sessions.size(), (bl + 1) * inBlock) - 1], "--out", "data/budget/replay-" + B + ".csv"};
         if (lcDir) cmd.insert(cmd.end(), {"--rescan", "data/budget/rescan-args-" + K + ".json", "--learn-cache", lcDir});
         if (replayPart < 1) cmd.insert(cmd.end(), {"--participation", g(replayPart)});
-        rp.emplace_back(k, bl, spawn(cmd, {{"OFM_ENGINE", engineAbs}, {"OFM_THREADS", "1"}}, "data/budget/replay-" + B + ".txt"));
+        rp.push_back({k, bl, cmd});
+      }
+    }
+    {
+      std::vector<std::pair<std::size_t, Proc>> running;
+      std::size_t next = 0;
+      while (next < rp.size() || !running.empty()) {
+        while (next < rp.size() && running.size() < blocks) {
+          const ReplayJob& j = rp[next];
+          running.emplace_back(next++, spawn(j.cmd, {{"OFM_ENGINE", engineAbs}, {"OFM_THREADS", "1"}},
+                                             "data/budget/replay-" + cands[std::size_t(j.k)].id + "-" + std::to_string(j.bl) + ".txt"));
+        }
+        const auto [jx, p] = running.front();
+        running.erase(running.begin());
+        rp[jx].code = waitFor(p);
       }
     }
     std::map<int, std::string> merged;  // each run's replay, its blocks' days together
     std::set<int> failed;
-    for (auto& [k, bl, p] : rp) {
+    for (const auto& [k, bl, cmd_, code] : rp) {
       const std::string B = cands[std::size_t(k)].id + "-" + std::to_string(bl);
-      if (const int code = waitFor(p)) {
+      if (code) {
         std::cout << "budget:   " << cands[std::size_t(k)].label << (variants.size() > 1 ? "" : " trades") << ": a block of the replay failed (" << code << "): the engine's own record\n" << readFile("data/budget/replay-" + B + ".txt");
         failed.insert(k);
         continue;
@@ -1031,7 +1053,7 @@ int cmdRun(const std::vector<std::string>& args) {
       writeFile("data/budget/replay-" + K + ".csv", "date,ret,bars\n" + merged[k]);
       series[k] = withReplay(series[k], "data/budget/replay-" + K + ".csv", replayed[k]);
       std::cout << "budget:   " << cands[ci].label << (variants.size() > 1 ? "" : " trades") << ": the replay with the 5-minute checks (the bridge's own code, the engine's rescan every 5 minutes), "
-                << replayed[k] << " sessions, in " << blocks << " blocks at once" << (lcDir ? "" : " (no learn cache: without the checks)") << "\n";
+                << replayed[k] << " sessions, in " << blocks << " blocks (at most " << blocks << " replays at once)" << (lcDir ? "" : " (no learn cache: without the checks)") << "\n";
     }
   }
   // before a record (the first 60 days), the most trades with the market's first listed combination (each market's
