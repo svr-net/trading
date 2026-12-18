@@ -105,7 +105,10 @@
      "minvalue": 100000,
      "hold": 2,
      "recovery": 1,
-     "groups": 4
+     "groups": 4,
+     "auctionpart": 0.2,
+     "dayentry": 0.0,
+     "learnsize": 2048.0
     }
    }
   ]
