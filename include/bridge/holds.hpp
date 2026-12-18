@@ -4,8 +4,9 @@
 //            each order for a share not held is placed (a limit buy in the opening auction, or all day: entryDay),
 //            with its bracket (a take-profit and a stop, one cancelling the other) as its children
 //   protect  every 5 minutes: a held position's bracket kept working (guard), today's buys under the learnt rule
-//   close    today's fills become positions; today's unfilled buys are cancelled; each position is sold in the
-//            closing auction on its last day (before that, with an exit level, offered at or above it)
+//   close    today's fills become positions; today's unfilled buys are cancelled; each position is sold at market
+//            before the close on its last day (before that, with an exit level, offered at or above it for the rest
+//            of the day)
 //   record   the close's catch-up when its window was missed: the day's buys recorded
 //   liquidate  every position from an earlier day sold now
 // The bracket's orders carry the orderRef ofm-<MARKET>S-... (T: the take-profit, L: the stop).
@@ -225,31 +226,18 @@ inline std::vector<std::string> flatten(Broker& ib, const std::vector<std::strin
   return out;
 }
 
-// A closing-auction order (MOC or LOC): through IBKR's smart routing first (the share's exchange named its primary),
-// then on its exchange itself; the route that took it said. Both refused: the last refusal (dead). Sent to the
-// exchange itself, every closing order this week was refused (IBKR 387: LSE, NYSE, Xetra), the shares sold at market.
-inline std::pair<Fate, std::string> atTheClose(Broker& ib, const Share& c, const NewOrder& o) {
-  const Share smart{c.conId, c.symbol, "SMART", c.primaryExchange.empty() ? c.exchange : c.primaryExchange, c.currency};
-  if (c.exchange != "SMART") {
-    const Fate f = ib.fate(ib.place(smart, o), 20);
-    if (f.fate != "dead") return {f, " (smart routing)"};
-  }
-  return {ib.fate(ib.place(c, o), 20), ""};
-}
-
-// sell_out: at the close (MOC) or at the next price; a limit at the 20-day low when that does not survive.
+// sell_out: at market (atClose: the close step's sale, some minutes before the close); a limit at the 20-day low when
+// that does not survive. No closing-auction order: none ever sold here. Sent to the share's exchange, every one was
+// refused (IBKR 387: Xetra 11 and 14 Dec, LSE 11 and 15-16 Dec, NYSE 15 Dec), the shares then sold at market; through
+// IBKR's smart routing (#425) they were taken but never filled (LSE: DOCS 17 Dec, DOCS and BYIT 18 Dec), the shares
+// held over the night with no stop.
 inline std::pair<bool, std::string> sellOut(Broker& ib, const Share& share, double qty, const std::string& ref, bool atClose) {
   const Share c = ib.exitShare(share);
   if (!c.valid()) return {false, share.symbol + ": not found at IBKR, NOT SOLD"};
-  const std::string kind = atClose ? "at the close" : "at market";
-  const auto [f, route] = atClose ? atTheClose(ib, c, NewOrder::of("SELL", "MOC", qty, 0, 0, ref, "DAY"))
-                                  : std::pair<Fate, std::string>{ib.fate(ib.place(c, NewOrder::of("SELL", "MKT", qty, 0, 0, ref, "DAY")), 20), ""};
+  const std::string kind = atClose ? "at market before the close" : "at market";
+  const Fate f = ib.fate(ib.place(c, NewOrder::of("SELL", "MKT", qty, 0, 0, ref, "DAY")), 20);
   const std::string s1 = said(f.messages);
-  if (f.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " " + kind + route + ": " + f.fate + s1};
-  if (atClose) {  // no closing auction for this share here (IBKR 387, e.g. FRA ETFs, 11 Dec SXR8): at market, still open
-    const Fate fm = ib.fate(ib.place(c, NewOrder::of("SELL", "MKT", qty, 0, 0, ref, "DAY")), 20);
-    if (fm.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " at the close did not survive" + s1 + "; at market instead: " + fm.fate + said(fm.messages)};
-  }
+  if (f.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " " + kind + ": " + f.fate + s1};
   const double lim = ib.floorPrice(c);
   if (std::isnan(lim)) return {false, c.symbol + ": sell " + kind + " did not survive" + s1 + "; no price for a limit: NOT SOLD"};
   const Fate f2 = ib.fate(ib.place(c, NewOrder::of("SELL", "LMT", qty, lim, 0, ref, "DAY")), 20);
@@ -1020,8 +1008,8 @@ class Holds {
       ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, roundTo(stopAt, tt.at(stopAt), "down"), stopRef_ + "L-" + today_, childTif).child(id, true));
       how += "; a stop-loss at " + g(roundTo(stopAt, tt.at(stopAt), "down"));
     }
-    how += holdDays > 1 ? " (a bracket: one cancels the other, good till cancelled; held at most " + std::to_string(holdDays) + " sessions, then sold in the closing auction)"
-                        : " (a bracket: one cancels the other; the rest sold in the closing auction)";
+    how += holdDays > 1 ? " (a bracket: one cancels the other, good till cancelled; held at most " + std::to_string(holdDays) + " sessions, then sold at market before the close)"
+                        : " (a bracket: one cancels the other; the rest sold at market before the close)";
     return id;
   }
 
@@ -1341,21 +1329,20 @@ class Holds {
       const double tick = ticks.at(entry);
       const double level = entry * (1 + (has(pos, "exitAbove") ? num(pos, "exitAbove") : 0));
       const double lim = std::max(roundTo(entry + tick, tick, "up"), roundTo(level, ticks.at(level), "up"));
-      std::string how = "in the closing auction only at or above its exit level (LOC, close " + std::to_string(closes) + " of " + std::to_string(last) + ")";
-      const auto [f, route] = atTheClose(ib_, c, NewOrder::of("SELL", "LOC", qty, lim, 0, ref_ + "-close", "DAY"));
-      how += route;
-      std::vector<std::string> msgs = f.messages;
-      std::string fate = f.fate;
-      bool noLoc = false;
-      for (const auto& m : msgs)
-        if (m.rfind("387", 0) == 0 || m.find("Error 387") != std::string::npos) noLoc = true;
-      if (fate == "dead" && noLoc) {
-        const Fate f2 = ib_.fate(ib_.place(c, NewOrder::of("SELL", "LMT", qty, lim, 0, ref_ + "-close", "DAY")), 20);
-        how += " refused (IBKR " + msgs[0].substr(0, msgs[0].find(':')) + ": no LOC here); a limit at its exit level for the rest of the day instead";
-        fate = f2.fate;
-        msgs = f2.messages;
+      // a day limit at its exit level (no closing-auction order: see sellOut), in its bracket's group: one fill
+      // cancels the others, never sold twice
+      const std::string how = "at or above its exit level for the rest of the day (a day limit, close " + std::to_string(closes) + " of " + std::to_string(last) + ")";
+      std::string group;
+      for (const auto& w : stopsOf(sym))
+        if (w.action == "SELL" && !w.ocaGroup.empty()) group = w.ocaGroup;
+      const NewOrder o = NewOrder::of("SELL", "LMT", qty, lim, 0, ref_ + "-close", "DAY");
+      Fate f = ib_.fate(ib_.place(c, group.empty() ? o : o.oca(group)), 20);
+      std::string also;
+      if (f.fate == "dead" && !group.empty()) {  // its bracket's group refused it: on its own
+        also = " (its bracket's group refused it" + said(f.messages) + "; on its own)";
+        f = ib_.fate(ib_.place(c, o), 20);
       }
-      lines_.push_back(sym + ": sell " + g(qty) + " " + how + ": " + fate + said(msgs));
+      lines_.push_back(sym + ": sell " + g(qty) + " " + how + also + ": " + f.fate + said(f.messages));
     }
     if (unsold) guard();  // never left over the night without a stop
   }

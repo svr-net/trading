@@ -9,7 +9,7 @@
 //   hold-place  the multi-day book placed (once `place` is done)
 //   hold-protect  from the placing to the close: every 5 minutes (each 5-minute bar), the brackets kept working and the
 //               engine's rescan on the session so far
-//   close       at the close step's time (9 minutes' window): today's day orders sold in the closing auction
+//   close       at the close step's time (9 minutes' window): today's day orders sold at market before the close
 //   hold-close  the multi-day book's close, in the same window; hold-record its catch-up within 6 hours after
 //   flat        30 minutes to 4 hours after the close: is any of the model's shares still held?
 //   report      the day's fills into the history, from the report's time (3 hours' window)

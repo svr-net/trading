@@ -61,7 +61,7 @@ static std::string close() {
   const auto r = bridge::steps::close(b, "UK", TODAY);
   auto sells = b.where([](const T& t) { return t.order.action == "SELL"; });
   check(c->status == "Cancelled" && d->status == "Cancelled", c->status + " " + d->status);
-  check(r.code == 0 && sells.size() == 1 && sells[0]->share.symbol == "CCC" && sells[0]->order.qty == 12 && sells[0]->order.type == "MOC" && sells[0]->order.ref == ref + "-close",
+  check(r.code == 0 && sells.size() == 1 && sells[0]->share.symbol == "CCC" && sells[0]->order.qty == 12 && sells[0]->order.type == "MKT" && sells[0]->order.ref == ref + "-close",
         r.out());
   const auto again = bridge::steps::close(b, "UK", TODAY);
   check(b.where([](const T& t) { return t.order.action == "SELL"; }).size() == 1 && contains(again.out(), "CCC: its sale at the close is already placed"), again.out());

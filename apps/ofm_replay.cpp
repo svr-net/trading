@@ -127,7 +127,7 @@ class Sim : public bridge::Broker {
     bridge::Ord r;
     const auto& o = t.order;
     r.orderId = t.id, r.permId = t.id, r.parentId = o.parentId, r.share = t.share, r.action = o.action, r.type = o.type, r.qty = o.qty;
-    r.limit = o.limit, r.aux = o.aux, r.ref = o.ref, r.tif = o.tif, r.goodTill = o.goodTill, r.status = t.status, r.filled = t.filled, r.remaining = o.qty - t.filled;
+    r.limit = o.limit, r.aux = o.aux, r.ref = o.ref, r.tif = o.tif, r.goodTill = o.goodTill, r.ocaGroup = o.ocaGroup, r.status = t.status, r.filled = t.filled, r.remaining = o.qty - t.filled;
     return r;
   }
   std::vector<bridge::Ord> openOrders() override {
@@ -196,11 +196,7 @@ class Sim : public bridge::Broker {
   void closeSession() {
     advance();
     barMinute_ = 24 * 60;
-    for (auto& t : trades) {
-      if (!live(*t) || !(t->order.type == "MOC" || t->order.type == "LOC")) continue;
-      const double px = last(t->share.symbol);
-      if (std::isfinite(px) && (t->order.type == "MOC" || px >= t->order.limit)) fill(*t, t->order.qty - t->filled, px);
-    }
+    // no closing-auction fill: the paper account never filled one (LSE, 17-18 Dec), and the bridge sends none
     for (auto& t : trades)
       if (live(*t) && t->order.tif != "GTC") t->status = "Cancelled";
     today.clear();
@@ -392,11 +388,14 @@ int main(int argc, char** argv) {
     fs::create_directory_symlink(fs::absolute(lc), dir / "lc");
     std::ofstream(dir / "ready") << d;
   };
-  const auto run = [&](const std::string& action, const ojson& bk, int minute) {
+  const auto setClock = [&](int minute) {  // the session's day at minute (the market's local time)
     bridge::clock() = [t = sim.zone->to_sys(local_days{year_month_day{year{std::stoi(sim.day.substr(0, 4))}, month{unsigned(std::stoi(sim.day.substr(5, 2)))},
                                                                      day{unsigned(std::stoi(sim.day.substr(8, 2)))}}} + minutes(minute), choose::earliest)] {
       return floor<seconds>(t);
     };
+  };
+  const auto run = [&](const std::string& action, const ojson& bk, int minute) {
+    setClock(minute);
     bridge::Holds h(sim, market, action, state, capital, sim.day);
     if (!rescanArgs.empty() && action == "protect" && (minute - open) % every == 0)
       h.setRescan([&](const bridge::rescan::Bars& b, const std::map<std::string, long long>& held) { return bridge::rescan::run(market, sim.day, b, held); });
@@ -436,6 +435,7 @@ int main(int argc, char** argv) {
     }
     for (int m = open + 5; m < open + len - 10; m += 5) run("protect", ojson(), m);
     run("close", ojson(), open + len - 10);
+    setClock(open + len);  // the session's last bars: the close step's sales at market (and day limits) fill on them
     sim.closeSession();
     run("record", ojson(), open + len + 30);
     if (!rescanArgs.empty() && !std::getenv("OFM_REPLAY_KEEP")) fs::remove_all(fs::path(std::getenv("RESCAN_DIR")) / market / d);

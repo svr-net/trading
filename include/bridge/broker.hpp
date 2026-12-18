@@ -32,6 +32,7 @@ struct Ord {
   std::string action, type;
   double qty = 0, limit = 0, aux = 0, trailPercent = 0, trailStop = 0;
   std::string ref, tif, goodTill, status;
+  std::string ocaGroup;  // its one-cancels-the-others group, if any
   double filled = 0, remaining = 0;
   bool dead() const { return status == "Cancelled" || status == "ApiCancelled" || status == "Inactive"; }
 };

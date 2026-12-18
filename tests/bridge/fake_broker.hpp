@@ -38,8 +38,7 @@ class FakeBroker : public Broker {
 
   std::vector<std::unique_ptr<T>> trades;
   std::vector<Fill> fillList;
-  std::set<std::string> noCloseOrders;
-  std::set<std::string> noCloseDirect;  // closing orders refused sent to the exchange itself, taken through smart routing
+  std::set<std::string> noOcaJoin;  // an order sent into a one-cancels-the-others group that has orders already: refused
   std::set<std::string> noSales;  // every sale refused but its stop (and no price for a limit)
   int delay = 0;  // the market data's delay (minutes) the stand-in says
   int dataDelayMinutes(const Share&) override { return delay; }
@@ -85,7 +84,7 @@ class FakeBroker : public Broker {
     const NewOrder& o = t.order;
     Ord r;
     r.orderId = t.id, r.permId = t.id, r.parentId = o.parentId, r.share = t.share, r.action = o.action, r.type = o.type, r.qty = o.qty;
-    r.limit = o.limit, r.aux = o.aux, r.trailPercent = o.trailPercent, r.trailStop = o.trailStop, r.ref = o.ref, r.tif = o.tif, r.goodTill = o.goodTill;
+    r.limit = o.limit, r.aux = o.aux, r.trailPercent = o.trailPercent, r.trailStop = o.trailStop, r.ref = o.ref, r.tif = o.tif, r.goodTill = o.goodTill, r.ocaGroup = o.ocaGroup;
     r.status = t.status, r.filled = t.filled, r.remaining = o.qty - t.filled;
     return r;
   }
@@ -109,10 +108,13 @@ class FakeBroker : public Broker {
       t->status = "Cancelled";
       t->log.push_back("201: Order rejected");
     }
-    if ((o.type == "LOC" || o.type == "MOC") && (noCloseOrders.count(s.symbol) || (noCloseDirect.count(s.symbol) && s.exchange != "SMART"))) {
-      t->status = "Cancelled";
-      t->log.push_back("387: Unsupported order type for this exchange and security type.");
-    }
+    if (!o.ocaGroup.empty() && noOcaJoin.count(s.symbol))
+      for (const auto& u : trades)
+        if (u->order.ocaGroup == o.ocaGroup) {
+          t->status = "Cancelled";
+          t->log.push_back("201: Order rejected - reason: the OCA group is a bracket's");
+          break;
+        }
     if (s.symbol == "CCC" && o.tif == "GTD") {
       t->status = "Cancelled";
       t->log.push_back("10052: Invalid time in force: GTD is not allowed for this order");
