@@ -72,7 +72,7 @@ jobs:
           months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)
           echo "$months" > months.txt
           hk=$( { jq -r '.files["history.jsonl"] // ""' eod/bridge/state.json; cat eod/bridge/cloud/history.jsonl 2>/dev/null || true; } | sha256sum | cut -c1-16)
-          { cat site/data/*.json | jq -r '.orders[]?.ticker' 2>/dev/null || true
+          { cat site/data/*.json | jq -r '.orders[]?.ticker, .unfunded[]?.ticker' 2>/dev/null || true
             cat site/store/bridge/cloud/*/state.json | jq -r '.shares[]?.ticker, .held[]?.ticker' 2>/dev/null || true
             jq -r '.positions[]? | .symbol + "\t" + .currency' site/store/bridge/cloud/account.json 2>/dev/null || true; } | sort -u > tickers.txt
           # the 5-minute store's head (none when this token cannot read it: the charts' daily bars only, said below)

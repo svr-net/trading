@@ -52,14 +52,16 @@ const files = {
 // open (the third waits for money)
 const order = (ticker, placed, capital) => ({ ticker, limit: -0.01, takeBuy: 0.02, stopBuy: -0.02, days: 1, probs: { final: 0.2 }, expected: 0.003, placed, capital });
 const data = {
-  '/data/us.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 10, amount: 0, share: 0, currency: 'USD' }, orders: [order('UUU', true, 0), order('VVV', true, 0)] }),
+  // (its orders kept apart; the newest split gives it a share of nothing, 2.4e-129 as a split's weights come: none, not
+  // its kept orders at 0 each, 18 Dec)
+  '/data/us.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 10, amount: 0, share: 0, full: 10000, currency: 'USD' }, orders: [], unfunded: [order('UUU', true, 0), order('VVV', true, 0)] }),
   // the UK's next session: a placed order (the page's tests do not hang on the day's real orders, which can be none)
   '/data/uk.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 20000, trades: 2, amount: 10000, share: 0.5, currency: 'GBP' },
     orders: [{ ...order('AAA', true, 10000), rank: 1, of: 40, sigma: 0.02, fill: 0.3, ifFilled: 0.01, cost: 0.002, probs: { final: 0.2, take: 0.3, stop: 0.2 } }] }),
   '/data/eu.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 100, trades: 2, amount: 50, share: 0.35, currency: 'EUR' },
     orders: [order('EEA', true, 60), order('EEB', false, 50), order('EEC', true, 30)] }),
   // APAC's own scan gave it no money (its orders kept apart), the newest split (its own, the only one) 20%: placed
-  '/data/apac.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 2, amount: 0, share: 0, full: 10000, currency: 'AUD', at: '2026-12-13T22:00:00Z', split: { APAC: 0.2, UK: 0.5 } },
+  '/data/apac.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 2, amount: 0, share: 0, full: 10000, currency: 'AUD', at: '2026-12-13T22:00:00Z', split: { APAC: 0.2, UK: 0.5, US: 2.4e-129 } },
     orders: [], unfunded: [order('PPP', true, 3000), order('QQQ', true, 3000)] }),
   // INDEX: its own book too, so no real file of the repository's (the scans' own newer split) takes part
   '/data/index.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 0, amount: 0, share: 0, currency: 'EUR' }, orders: [] }),

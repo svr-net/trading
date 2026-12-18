@@ -88,9 +88,12 @@ inline ojson scaled(ojson book, double f) {
 // its money that share of the whole, each order's amount its money over the book's number of orders (at most an
 // order's own cap), and a book whose own scan gave it nothing places its orders kept apart (unfunded) when the newest
 // split funds it.
+// A share under kSplitFloor is none: a split's weights never reach 0 exactly (US 2.4e-129, 18 Dec), and any share above it
+// placed a market's kept orders at an amount of nothing.
+constexpr double kSplitFloor = 1e-6;
 inline ojson onSplit(ojson book, double target) {
   const double own = num(book["budget"].value("share", ojson()));  // no reference kept: adding a key moves the object's items
-  if (!(target > 0)) {
+  if (!(target >= kSplitFloor)) {
     book["orders"] = ojson::array(), book["watch"] = ojson::array();
     for (const char* k : {"total", "amount", "share"}) book["budget"][k] = 0.0;
     book["withinAccount"] = 0.0;
@@ -117,7 +120,7 @@ inline ojson withinAccount(ojson book, double sum, const std::string& market = "
     double whole = 0;
     for (const auto& [m, v] : split) whole += std::max(0.0, v);
     const double target = split.count(market) ? std::max(0.0, split.at(market)) / std::max(1.0, whole) : 0.0;
-    if (!(target > 0)) {  // the newest split gives this market nothing: no buys (an amount of 0 would mean the default)
+    if (!(target >= kSplitFloor)) {  // the newest split gives this market nothing: no buys (an amount of 0 would mean the default)
       book["orders"] = ojson::array(), book["watch"] = ojson::array();
       return scaled(std::move(book), 0.0);
     }
