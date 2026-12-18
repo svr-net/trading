@@ -385,7 +385,11 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
         if (it.qty > 0 && sym == t) h = &it;
       }
       if (!h) continue;  // sold (the book forgets it at its next step): not held
-      const double entry = val(p, "entry"), px = h ? h->marketPrice : 0, take = val(p, "bracketTake"), stop = val(p, "bracketStop");
+      // IBKR's price and the book's levels can be in different units (an LSE share: IBKR's price in pounds, the book's
+      // prices in pence): each level in IBKR's unit, by the factor (1 or 100) that brings it nearest IBKR's price
+      const double px = h ? h->marketPrice : 0;
+      const auto inPx = [px](double v) { return px > 0 && v > 0 && std::fabs(std::log(v / (100 * px))) < std::fabs(std::log(v / px)) ? v / 100 : v; };
+      const double entry = inPx(val(p, "entry")), take = inPx(val(p, "bracketTake")), stop = inPx(val(p, "bracketStop"));
       const long long days = std::max(1LL, (long long)val(p, "days")), closes = (long long)val(p, "closes");
       // its protection as IBKR has it now: a stop and a take-profit working for it, or being sold
       bool stopOn = false, takeOn = false;
