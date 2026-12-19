@@ -456,13 +456,11 @@ Record recordOf(const ojson& r) {
   return out;
 }
 
-// funded (the account's): the markets that may get money; one not listed gets none and its record is left out of the
-// split (the others' shares as if it were not there). No list: every market.
-bool fundedMarket(const ojson& acc, const std::string& m) {
-  if (!acc.contains("funded") || !acc["funded"].is_array()) return true;
-  for (const auto& x : acc["funded"])
-    if (x.is_string() && x.get<std::string>() == m) return true;
-  return false;
+// fund (the account's): a market's funding apart from the edge rule (fund_t): "always", money on its record whatever the
+// rule; "never", none (its record left out of the split, the others' shares as if it were not there). Not listed: the rule.
+std::string fundingOf(const ojson& acc, const std::string& m) {
+  if (!acc.contains("fund") || !acc["fund"].is_object() || !acc["fund"].contains(m) || !acc["fund"][m].is_string()) return "";
+  return acc["fund"][m].get<std::string>();
 }
 
 // fund_t (the account's): a market gets money only while its own record shows an edge: its days' mean result at least
@@ -1094,19 +1092,19 @@ int cmdRun(const std::vector<std::string>& args) {
     const auto edgeOk = [&](const std::string& m, const Record& r) {
       if (!byEdge) return true;
       std::string why;
-      const bool ok = edgeShown(r, acc["fund_t"].get<double>(), &why);
-      edges += std::string(edges.empty() ? "" : "; ") + m + (ok ? " funded (" : " not funded (") + why + ")";
-      return ok;
+      const bool shown = edgeShown(r, acc["fund_t"].get<double>(), &why), always = fundingOf(acc, m) == "always";
+      edges += std::string(edges.empty() ? "" : "; ") + m + (shown || always ? " funded (" : " not funded (") + why + (always && !shown ? "; the account funds it always" : "") + ")";
+      return shown || always;
     };
     for (const auto& [m, bb] : pub) {
-      if (m == market || !fresh(bb) || !fundedMarket(acc, m)) continue;
+      if (m == market || !fresh(bb) || fundingOf(acc, m) == "never") continue;
       if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
         if (Record r = recordOf(bb["record"]); edgeOk(m, r)) recs[m] = r;
       } else {
         held[m] = bb.value("share", 0.0);
       }
     }
-    if (fundedMarket(acc, market) && edgeOk(market, record)) recs[market] = record;  // a market not funded: no share (its record still published)
+    if (fundingOf(acc, market) != "never" && edgeOk(market, record)) recs[market] = record;  // a market not funded: no share (its record still published)
     if (!edges.empty()) splitEdges = edges;
     double room = 1.0;
     for (const auto& [m, v] : held) room -= v;
@@ -1235,7 +1233,7 @@ int cmdRun(const std::vector<std::string>& args) {
     if (!splitRule.empty()) lines.push_back(splitRule);
     lines.push_back("budget:   the split (the learnt rule on their records after costs, the replay's, over the last " + std::to_string(SPLIT_WINDOW) + " sessions; at most " +
                     f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" + (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") +
-                    (acc.contains("funded") && acc["funded"].is_array() ? "; only " + acc["funded"].dump() + " funded" : "") + "): " + split_);
+                    (acc.contains("fund") && acc["fund"].is_object() && !acc["fund"].empty() ? "; the account's own funding " + acc["fund"].dump() : "") + "): " + split_);
     if (!splitEdges.empty()) lines.push_back("budget:   money only on a record's edge (t at least " + g(acc["fund_t"].get<double>()) + ", still gaining over its last 120 days): " + splitEdges);
   }
   // A book no larger than the money allows: each order at least the smallest, else fewer and larger positions.
@@ -2136,9 +2134,10 @@ int cmdTest() {
     std::cout << "the split across scans: each scan's noise from the records' own error (" << f("%.1f", secs) << " s), the shares moved by the evidence: steady under noise (moved "
               << f("%.0f%%", 100 * filtMove / rawMove) << " of the scans' moves), following a real change; OK\n";
   }
-  {  // funded: only the markets listed get money; no list: every market
-    const ojson acc = ojson::parse(R"({"funded": ["UK"]})");
-    check(fundedMarket(acc, "UK") && !fundedMarket(acc, "US") && fundedMarket(ojson::object(), "US"), "the funded markets");
+  {  // fund: a market funded always, one never, the others by the edge rule
+    const ojson acc = ojson::parse(R"({"fund": {"UK": "always", "US": "never"}})");
+    check(fundingOf(acc, "UK") == "always" && fundingOf(acc, "US") == "never" && fundingOf(acc, "EU").empty() && fundingOf(ojson::object(), "UK").empty(),
+          "the account's funding");
     {  // fund_t: money only on a record's edge, and only while it still gains
       Record steady, faded, flat;
       std::mt19937 gen7(7);
@@ -2166,7 +2165,7 @@ int cmdTest() {
     check(r.size() == 2 && r.at("2026-06-05") == 0.01 && !r.count("2026-06-08"), "a published record's day without a number left out");
   }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
-            << SPLIT_WINDOW << " sessions only; only the funded markets; the walk-forward choice; each market's learnt settings, every combination; OK\n";
+            << SPLIT_WINDOW << " sessions only; the account's own funding; the walk-forward choice; each market's learnt settings, every combination; OK\n";
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
     const auto L = jsonLines(
         R"({"kind":"placed","date":"2026-11-20","market":"UK","orders":[{"ticker":"LSE:BBB"},{"ticker":"LSE:BT A"}]})"
