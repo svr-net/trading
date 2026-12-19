@@ -645,8 +645,8 @@ int main(int argc, char** argv) {
   ps.roll = o.roll, ps.unit = unit;
   strat::UniverseSpec us;
   us.minValue = minValue, us.warmup = warm;
-  std::vector<char> in;
-  strat::prepare(d, ps, us, in, *backend);
+  std::vector<char> in, seen;  // tradable; seen (the model learns from it)
+  strat::prepare(d, ps, us, in, seen, *backend);
   // a share whose one share costs more than an order's amount cannot be bought at all (the bridge buys whole shares):
   // not a candidate that day, so its slot goes to the next (the backtest buys none of it either)
   std::size_t nPricey = 0;
@@ -1224,6 +1224,8 @@ int main(int argc, char** argv) {
   strat::DiffNet net;
   std::vector<strat::NnSample> nnSamples;
   std::size_t nnFirstTrained = 0;  // the first reset the network had learnt at (its held-out check starts there)
+  // The network's direction at each decision (every tradable share's mu), for its check against what followed.
+  std::vector<std::pair<std::size_t, std::vector<std::pair<std::size_t, double>>>> nnCalls;
   std::vector<double> nnF;
   std::vector<char> nnOk;
   std::size_t nnAt = SIZE_MAX;
@@ -1259,7 +1261,7 @@ int main(int argc, char** argv) {
   std::size_t decided = start;  // the last rebalance: the target's day
   std::vector<std::pair<std::size_t, std::vector<std::size_t>>> resets;  // each rebalance: its day and its list (the Monte Carlo's resets)
 
-  // Every pooled strategy's ranked list at day t: (score, share) best first (the live one's alone without mcpool).
+  // The strategy's ranked list at day t: (score, share) best first.
   const auto ranked = [&](const strat::Strategy& st, const strat::Params& pp, std::size_t t, std::vector<std::pair<double, std::size_t>>& c) {
     const strat::View v(d, t, &in[t * N], *backend);
     std::vector<double> sc_;
@@ -1279,7 +1281,7 @@ int main(int argc, char** argv) {
   const auto features = [&](std::size_t t) {
     if (nnAt == t) return;
     const double c0 = clock();
-    strat::nnFeatures(d, t, &in[t * N], nnF, nnOk, backend.get()), nnAt = t;
+    strat::nnFeatures(d, t, &seen[t * N], nnF, nnOk, backend.get()), nnAt = t;
     const double c1 = clock();
     prof.feat += c1 - c0;
   };
@@ -1290,7 +1292,7 @@ int main(int argc, char** argv) {
     features(t);
     for (std::size_t j = 0; j < list.size(); ++j)
       if (nnOk[list[j]]) {
-        const strat::NnShape x = net.shape(&nnF[list[j] * strat::kNF]);
+        const strat::NnShape x = net.shape(&nnF[list[j] * strat::kNF], mc.horizon);
         mu[j] = x.mu, sc[j] = x.scale;
       }
   };
@@ -1327,25 +1329,19 @@ int main(int argc, char** argv) {
     if (net.trained && !nnFirstTrained) nnFirstTrained = t;
     // New samples only every nnEvery sessions: a day's samples overlap the last
     // day's almost wholly, and taken daily they crowd the window with the last months (UK: CRPS +2.8%, 17 Nov).
-    if ((t - start) % nnEvery != 0) return;
+    if (t % nnEvery != start % nnEvery) return;
     features(t);
     const double c1 = clock();
-    // Resets more often than mcnnstep: the network learns only from the shares worth a forecast, those a strategy
-    // the model lists that day: its shapes are asked for no others,
-    // and the rest only crowded its window and its training time.
-    std::vector<char> worthy;
-    if (nnAdaptive) {
-      worthy.assign(N, 0);
-      for (std::size_t i = 0; i < N && i < score.size(); ++i) worthy[i] = std::isfinite(score[i]);
-    }
-    {  // each share's sample in parallel, then kept in the shares' order
+    {  // each seen share's sample in parallel, then kept in the shares' order
       std::vector<strat::NnSample> got(N);
       std::vector<char> has(N, 0);
       backend->parallelFor(N, [&](std::size_t a, std::size_t e) {
-        for (std::size_t i = a; i < e; ++i) has[i] = nnOk[i] && (worthy.empty() || worthy[i]) && strat::nnSample(d, t, i, &nnF[i * strat::kNF], mc, got[i]);
+        for (std::size_t i = a; i < e; ++i) has[i] = nnOk[i] && strat::nnSample(d, t, i, &nnF[i * strat::kNF], mc, got[i]);
       });
+      const std::size_t from = nnSamples.size();
       for (std::size_t i = 0; i < N; ++i)
         if (has[i]) nnSamples.push_back(got[i]);
+      strat::nnRelative(nnSamples.data() + from, nnSamples.size() - from);
     }
     prof.sample += clock() - c1;
   };
@@ -1355,6 +1351,12 @@ int main(int argc, char** argv) {
     of = c.size(), decided = t;
     target.clear();
     learn(t, 2);
+    if (net.trained && !rescan) {
+      features(t);
+      auto& call = nnCalls.emplace_back(t, std::vector<std::pair<std::size_t, double>>{}).second;
+      for (std::size_t i = 0; i < N; ++i)
+        if (nnOk[i]) call.emplace_back(i, net.shape(&nnF[i * strat::kNF], mc.horizon).mu);
+    }
     std::vector<double> mu, sc;
     std::vector<std::size_t> cand;  // the candidates whose learnt trade gains (before costs), each with its order
     std::vector<strat::McOrder> ords;
@@ -1597,6 +1599,9 @@ int main(int argc, char** argv) {
   };
   if (rescan && !o.net.empty()) net.load(o.net);
   if (!o.books.empty()) std::filesystem::create_directories(o.books);
+  // The model learns through the warm-up's days too (walk-forward: each day only what was known by its close), so it
+  // trades from the first day on what the data's first year taught it, not from nothing.
+  for (std::size_t t = strat::kNnFirst; t < start && !rescan; ++t) learn(t, 2);
   for (std::size_t t = start; t + 1 < T && !rescan; ++t) {
     decide(t);
     // the evening's book as the bridge would have had it (the calibration's refits left to the backtest's own days)
@@ -1875,9 +1880,24 @@ int main(int argc, char** argv) {
                   "%.4f against the plain Monte Carlo's %.4f (lower is better: %+.1f%%)\n",
                   net.trained, nnStep ? (" (every " + std::to_string(nnStep) + " session" + (nnStep > 1 ? "s" : "") + ", the day's bars taken in)").c_str() : " (the resets)",
                   nnSamples.size(), a, b, b > 0 ? 100 * (a / b - 1) : 0.0);
+      double icS = 0, icQ = 0, icN = 0, icUp = 0;  // each day's rank correlation of mu with the moves that followed
+      for (const auto& [t0, call] : nnCalls) {
+        if (t0 + mc.horizon >= T) continue;
+        std::vector<double> f, y;
+        for (const auto& [i, mu] : call) {
+          const double a0 = d.Cf[t0 * N + i], b0 = d.Cf[(t0 + mc.horizon) * N + i];
+          if (a0 > 0 && b0 > 0) f.push_back(mu), y.push_back(std::log(b0 / a0));
+        }
+        if (f.size() < 20) continue;
+        const double ic = strat::nnRankCorr(f, y);
+        icS += ic, icQ += ic * ic, icN += 1, icUp += ic > 0;
+      }
+      const double icM = icN ? icS / icN : 0.0, icSd = icN > 1 ? std::sqrt(std::max(0.0, (icQ - icN * icM * icM) / (icN - 1))) : 0.0;
+      std::printf("strategy:   its direction (mu) against the shares' next %zu sessions, ranked across the day's shares: rank correlation %+.3f on average "
+                  "over %.0f days (t %.1f), above 0 on %.0f%% of them\n",
+                  mc.horizon, icM, icN, icSd > 0 ? icM / icSd * std::sqrt(icN) : 0.0, icN ? 100 * icUp / icN : 0.0);
       if (nnAdaptive)
-        std::printf("strategy:   adaptive learning (resets every session, mcnnstep %zu): trained at %zu resets (%zu early, its error on the outcomes realised since had drifted), the last training kept at %zu; "
-                    "samples only from the shares the model scored\n",
+        std::printf("strategy:   adaptive learning (resets every session, mcnnstep %zu): trained at %zu resets (%zu early, its error on the outcomes realised since had drifted), the last training kept at %zu\n",
                     nnStep, nnTrainings, nnDrifted, nnSkipped);
     }
     std::printf("strategy: the book chosen by the simulation at every reset: of every candidate, the %zu with the most expected log growth together on "

@@ -1,20 +1,23 @@
-// The differential neural overlay on the nested Monte Carlo (mcnn=1, apps/ofm_strategy).
+// The shape of the nested Monte Carlo's futures (apps/ofm_strategy).
 //
 // At every reset t0 the nested Monte Carlo builds each share's futures from blocks of its own real days (the
-// resets overlaid on real OHLCV). This network learns, for every share at every reset, how those futures should be
-// shaped: a daily drift mu and a volatility scale s applied to the real days drawn (each day's log move x becomes
-// mu + s * x), from what is known at t0 only:
-//   features  the share's 12-1, 6-1 and 1-month returns, its 63- and 252-session volatility and its distance from
-//             the 52-week high (each as its rank among the day's tradable shares, -0.5..0.5), the market's 12-month
-//             return and 63-session volatility; with mcpool, every strategy's score of the share (its rank that
-//             day): the network learns which strategy to trust for which share, in which market
-//   network   17 -> 16 tanh -> 2; mu = 0.002 tanh(o0) (at most 0.2% a day), s = exp(0.7 tanh(o1))
-//   loss      the CRPS of the share's simulated futures against its real return over the horizon: the mean of
-//             |X_p - y| less half the mean of |X_p - X_q|, X_p = mu h + s S_p (S_p: the path's sum of the drawn
-//             real days' moves, the share's own trend taken out and the market's put in)
-//   training  differential: the exact gradients through the paths, dL/dmu = h mean sign(X_p - y) and
-//             dL/ds = mean sign(X_p - y) S_p - mean|S_p - S_q| / 2, back through the network (Adam); walk-forward
-//             only, at each reset on the samples whose horizon had ended by then (never a later day)
+// resets overlaid on real OHLCV), the share's own trend taken out and the market's put in. This model learns, for
+// every share at every reset, how those futures should be shaped: a daily drift mu and a volatility scale s applied
+// to the real days drawn (each day's log move x becomes mu + s * x), from what is known at t0 only:
+//   features   slow: the share's 12-1, 6-1 and 1-month returns, its 63- and 252-session volatility and its distance
+//              from the 52-week high; fast, from its last bars: its last day's and last 5 days' returns, its last
+//              open's gap, its last day's move from the open, where it closed in the day's range and its last day's
+//              traded value against its usual (each as its rank among the day's tradable shares, -0.5..0.5); the
+//              market's 12-month return and 63-session volatility
+//   direction  mu: a ridge regression of the share's move over the horizon against the day's other shares' (yr:
+//              the market's own move taken out, the paths carry it) on its 12 ranks, solved exactly on the samples
+//              known by t0; mu = its forecast / h, at most 1% a day
+//   spread     s: the differential network 15 -> 16 tanh -> 1, s = exp(0.7 tanh(o)), trained on the CRPS of the
+//              share's simulated futures against its real return y: the mean of |X_p - y| less half the mean of
+//              |X_p - X_q|, X_p = mu h + s S_p (S_p: the path's sum of the drawn real days' moves); its exact
+//              gradient through the paths dL/ds = mean sign(X_p - y) S_p - mean|S_p - S_q| / 2, back through the
+//              network (Adam)
+//   training   walk-forward only: at each reset on the samples whose horizon had ended by then (never a later day)
 // Deterministic: a fixed start, the samples in a fixed order, one thread; every back end gives the same.
 #pragma once
 
@@ -33,8 +36,7 @@
 
 namespace strat {
 
-constexpr std::size_t kNS = 8;            // the strategies' scores a sample can carry (mcpool: every strategy's rank)
-constexpr std::size_t kNF = 9 + kNS, kNH = 16, kNP = 32;  // features, hidden units, the paths a training sample keeps
+constexpr std::size_t kNF = 15, kNR = 12, kNH = 16, kNP = 32;  // features (the first kNR ranks, 2 of the market's, 1), hidden units, the paths a sample keeps
 
 // The network's math is portable: exp from IEEE operations alone (+, -, *, / and an exact power of two), tanh from it.
 // The C libraries' exp, log, pow and tanh differ in the last bit between platforms (glibc natively, the WebAssembly
@@ -71,7 +73,44 @@ struct NnSample {
   float f[kNF];
   float S[kNP];
   float y, D;  // the real log return over the horizon; half the mean |S_p - S_q|
+  float yr;    // y less the mean of the day's samples' (nnRelative): the share's move against the others
   std::size_t ready;  // the day its horizon ends (usable only by a reset after it)
+};
+
+// The direction: the ridge regression of yr on the kNR ranks (no constant: both are centred on the day), solved
+// exactly (Gaussian elimination on the normal equations, the samples summed in their order: the same numbers on
+// every platform and back end).
+struct NnDirection {
+  double w[kNR] = {};
+  bool fitted = false;
+  double mu(const double* f, std::size_t h) const {
+    double x = 0;
+    for (std::size_t k = 0; k < kNR; ++k) x += w[k] * f[k];
+    return std::clamp(x / double(h), -kMuMax, kMuMax);
+  }
+  void fit(const std::vector<NnSample>& all, const std::vector<std::size_t>& idx) {
+    double A[kNR][kNR + 1] = {};
+    for (std::size_t j : idx) {
+      const NnSample& s = all[j];
+      for (std::size_t a = 0; a < kNR; ++a) {
+        for (std::size_t b = 0; b < kNR; ++b) A[a][b] += double(s.f[a]) * s.f[b];
+        A[a][kNR] += double(s.f[a]) * s.yr;
+      }
+    }
+    for (std::size_t a = 0; a < kNR; ++a) A[a][a] += kRidge * double(idx.size()) / 12.0;  // a rank's variance is 1/12
+    for (std::size_t c = 0; c < kNR; ++c)  // positive definite: no pivoting needed
+      for (std::size_t r = c + 1; r < kNR; ++r) {
+        const double q = A[r][c] / A[c][c];
+        for (std::size_t k = c; k <= kNR; ++k) A[r][k] -= q * A[c][k];
+      }
+    for (std::size_t c = kNR; c-- > 0;) {
+      double x = A[c][kNR];
+      for (std::size_t k = c + 1; k < kNR; ++k) x -= A[c][k] * w[k];
+      w[c] = x / A[c][c];
+    }
+    fitted = true;
+  }
+  static constexpr double kMuMax = 0.01, kRidge = 0.01;
 };
 
 class DiffNet {
@@ -80,14 +119,14 @@ class DiffNet {
     std::uint64_t h = seed;
     const auto u = [&] { h = mcMix(h); return (double(h >> 11) / 9007199254740992.0 - 0.5); };
     for (auto& r : W1) for (double& w : r) w = u() * 2 * std::sqrt(1.0 / kNF);
-    for (auto& r : W2) for (double& w : r) w = u() * 0.02;  // the outputs start near 0: mu 0, s 1 (the plain Monte Carlo)
+    for (double& w : W2) w = u() * 0.02;  // the output starts near 0: s 1 (the plain Monte Carlo)
     zero(m), zero(v);
   }
 
-  NnShape shape(const double* f) const {
-    double hid[kNH], o[2];
-    forward(f, hid, o);
-    return {kMu * nnTanh(o[0]), nnExp(kS * nnTanh(o[1]))};
+  // The share's shape at a reset: the direction's drift (0 before it is fitted) and the network's scale.
+  NnShape shape(const double* f, std::size_t h) const {
+    double hid[kNH];
+    return {dir_.fitted ? dir_.mu(f, h) : 0.0, nnExp(kS * nnTanh(forward(f, hid)))};
   }
 
   // One pass over the samples usable at day t0 (ready <= t0), the newest `limit` of them, in minibatches.
@@ -99,6 +138,7 @@ class DiffNet {
       if (all[j].ready <= t0) idx.push_back(j);  // its horizon ended by t0's close: known then
     if (idx.size() < 500) return;
     if (idx.size() > limit) idx.erase(idx.begin(), idx.end() - long(limit));
+    dir_.fit(all, idx);
     for (int e = 0; e < epochs; ++e) {
       std::uint64_t h = mcMix(0x51ED ^ (t0 * 131 + std::uint64_t(e)));
       for (std::size_t j = idx.size(); j > 1; --j) {  // a fixed shuffle (Fisher-Yates on the hash)
@@ -195,7 +235,7 @@ class DiffNet {
       if (s.ready > t0 || s.ready < from) continue;
       double f[kNF];
       for (std::size_t k = 0; k < kNF; ++k) f[k] = s.f[k];
-      const NnShape sh = shape(f);
+      const NnShape sh = shape(f, horizon);
       a += crps(s, sh.mu, sh.scale, horizon), b += crps(s, 0, 1, horizon), n += 1;
     }
     return {n ? a / n : 0, n ? b / n : 0};
@@ -206,26 +246,34 @@ class DiffNet {
   // The weights to a file and back (the evening's network: the 5-minute rescans shape with it, not retrained).
   bool save(const std::string& path) const {
     std::ofstream f(path, std::ios::binary);
+    const std::uint32_t layout[3] = {kNF, kNR, kNH};  // a file of another layout is never read as this one
+    f.write(reinterpret_cast<const char*>(layout), sizeof layout);
     f.write(reinterpret_cast<const char*>(&trained), sizeof trained);
+    f.write(reinterpret_cast<const char*>(&dir_), sizeof dir_);
     f.write(reinterpret_cast<const char*>(W1), sizeof W1), f.write(reinterpret_cast<const char*>(b1), sizeof b1);
-    f.write(reinterpret_cast<const char*>(W2), sizeof W2), f.write(reinterpret_cast<const char*>(b2), sizeof b2);
+    f.write(reinterpret_cast<const char*>(W2), sizeof W2), f.write(reinterpret_cast<const char*>(&b2), sizeof b2);
     return bool(f);
   }
   bool load(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
+    std::uint32_t layout[3] = {};
+    f.read(reinterpret_cast<char*>(layout), sizeof layout);
+    if (!f || layout[0] != kNF || layout[1] != kNR || layout[2] != kNH) return trained = 0, false;
     f.read(reinterpret_cast<char*>(&trained), sizeof trained);
+    f.read(reinterpret_cast<char*>(&dir_), sizeof dir_);
     f.read(reinterpret_cast<char*>(W1), sizeof W1), f.read(reinterpret_cast<char*>(b1), sizeof b1);
-    f.read(reinterpret_cast<char*>(W2), sizeof W2), f.read(reinterpret_cast<char*>(b2), sizeof b2);
+    f.read(reinterpret_cast<char*>(W2), sizeof W2), f.read(reinterpret_cast<char*>(&b2), sizeof b2);
     if (!f) trained = 0;
     return bool(f);
   }
 
  private:
-  static constexpr double kMu = 0.002, kS = 0.7, kLr = 0.003, kB1 = 0.9, kB2 = 0.999, kDecay = 1e-4;
+  static constexpr double kS = 0.7, kLr = 0.003, kB1 = 0.9, kB2 = 0.999, kDecay = 1e-4;
   static constexpr std::size_t kBatch = 128, kBlock = 16;  // a minibatch; the fused kernel's block of samples
-  double W1[kNH][kNF], b1[kNH] = {}, W2[2][kNH], b2[2] = {};
+  NnDirection dir_;
+  double W1[kNH][kNF], b1[kNH] = {}, W2[kNH], b2 = 0;
   struct Grad {
-    double W1[kNH][kNF], b1[kNH], W2[2][kNH], b2[2];
+    double W1[kNH][kNF], b1[kNH], W2[kNH], b2;
   };
   Grad m, v;
   std::vector<Grad> per_;  // a batch's per-block gradients (train on a back end)
@@ -238,21 +286,18 @@ class DiffNet {
   static void zero(G& g) {
     for (auto& r : g.W1) for (double& w : r) w = 0;
     for (double& w : g.b1) w = 0;
-    for (auto& r : g.W2) for (double& w : r) w = 0;
-    for (double& w : g.b2) w = 0;
+    for (double& w : g.W2) w = 0;
+    g.b2 = 0;
   }
 
-  void forward(const double* f, double* hid, double* o) const {
+  double forward(const double* f, double* hid) const {
+    double o = b2;
     for (std::size_t j = 0; j < kNH; ++j) {
       double z = b1[j];
       for (std::size_t k = 0; k < kNF; ++k) z += W1[j][k] * f[k];
-      hid[j] = nnTanh(z);
+      hid[j] = nnTanh(z), o += W2[j] * hid[j];
     }
-    for (std::size_t r = 0; r < 2; ++r) {
-      double z = b2[r];
-      for (std::size_t j = 0; j < kNH; ++j) z += W2[r][j] * hid[j];
-      o[r] = z;
-    }
+    return o;
   }
 
   static double crps(const NnSample& s, double mu, double sc, std::size_t h) {
@@ -263,25 +308,19 @@ class DiffNet {
 
   // The sample's gradient through the paths (the differential), back through the network.
   void accumulate(const NnSample& s, std::size_t h, Grad& g) const {
-    double f[kNF], hid[kNH], o[2];
+    double f[kNF], hid[kNH];
     for (std::size_t k = 0; k < kNF; ++k) f[k] = s.f[k];
-    forward(f, hid, o);
-    const double t0 = nnTanh(o[0]), t1 = nnTanh(o[1]);
-    const double mu = kMu * t0, sc = nnExp(kS * t1), H = double(h);
-    double dmu = 0, ds = 0;
+    const double t1 = nnTanh(forward(f, hid)), sc = nnExp(kS * t1), H = double(h), mu = dir_.fitted ? dir_.mu(f, h) : 0.0;
+    double ds = 0;
     for (std::size_t p = 0; p < kNP; ++p) {
-      const double x = mu * H + sc * s.S[p] - s.y, sg = x > 0 ? 1.0 : x < 0 ? -1.0 : 0.0;
-      dmu += sg * H, ds += sg * s.S[p];
+      const double x = mu * H + sc * s.S[p] - s.y;
+      ds += (x > 0 ? 1.0 : x < 0 ? -1.0 : 0.0) * s.S[p];
     }
-    dmu /= kNP, ds = ds / kNP - s.D;
-    const double d0 = dmu * kMu * (1 - t0 * t0), d1 = ds * sc * kS * (1 - t1 * t1);
-    const double dout[2] = {d0, d1};
-    for (std::size_t r = 0; r < 2; ++r) {
-      g.b2[r] += dout[r];
-      for (std::size_t j = 0; j < kNH; ++j) g.W2[r][j] += dout[r] * hid[j];
-    }
+    const double dout = (ds / kNP - s.D) * sc * kS * (1 - t1 * t1);
+    g.b2 += dout;
     for (std::size_t j = 0; j < kNH; ++j) {
-      const double dh = (dout[0] * W2[0][j] + dout[1] * W2[1][j]) * (1 - hid[j] * hid[j]);
+      g.W2[j] += dout * hid[j];
+      const double dh = dout * W2[j] * (1 - hid[j] * hid[j]);
       g.b1[j] += dh;
       for (std::size_t k = 0; k < kNF; ++k) g.W1[j][k] += dh * f[k];
     }
@@ -300,31 +339,34 @@ class DiffNet {
       for (std::size_t k = 0; k < kNF; ++k) upd(W1[j][k], g.W1[j][k], m.W1[j][k], v.W1[j][k], true);
       upd(b1[j], g.b1[j], m.b1[j], v.b1[j], false);
     }
-    for (std::size_t r = 0; r < 2; ++r) {
-      for (std::size_t j = 0; j < kNH; ++j) upd(W2[r][j], g.W2[r][j], m.W2[r][j], v.W2[r][j], true);
-      upd(b2[r], g.b2[r], m.b2[r], v.b2[r], false);
-    }
+    for (std::size_t j = 0; j < kNH; ++j) upd(W2[j], g.W2[j], m.W2[j], v.W2[j], true);
+    upd(b2, g.b2, m.b2, v.b2, false);
   }
 };
 
 // The features of every tradable share at day t (known after its close), ranked across the day's shares; false
-// for a share without a full year. out[i * kNF + k].
+// for a share without its last two closes. A feature a share lacks (too young for it, or no bar) takes the middle
+// rank, so the features need no full year: the model learns from the second month of the data. out[i * kNF + k].
+constexpr std::size_t kNnFirst = 22;  // the first day with features (a month of bars)
 inline void nnFeatures(const Data& d, std::size_t t, const char* in, std::vector<double>& out, std::vector<char>& ok, const Backend* be = nullptr) {
   const std::size_t N = d.N;
   out.assign(N * kNF, 0.0), ok.assign(N, 0);
-  if (t < 260) return;
+  if (t < kNnFirst) return;
   const auto lr = [&](std::size_t a, std::size_t b, std::size_t i) {
     const double x = d.Cf[a * N + i], y = d.Cf[b * N + i];
     return x > 0 && y > 0 ? std::log(y / x) : kNaN;
   };
-  std::vector<std::vector<double>> raw(6, std::vector<double>(N, kNaN));
+  const std::size_t y0 = t > 251 ? t - 251 : 1;  // the year's first day (or the data's)
+  std::vector<std::vector<double>> raw(kNR, std::vector<double>(N, kNaN));
   // One fused pass over each share's last year (in parallel on the back end): the year's high close and the 63- and
-  // 252-session volatilities together.
+  // 252-session volatilities together, then its last bars.
   const auto share = [&](std::size_t a, std::size_t e) {
     for (std::size_t i = a; i < e; ++i) {
-      if (!in[i]) continue;
+      const std::size_t x = t * N + i;
+      if (!in[i] || !std::isfinite(d.ret[x]) || !(d.Cf[x] > 0)) continue;
+      ok[i] = 1;
       double hi = 0, s63 = 0, q63 = 0, c63 = 0, s252 = 0, q252 = 0, c252 = 0;
-      for (std::size_t q = t - 251; q <= t; ++q) {
+      for (std::size_t q = y0; q <= t; ++q) {
         const double c = d.Cf[q * N + i], r = d.ret[q * N + i];
         hi = std::max(hi, c > 0 ? c : 0.0);
         if (std::isfinite(r)) {
@@ -333,28 +375,61 @@ inline void nnFeatures(const Data& d, std::size_t t, const char* in, std::vector
         }
       }
       const auto sd = [](double s1, double s2, double c, double n) { return c > std::floor(n / 2) ? std::sqrt(std::max(0.0, s2 / c - (s1 / c) * (s1 / c))) : kNaN; };
-      raw[0][i] = lr(t - 252, t - 21, i), raw[1][i] = lr(t - 126, t - 21, i), raw[2][i] = lr(t - 21, t, i);
-      raw[3][i] = sd(s63, q63, c63, 63), raw[4][i] = sd(s252, q252, c252, 252), raw[5][i] = hi > 0 && d.Cf[t * N + i] > 0 ? std::log(d.Cf[t * N + i] / hi) : kNaN;
-      bool all = true;
-      for (std::size_t k = 0; k < 6; ++k) all = all && std::isfinite(raw[k][i]);
-      ok[i] = all;
+      if (t >= 252) raw[0][i] = lr(t - 252, t - 21, i), raw[5][i] = hi > 0 ? std::log(d.Cf[x] / hi) : kNaN;
+      if (t >= 126) raw[1][i] = lr(t - 126, t - 21, i);
+      raw[2][i] = lr(t - 21, t, i), raw[3][i] = sd(s63, q63, c63, 63), raw[4][i] = sd(s252, q252, c252, 252);
+      const double o = d.O[x], h = d.H[x], l = d.L[x], c = d.C[x], pc = d.Cf[x - N];
+      raw[6][i] = d.ret[x], raw[7][i] = lr(t - 5, t, i);
+      if (o > 0 && pc > 0) raw[8][i] = std::log(o / pc);
+      if (o > 0 && c > 0) raw[9][i] = std::log(c / o);
+      if (h > l && c > 0) raw[10][i] = (c - l) / (h - l);
+      if (c > 0 && d.V[x] > 0 && d.value[x] > 0) raw[11][i] = std::log(c * d.V[x] / d.value[x]);
     }
   };
   if (be) be->parallelFor(N, share);
   else share(0, N);
-  for (std::size_t k = 0; k < 6; ++k) {  // ranks -0.5..0.5 among the shares with every feature
+  for (std::size_t k = 0; k < kNR; ++k) {  // ranks -0.5..0.5 among the shares that have the feature
     std::vector<std::pair<double, std::size_t>> v;
     for (std::size_t i = 0; i < N; ++i)
-      if (ok[i]) v.emplace_back(raw[k][i], i);
+      if (ok[i] && std::isfinite(raw[k][i])) v.emplace_back(raw[k][i], i);
     std::sort(v.begin(), v.end());
     for (std::size_t r = 0; r < v.size(); ++r) out[v[r].second * kNF + k] = v.size() > 1 ? double(r) / double(v.size() - 1) - 0.5 : 0.0;
   }
+  const std::size_t q63 = t > 62 ? t - 62 : 1;
   double m12 = 0, s = 0, s2 = 0;
-  for (std::size_t q = t - 251; q <= t; ++q) m12 += d.mkt[q];
-  for (std::size_t q = t - 62; q <= t; ++q) s += d.mkt[q], s2 += d.mkt[q] * d.mkt[q];
-  const double mv = std::sqrt(std::max(0.0, s2 / 63 - (s / 63) * (s / 63)));
+  for (std::size_t q = y0; q <= t; ++q) m12 += d.mkt[q];
+  for (std::size_t q = q63; q <= t; ++q) s += d.mkt[q], s2 += d.mkt[q] * d.mkt[q];
+  const double n63 = double(t - q63 + 1), mv = std::sqrt(std::max(0.0, s2 / n63 - (s / n63) * (s / n63)));
   for (std::size_t i = 0; i < N; ++i)
-    if (ok[i]) out[i * kNF + 6] = std::clamp(2 * m12, -1.5, 1.5), out[i * kNF + 7] = std::clamp(50 * mv - 0.5, -1.5, 1.5), out[i * kNF + 8] = 1.0;
+    if (ok[i]) out[i * kNF + 12] = std::clamp(2 * m12, -1.5, 1.5), out[i * kNF + 13] = std::clamp(50 * mv - 0.5, -1.5, 1.5), out[i * kNF + 14] = 1.0;
+}
+
+// A day's samples' moves against each other (yr: y less their mean): the direction the network learns, the market's
+// own move taken out.
+inline void nnRelative(NnSample* s, std::size_t n) {
+  double m = 0;
+  for (std::size_t j = 0; j < n; ++j) m += s[j].y;
+  m = n ? m / double(n) : 0.0;
+  for (std::size_t j = 0; j < n; ++j) s[j].yr = float(s[j].y - m);
+}
+
+// The rank correlation of two lists (Spearman; ties by their order): how well a day's forecasts ordered the shares'
+// moves that followed.
+inline double nnRankCorr(const std::vector<double>& a, const std::vector<double>& b) {
+  const std::size_t n = a.size();
+  if (n < 3 || b.size() != n) return 0.0;
+  const auto rank = [n](const std::vector<double>& v) {
+    std::vector<std::size_t> o(n);
+    for (std::size_t j = 0; j < n; ++j) o[j] = j;
+    std::stable_sort(o.begin(), o.end(), [&](std::size_t x, std::size_t y) { return v[x] < v[y]; });
+    std::vector<double> r(n);
+    for (std::size_t j = 0; j < n; ++j) r[o[j]] = double(j);
+    return r;
+  };
+  const auto ra = rank(a), rb = rank(b);
+  double sxy = 0;
+  for (std::size_t j = 0; j < n; ++j) sxy += (ra[j] - (n - 1) / 2.0) * (rb[j] - (n - 1) / 2.0);
+  return sxy / (double(n) * (double(n) * n - 1) / 12.0);
 }
 
 // A training sample for share i at reset t: its features, kNP futures' sums of drawn real days (the share's own
@@ -389,7 +464,7 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
     for (std::size_t q = 0; q < kNP; ++q) D += std::fabs(double(out.S[p]) - out.S[q]);
   out.D = float(D / (2.0 * kNP * kNP));
   for (std::size_t k = 0; k < kNF; ++k) out.f[k] = float(f[k]);
-  out.y = float(std::log(b / a)), out.ready = t + h;
+  out.y = out.yr = float(std::log(b / a)), out.ready = t + h;
   return true;
 }
 
