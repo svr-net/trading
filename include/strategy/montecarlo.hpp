@@ -93,10 +93,11 @@ inline void mcDays(std::size_t t0, std::size_t T, const McSpec& s, std::uint64_t
 // when the day closed over it); a day that reached both: the stop. The next days: an open through either level sells
 // there, else the stop, then the take-profit; the close of its holding period's last session (or the horizon's)
 // otherwise.
-// Its return after the round trip (not bought: 0).
+// Its return before the round trip (not bought: 0; bought: whether it was).
 inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::vector<std::size_t>& days, const McOrder& ord, double adj = 1.0,
-                     double scale = 1.0, const double* pre = nullptr) {
+                     double scale = 1.0, const double* pre = nullptr, bool* bought = nullptr) {
   const std::size_t N = d.N;
+  if (bought) *bought = false;
   const double c0 = d.Cf[t0 * N + i];
   if (!(c0 > 0)) return 0.0;
   const double lim = ord.lim * c0, tk = ord.take * c0, sl = ord.stop * c0;
@@ -128,6 +129,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
       else if (ord.allDay && l < lim && covers(lim, true)) E = lim, late = true;
       else return 0.0;
       in = true;
+      if (bought) *bought = true;
       const bool tH = tk > 0 && (late ? tk > E && c >= tk : o >= tk || (h >= tk && covers(tk, false)));
       const bool stopped = sl > 0 && l <= sl && !(tH && !late && (o >= tk || d.highFirst(q, i)));
       X = stopped ? std::min(sl, E) * ord.slip : tH ? std::max(tk, E) : c, mark = c;
@@ -191,14 +193,13 @@ struct McReset {
   std::vector<double> book, share;
 };
 
-// mu, scale: each listed share's shape from the network (empty: the plain Monte Carlo): a daily log drift added to
-// the drawn days and their scale.
+// scale: each listed share's spread from the network (empty: the plain Monte Carlo): the drawn days' scale.
 inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>& list, const std::vector<McOrder>& orders, std::size_t k, const McSpec& s,
-                  std::uint64_t resetKey, const Backend& b, McReset& r, const std::vector<double>& mu = {}, const std::vector<double>& scale = {}) {
+                  std::uint64_t resetKey, const Backend& b, McReset& r, const std::vector<double>& scale = {}) {
   const std::size_t P = s.paths, S = list.size();
   r.book.assign(P, 0.0), r.share.assign(S * P, 0.0);
   std::vector<double> adj(S), sc(S, 1.0);
-  for (std::size_t j = 0; j < S; ++j) adj[j] = mcAdjust(d, t0, list[j], s) * (j < mu.size() ? std::exp(mu[j]) : 1.0), sc[j] = j < scale.size() ? scale[j] : 1.0;
+  for (std::size_t j = 0; j < S; ++j) adj[j] = mcAdjust(d, t0, list[j], s), sc[j] = j < scale.size() ? scale[j] : 1.0;
   std::vector<McTable> tab(S);  // the fused kernel: each share's scaled bars once for the reset
   b.parallelFor(S, [&](std::size_t a, std::size_t e) {
     for (std::size_t j = a; j < e; ++j) mcTable(d, t0, list[j], sc[j], s, tab[j]);
