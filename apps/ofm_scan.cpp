@@ -10,6 +10,8 @@
 //       allows, the final orders at the amount the bridge places. Writes report/ofm.json, report/ofm.txt,
 //       report/budget.json, report/strategies.json and, with --publish-orders, the bridge's orders to
 //       data/eoddata/orders/<MARKET>.json and the bridge's 5-minute rescans' inputs (OFM_LEARN_CACHE/rescan).
+//   ofm_scan split --market UK [--config config/markets.json] [--fx data/futures.csv]   the account's split made again at
+//                  publishing, on every market's newest published record, into the book and the reports (stamped now)
 //   ofm_scan track report/ofm.json web/data/track.json         the scan's last day added to the live record (once a date)
 //   ofm_scan mail  report/ofm.json web/data/track.json [--print] the daily report by SMTP (SMTP_SERVER, SMTP_PORT,
 //                  SMTP_USERNAME, SMTP_PASSWORD, MAIL_TO, MAIL_FROM); without SMTP_SERVER printed, nothing sent
@@ -609,6 +611,144 @@ bool fresh(const ojson& b, int days = 10) {
   return d.size() >= 10 && isDay(d.substr(0, 10)) && daysBetween(d.substr(0, 10), today()) <= days;
 }
 
+// The account's daily limit across the markets, in EUR: its daily_max less the reserve, and no margin: never more than
+// the account's own money (its net liquidation, the bridge's last read of it in the store's bridge/cloud/account.json),
+// the reserve kept out.
+double dailyOf(const ojson& acc, const std::map<std::string, double>& rates) {
+  double daily = std::max(0.0, acc.value("daily_max", 0.0) - acc.value("reserve", 0.0));
+  ojson a;
+  if (daily > 0 && tryOJson("data/eoddata/bridge/cloud/account.json", a) && a.contains("tiles") && a["tiles"].is_array())
+    for (const auto& t : a["tiles"])
+      if (t.value("label", std::string()) == "Net liquidation" && t.contains("value") && t["value"].is_number()) {
+        const std::string c = t.value("currency", std::string("EUR"));
+        if (c == "EUR" || rates.count(c)) {
+          const double own = std::max(0.0, t["value"].get<double>() / (c == "EUR" ? 1.0 : rates.at(c)) - acc.value("reserve", 0.0));
+          if (own < daily)
+            std::cout << "budget:   the account's own money " << thousands(own) << " EUR a day (its net liquidation less the reserve) under the limit " << thousands(daily) << ": no margin\n";
+          daily = std::min(daily, own);
+        }
+      }
+  return daily;
+}
+
+// The account's split of its money across the markets, and this market's share of it: the learnt rule on every market's
+// record as published (web/data/budget-*.json) and this market's own, moved from the newest published split (the store's
+// books) by this one's evidence.
+struct Split {
+  std::map<std::string, double> alloc;       // each market's share of the account's limit
+  std::map<std::string, SplitState> filter;  // the split's filter, carried to the next scan in the book
+  double share = 1.0, floor = 0.0;           // this market's share; the least each market has on paper
+  std::string moved, rule, edges;            // said: the split moved, the rule learnt, each market's case for money (fund_t)
+};
+Split splitOf(const ojson& config, const std::string& market, const Record& record, double daily, const std::map<std::string, double>& rates, bool paper) {
+  const ojson acc = config.value("account", ojson::object());
+  std::map<std::string, double> alloc;
+  std::map<std::string, SplitState> filterState;
+  double share = 1.0, floor_ = 0.0;
+  std::string moved, splitRule, splitEdges;
+  const auto pub = publishedBudgets(config);
+  std::map<std::string, Record> recs;
+  std::map<std::string, double> held;
+  const bool byEdge = acc.contains("fund_t") && acc["fund_t"].is_number();
+  std::string edges;  // fund_t: each market's case, said
+  const auto edgeOk = [&](const std::string& m, const Record& r) {
+    if (!byEdge) return true;
+    std::string why;
+    const bool shown = edgeShown(r, acc["fund_t"].get<double>(), &why), always = fundingOf(acc, m) == "always";
+    edges += std::string(edges.empty() ? "" : "; ") + m + (shown || always ? " funded (" : " not funded (") + why + (always && !shown ? "; the account funds it always" : "") + ")";
+    return shown || always;
+  };
+  for (const auto& [m, bb] : pub) {
+    if (m == market || !fresh(bb) || fundingOf(acc, m) == "never") continue;
+    if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
+      if (Record r = recordOf(bb["record"]); edgeOk(m, r)) recs[m] = r;
+    } else {
+      held[m] = bb.value("share", 0.0);
+    }
+  }
+  if (fundingOf(acc, market) != "never" && edgeOk(market, record)) recs[market] = record;  // a market not funded: no share (its record still published)
+  if (!edges.empty()) splitEdges = edges;
+  double room = 1.0;
+  for (const auto& [m, v] : held) room -= v;
+  room = std::max(0.0, room);
+  floor_ = paper ? acc.value("paper_floor", 0.05) : 0.0;
+  std::map<std::string, double> floors;  // paper_floors: a market's own floor on paper ({"US": 0.3, "UK": 0.1})
+  if (paper && acc.contains("paper_floors") && acc["paper_floors"].is_object())
+    for (auto it = acc["paper_floors"].begin(); it != acc["paper_floors"].end(); ++it) floors[it.key()] = it.value().get<double>();
+  const LearntSplit ls = learntSplit(recs, acc.value("market_cap", 0.5), floor_, &floors);
+  {  // the split moved from the newest published one (its filter's state) toward this scan's by this scan's evidence
+    const auto noise = splitNoise(recs, acc.value("market_cap", 0.5), floor_, &floors, ls.w);
+    filterState = priorSplit(config);
+    const bool had = !filterState.empty();
+    const auto w = filterSplit(ls.w, noise, filterState);
+    std::string each;
+    for (const auto& [m, v] : w)
+      each += std::string(each.empty() ? "" : ", ") + m + " " + f("%.1f%%", 100 * v) + " (this scan's " + f("%.1f%%", 100 * (ls.w.count(m) ? ls.w.at(m) : 0.0)) + ", its noise " +
+              f("%.1f", 100 * std::sqrt(noise.count(m) ? noise.at(m) : 0.0)) + " points)";
+    moved = std::string("budget:   the split moved ") + (had ? "from the newest published one toward this scan's by its evidence" : "to this scan's (no earlier state)") + ": " + each;
+    for (const auto& [m, v] : w) alloc[m] = v * room;
+  }
+  {
+    std::string each;
+    for (std::size_t r = 0; r < ls.growth.size(); ++r)
+      each += std::string(each.empty() ? "" : "; ") + ruleName(ls.growth[r].first) + " " + f("%+.1f%%", 100 * ls.growth[r].second) + " (weight " + f("%.0f%%", 100 * ls.weight[r]) + ")";
+    splitRule = "budget:   the split learnt on the markets' records (each rule's split from the days before, realised on the next, " + std::to_string(ls.days) +
+                " days, a year's growth; the rules together, each weighted by the wealth it made): " + each;
+  }
+  {  // a share too small for the market's smallest book (one order a slot) given to the others
+    std::map<std::string, double> need;
+    for (const auto& [m, v] : alloc) {
+      if (!config["markets"].contains(m) || !CURRENCY.count(m) || !rates.count(CURRENCY.at(m))) continue;
+      int least = 0;
+      for (const auto& k : config["markets"][m].value("budget", ojson::object()).value("slots", ojson::array()))
+        if (k.is_number() && k.get<int>() > 0 && (least == 0 || k.get<int>() < least)) least = k.get<int>();
+      if (least > 0 && daily > 0) need[m] = MIN_ORDER * least / (daily * rates.at(CURRENCY.at(m)));
+    }
+    alloc = moveIdle(alloc, need);
+  }
+  share = alloc.count(market) ? alloc[market] : 0.0;
+  if (!paper) {  // growing only into its part of what is free
+    std::vector<std::string> withBudget;
+    for (auto it = config["markets"].begin(); it != config["markets"].end(); ++it)
+      if (it.value().contains("budget")) withBudget.push_back(it.key());
+    double others = 0;
+    std::size_t growers = 1;
+    for (const auto& m : withBudget) {
+      if (m == market) continue;
+      double sh = 1.0 / double(withBudget.size());
+      if (pub.count(m) && fresh(pub.at(m))) sh = pub.at(m).value("share", 0.0);
+      others += sh;
+      const bool grows = !(pub.count(m) && fresh(pub.at(m)) && pub.at(m).contains("score")) || pub.at(m)["score"].get<double>() > 0;
+      growers += grows;
+    }
+    double own = 1.0 / double(std::max<std::size_t>(1, withBudget.size()));
+    if (pub.count(market) && pub.at(market).value("share", 0.0) > 0) own = pub.at(market)["share"].get<double>();
+    const double freeRoom = std::max(0.0, 1.0 - own - others);
+    share = std::min({share, own + freeRoom / double(growers), std::max(0.0, 1.0 - others)});
+  }
+  return {alloc, filterState, share, floor_, moved, splitRule, splitEdges};
+}
+// The split written into a budget, and when: the bridge sizes every market on the newest one. A share under SPLIT_FLOOR
+// written as none: the split's weights never reach 0 exactly (US 2.4e-129, EU 4e-13, 18 Dec), and a market given any share
+// was taken as funded (the desk listed its kept orders at 0, the bridge watched them).
+void stampSplit(ojson& b, const Split& sp) {
+  if (sp.alloc.empty()) return;
+  ojson w = ojson::object();
+  for (const auto& [m, v] : sp.alloc) w[m] = v >= SPLIT_FLOOR ? v : 0.0;
+  b["split"] = w;
+  if (!sp.filter.empty()) {
+    ojson fs_ = ojson::object();
+    for (const auto& [m, fst] : sp.filter) fs_[m] = {{"p", fst.p}, {"q", fst.q}, {"n", fst.n}};
+    b["filter"] = fs_, b["splitState"] = SPLIT_STATE;
+  }
+  const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+  std::tm u{};
+  gmtime_r(&now, &u);
+  char at[32];
+  std::strftime(at, sizeof at, "%Y-%m-%dT%H:%M:%SZ", &u);
+  b["at"] = at;
+}
+
 std::map<std::string, std::vector<double>> ordersOf(const std::string& path) {  // each day's orders' results (unfilled 0)
   std::map<std::string, std::vector<double>> out;
   std::string text;
@@ -872,25 +1012,10 @@ int cmdRun(const std::vector<std::string>& args) {
   };
   fs::create_directories("data/budget");
   const ojson acc = config.value("account", ojson::object());
-  double daily = std::max(0.0, acc.value("daily_max", 0.0) - acc.value("reserve", 0.0));
   const std::string cur = acc.value("currency", std::string("EUR"));
   const bool paper = acc.value("paper", false);
   const auto rates = fxRates(fxPath);
-  {  // no margin: the limit is never more than the account's own money (its net liquidation, the bridge's last read of
-     // it in the store's bridge/cloud/account.json, in EUR), the reserve kept out
-    ojson a;
-    if (daily > 0 && tryOJson("data/eoddata/bridge/cloud/account.json", a) && a.contains("tiles") && a["tiles"].is_array())
-      for (const auto& t : a["tiles"])
-        if (t.value("label", std::string()) == "Net liquidation" && t.contains("value") && t["value"].is_number()) {
-          const std::string c = t.value("currency", std::string("EUR"));
-          if (c == "EUR" || rates.count(c)) {
-            const double own = std::max(0.0, t["value"].get<double>() / (c == "EUR" ? 1.0 : rates.at(c)) - acc.value("reserve", 0.0));
-            if (own < daily)
-              std::cout << "budget:   the account's own money " << thousands(own) << " EUR a day (its net liquidation less the reserve) under the limit " << thousands(daily) << ": no margin\n";
-            daily = std::min(daily, own);
-          }
-        }
-  }
+  const double daily = dailyOf(acc, rates);
   const std::string mcur = CURRENCY.at(market);
   if (daily > 0) {  // the runs at the whole limit (the record then shares it out)
     if (cur != "EUR" || !rates.count(mcur)) die(market + ": no rate for " + mcur + " (or the limit's currency " + cur + " is not EUR)");
@@ -1080,90 +1205,13 @@ int cmdRun(const std::vector<std::string>& args) {
   const double score = shrunk(lastMeta, HALF_LIFE);
   double share = 1.0, floor_ = 0.0;
   std::map<std::string, double> alloc;
-  std::map<std::string, SplitState> filterState;  // the split's filter, carried to the next scan in the book
   std::string splitRule;  // the split's rule learnt, said
   std::string splitEdges;  // fund_t: each market's case for money, said
-  if (daily > 0) {  // this market's share of the account's limit
-    const auto pub = publishedBudgets(config);
-    std::map<std::string, Record> recs;
-    std::map<std::string, double> held;
-    const bool byEdge = acc.contains("fund_t") && acc["fund_t"].is_number();
-    std::string edges;  // fund_t: each market's case, said
-    const auto edgeOk = [&](const std::string& m, const Record& r) {
-      if (!byEdge) return true;
-      std::string why;
-      const bool shown = edgeShown(r, acc["fund_t"].get<double>(), &why), always = fundingOf(acc, m) == "always";
-      edges += std::string(edges.empty() ? "" : "; ") + m + (shown || always ? " funded (" : " not funded (") + why + (always && !shown ? "; the account funds it always" : "") + ")";
-      return shown || always;
-    };
-    for (const auto& [m, bb] : pub) {
-      if (m == market || !fresh(bb) || fundingOf(acc, m) == "never") continue;
-      if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
-        if (Record r = recordOf(bb["record"]); edgeOk(m, r)) recs[m] = r;
-      } else {
-        held[m] = bb.value("share", 0.0);
-      }
-    }
-    if (fundingOf(acc, market) != "never" && edgeOk(market, record)) recs[market] = record;  // a market not funded: no share (its record still published)
-    if (!edges.empty()) splitEdges = edges;
-    double room = 1.0;
-    for (const auto& [m, v] : held) room -= v;
-    room = std::max(0.0, room);
-    floor_ = paper ? acc.value("paper_floor", 0.05) : 0.0;
-    std::map<std::string, double> floors;  // paper_floors: a market's own floor on paper ({"US": 0.3, "UK": 0.1})
-    if (paper && acc.contains("paper_floors") && acc["paper_floors"].is_object())
-      for (auto it = acc["paper_floors"].begin(); it != acc["paper_floors"].end(); ++it) floors[it.key()] = it.value().get<double>();
-    const LearntSplit ls = learntSplit(recs, acc.value("market_cap", 0.5), floor_, &floors);
-    {  // the split moved from the newest published one (its filter's state) toward this scan's by this scan's evidence
-      const auto noise = splitNoise(recs, acc.value("market_cap", 0.5), floor_, &floors, ls.w);
-      filterState = priorSplit(config);
-      const bool had = !filterState.empty();
-      const auto w = filterSplit(ls.w, noise, filterState);
-      std::string each;
-      for (const auto& [m, v] : w)
-        each += std::string(each.empty() ? "" : ", ") + m + " " + f("%.1f%%", 100 * v) + " (this scan's " + f("%.1f%%", 100 * (ls.w.count(m) ? ls.w.at(m) : 0.0)) + ", its noise " +
-                f("%.1f", 100 * std::sqrt(noise.count(m) ? noise.at(m) : 0.0)) + " points)";
-      std::cout << "budget:   the split moved " << (had ? "from the newest published one toward this scan's by its evidence" : "to this scan's (no earlier state)") << ": " << each << "\n";
-      for (const auto& [m, v] : w) alloc[m] = v * room;
-    }
-    {
-      std::string each;
-      for (std::size_t r = 0; r < ls.growth.size(); ++r)
-        each += std::string(each.empty() ? "" : "; ") + ruleName(ls.growth[r].first) + " " + f("%+.1f%%", 100 * ls.growth[r].second) + " (weight " + f("%.0f%%", 100 * ls.weight[r]) + ")";
-      splitRule = "budget:   the split learnt on the markets' records (each rule's split from the days before, realised on the next, " + std::to_string(ls.days) +
-                  " days, a year's growth; the rules together, each weighted by the wealth it made): " + each;
-    }
-    {  // a share too small for the market's smallest book (one order a slot) given to the others
-      std::map<std::string, double> need;
-      for (const auto& [m, v] : alloc) {
-        if (!config["markets"].contains(m) || !CURRENCY.count(m) || !rates.count(CURRENCY.at(m))) continue;
-        int least = 0;
-        for (const auto& k : config["markets"][m].value("budget", ojson::object()).value("slots", ojson::array()))
-          if (k.is_number() && k.get<int>() > 0 && (least == 0 || k.get<int>() < least)) least = k.get<int>();
-        if (least > 0 && daily > 0) need[m] = MIN_ORDER * least / (daily * rates.at(CURRENCY.at(m)));
-      }
-      alloc = moveIdle(alloc, need);
-    }
-    share = alloc.count(market) ? alloc[market] : 0.0;
-    if (!paper) {  // growing only into its part of what is free
-      std::vector<std::string> withBudget;
-      for (auto it = config["markets"].begin(); it != config["markets"].end(); ++it)
-        if (it.value().contains("budget")) withBudget.push_back(it.key());
-      double others = 0;
-      std::size_t growers = 1;
-      for (const auto& m : withBudget) {
-        if (m == market) continue;
-        double sh = 1.0 / double(withBudget.size());
-        if (pub.count(m) && fresh(pub.at(m))) sh = pub.at(m).value("share", 0.0);
-        others += sh;
-        const bool grows = !(pub.count(m) && fresh(pub.at(m)) && pub.at(m).contains("score")) || pub.at(m)["score"].get<double>() > 0;
-        growers += grows;
-      }
-      double own = 1.0 / double(std::max<std::size_t>(1, withBudget.size()));
-      if (pub.count(market) && pub.at(market).value("share", 0.0) > 0) own = pub.at(market)["share"].get<double>();
-      const double freeRoom = std::max(0.0, 1.0 - own - others);
-      share = std::min({share, own + freeRoom / double(growers), std::max(0.0, 1.0 - others)});
-    }
+  if (daily > 0) {  // this market's share of the account's limit, on the records as this scan finds them: its orders'
+                    // money. The published split is made again at publishing, on every market's newest record (split).
+    const Split sp = splitOf(config, market, record, daily, rates, paper);
+    std::cout << sp.moved << "\n";
+    alloc = sp.alloc, share = sp.share, floor_ = sp.floor, splitRule = sp.rule, splitEdges = sp.edges;
     total = daily * share * rates.at(mcur);
     // less than one order is no money (the split's leftovers, 3e-08 of a share, made a final run at nothing: it learnt
     // nothing and wrote its empty learn cache over the budget run's, the same configuration's)
@@ -1392,24 +1440,6 @@ int cmdRun(const std::vector<std::string>& args) {
     book["unfunded"] = book.value("orders", ojson::array()), book["orders"] = ojson::array(), book["watch"] = ojson::array();
   book["budget"] = {{"total", total}, {"trades", split}, {"amount", total / split}, {"share", share}};
   if (daily > 0) book["budget"]["full"] = daily * rates.at(mcur);  // the whole account's money in this market's currency
-  if (!alloc.empty()) {  // the whole split this scan learnt, and when: the bridge sizes every market on the newest one
-    // a share under SPLIT_FLOOR written as none: the split's weights never reach 0 exactly (US 2.4e-129, EU 4e-13, 18 Dec),
-    // and a market given any share was taken as funded (the desk listed its kept orders at 0, the bridge watched them)
-    ojson sp = ojson::object();
-    for (const auto& [m, v] : alloc) sp[m] = v >= SPLIT_FLOOR ? v : 0.0;
-    book["budget"]["split"] = sp;
-    if (!filterState.empty()) {
-      ojson fs_ = ojson::object();
-      for (const auto& [m, fst] : filterState) fs_[m] = {{"p", fst.p}, {"q", fst.q}, {"n", fst.n}};
-      book["budget"]["filter"] = fs_, book["budget"]["splitState"] = SPLIT_STATE;
-    }
-    const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    std::tm u{};
-    gmtime_r(&now, &u);
-    char at[32];
-    std::strftime(at, sizeof at, "%Y-%m-%dT%H:%M:%SZ", &u);
-    book["budget"]["at"] = at;
-  }
   // each share's opening, learnt from its 5-minute bars so far (scan/opening.hpp): how long its opening's noise lasts
   // and how deep it goes; the bridge keeps the share's stop that much further down until it is over
   if (!intraday.empty()) {
@@ -1430,6 +1460,11 @@ int cmdRun(const std::vector<std::string>& args) {
   }
   writeFile("data/budget/orders-" + K + ".json", book.dump());
   if (publish) {
+    // the split published before stays the newest until the publishing makes this one, on every market's newest
+    // record (split): its state is that one's start, as it was this scan's
+    if (ojson was; tryOJson("data/eoddata/orders/" + market + ".json", was) && was.contains("budget") && was["budget"].is_object())
+      for (const char* k : {"split", "filter", "splitState", "at"})
+        if (was["budget"].contains(k)) book["budget"][k] = was["budget"][k];
     writeFile("data/eoddata/orders/" + market + ".json", book.dump());
     // the desk shares' learnt brackets day by day (the page's charts draw them as bands over the bars)
     if (fs::exists("data/budget/levels-" + K + ".json"))
@@ -1466,6 +1501,59 @@ int cmdRun(const std::vector<std::string>& args) {
     index["strategies"].push_back(entry({{"budget", {{"total", total}, {"trades", trades}, {"amount", total / trades}}}, {"params", ps}}));
   }
   writeFile("report/strategies.json", index.dump(1));
+  return 0;
+}
+
+// ofm_scan split --market UK [--config config/markets.json] [--fx data/futures.csv]: the account's split made again at
+// publishing, on every market's newest published record (web/data/budget-*.json as main holds them now) and this scan's
+// own (report/budget.json), stamped now: into the market's book (data/eoddata/orders/<MARKET>.json, when published), the
+// page's report (report/ofm.json) and its budget (report/budget.json). The scan's publishing runs it after every fetch of
+// main, so the scan that publishes last has seen every market's newest record, and its split, the newest, is the one the
+// bridge and the page size every market on. Before (19 Dec), each scan split the money on the records as they were when
+// it started: the US's, started before APAC's had finished, gave APAC 10% on APAC's record of the day before.
+int cmdSplit(const std::vector<std::string>& a) {
+  const std::string market = opt(a, "market"), configPath = opt(a, "config", "config/markets.json"), fxPath = opt(a, "fx", "data/futures.csv");
+  if (market.empty()) die("--market");
+  const ojson config = readOJson(configPath);
+  if (!config["markets"].contains(market)) die(market + ": not in " + configPath);
+  const ojson acc = config.value("account", ojson::object());
+  const auto rates = fxRates(fxPath);
+  const double daily = dailyOf(acc, rates);
+  const std::string mcur = CURRENCY.at(market);
+  ojson own;
+  if (!(daily > 0) || !rates.count(mcur) || !tryOJson("report/budget.json", own)) {
+    std::cout << "split: " << market << ": no limit, rate or budget: none made\n";
+    return 0;
+  }
+  const Split sp = splitOf(config, market, recordOf(own.value("record", ojson::object())), daily, rates, acc.value("paper", false));
+  double share = sp.share, total = daily * share * rates.at(mcur);
+  if (total < MIN_ORDER) total = 0.0, share = 0.0;  // less than one order is no money, as in the scan
+  ojson al = ojson::object();
+  for (const auto& [m, v] : sp.alloc) al[m] = v;
+  const double next = std::max(1.0, own.value("next", 1.0));
+  own["share"] = share, own["total"] = total, own["amount"] = total / next, own["allocation"] = al;
+  writeFile("report/budget.json", own.dump(1));
+  ojson stamp = ojson::object();
+  stampSplit(stamp, sp);
+  const auto restamp = [&](const std::string& path) {  // a file's budget: this market's money and the split, now
+    ojson j;
+    if (!tryOJson(path, j)) return;
+    ojson& b = j["budget"];
+    const double trades = std::max(1.0, b.value("trades", 1.0));
+    b["share"] = share, b["total"] = total, b["amount"] = total / trades;
+    for (auto it = stamp.begin(); it != stamp.end(); ++it) b[it.key()] = it.value();
+    writeFile(path, j.dump());
+  };
+  restamp("data/eoddata/orders/" + market + ".json");
+  restamp("report/ofm.json");
+  std::vector<std::pair<std::string, double>> sorted(sp.alloc.begin(), sp.alloc.end());
+  std::stable_sort(sorted.begin(), sorted.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
+  std::string each;
+  for (const auto& [m, v] : sorted) each += (each.empty() ? "" : ", ") + m + " " + f("%.1f%%", 100 * v);
+  std::cout << sp.moved << "\n";
+  if (!sp.edges.empty()) std::cout << "budget:   money only on a record's edge: " << sp.edges << "\n";
+  std::cout << "split: " << market << " at publishing, on every market's newest record (" << stamp.value("at", std::string("-")) << "): " << each << "; " << market << " "
+            << thousands(total) << " " << mcur << "\n";
   return 0;
 }
 
@@ -2151,6 +2239,40 @@ int cmdTest() {
       check(edgeShown(steady, 1.0, &why) && !edgeShown(faded, 1.0) && !edgeShown(flat, 1.0) && !edgeShown(Record{{"2026-01-01", 0.01}}, 1.0),
             "money only on a record's edge (" + why + "), none once it has gone or without one");
     }
+    {  // the split made again at publishing (split), on every market's newest published record, stamped now: a record
+       // published since the scan began moves it (19 Dec: the US's split gave APAC 10% on APAC's record of the day before)
+      const fs::path sd = fs::temp_directory_path() / "ofm_scan_split", home = fs::current_path();
+      fs::remove_all(sd);
+      for (const char* d : {"web/data", "report", "data/eoddata/orders"}) fs::create_directories(sd / d);
+      fs::current_path(sd);
+      writeFile("config.json", R"({"markets": {"UK": {}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0, "market_cap": 1}})");
+      writeFile("fx.csv", "date,ticker,open,high,low,close\n2026-12-18,FOREX:EURGBP,0.85,0.85,0.85,0.85\n");
+      const auto recJ = [](const Record& r) {
+        ojson j = ojson::object();
+        for (const auto& [d, v] : r) j[d] = v;
+        return j;
+      };
+      writeFile("report/budget.json", ojson{{"market", "UK"}, {"date", today()}, {"record", recJ(rec["UK"])}, {"next", 2}}.dump());
+      writeFile("report/ofm.json", ojson{{"budget", {{"trades", 2}}}}.dump());
+      writeFile("data/eoddata/orders/UK.json", ojson{{"orders", ojson::array()}, {"budget", {{"full", 17000.0}, {"trades", 2}, {"split", {{"UK", 0.5}, {"EU", 0.5}}}, {"at", "2026-01-01T00:00:00Z"}}}}.dump());
+      const auto splitWith = [&](const Record& eu) {  // EU's record as main holds it when the publishing runs
+        writeFile("web/data/budget-eu.json", ojson{{"market", "EU"}, {"date", today()}, {"record", recJ(eu)}}.dump());
+        std::ostringstream said;
+        auto* out = std::cout.rdbuf(said.rdbuf());
+        cmdSplit({"split", "--market", "UK", "--config", "config.json", "--fx", "fx.csv"});
+        std::cout.rdbuf(out);
+        return readOJson("data/eoddata/orders/UK.json")["budget"];
+      };
+      const ojson edge = splitWith(rec["EU"]), gone = splitWith(rec["APAC"]);  // EU's newest record: an edge, then none
+      const ojson budgetJ = readOJson("report/budget.json"), page = readOJson("report/ofm.json")["budget"];
+      fs::current_path(home);
+      fs::remove_all(sd);
+      const double e1 = edge["split"].value("EU", 0.0), e2 = gone["split"].value("EU", 0.0);
+      check(e1 > 0.2 && e2 < e1 - 0.1 && edge.value("at", "") > "2026-01-01T00:00:00Z" && gone.contains("filter") && std::fabs(budgetJ["allocation"].value("UK", 0.0) - gone["split"].value("UK", -1.0)) < 1e-12 &&
+                page["split"] == gone["split"] && page["at"] == gone["at"] && std::fabs(gone.value("total", 0.0) - 17000.0 * budgetJ.value("share", 0.0)) < 1e-6,
+            "the split made again at publishing, on every market's newest record: EU " + f("%.0f%%", 100 * e1) + " on its record with an edge, " + f("%.0f%%", 100 * e2) +
+                " once its newest has none; the book, the page and the budget alike");
+    }
     {  // each market's learnt settings: every combination, the later setting fastest; none without learn
       const auto none = learnVariants(ojson::parse(R"({"params": {"hold": 2}})"), "T");
       const auto vs = learnVariants(ojson::parse(R"({"params": {"hold": 2}, "learn": {"dayentry": [0, 1], "learnsize": [0, 2048]}})"), "T");
@@ -2515,7 +2637,7 @@ int cmdMomentum(const std::vector<std::string>& a) {
 
 int main(int argc, char** argv) {
   std::vector<std::string> a(argv + 1, argv + argc);
-  if (a.empty()) die("usage: ofm_scan run|track|mail|index|desk|charts|lowfirst|late|momentum|test ...", 2);
+  if (a.empty()) die("usage: ofm_scan run|split|track|mail|index|desk|charts|lowfirst|late|momentum|test ...", 2);
   try {
     if (a[0] == "run") return cmdRun(std::vector<std::string>(a.begin() + 1, a.end()));
     if (a[0] == "track") return cmdTrack(a);
@@ -2526,6 +2648,7 @@ int main(int argc, char** argv) {
     if (a[0] == "lowfirst") return cmdLowFirst(a);
     if (a[0] == "late") return cmdLate(a);
     if (a[0] == "momentum") return cmdMomentum(a);
+    if (a[0] == "split") return cmdSplit(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());
