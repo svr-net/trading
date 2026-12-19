@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <array>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -140,6 +141,9 @@ class Broker {
   virtual double lastClose(const Share&) { return NAN; }
   // The share's opening price today from its quote (delayed allowed; NaN: none), where its 5-minute bars are not given.
   virtual double openToday(const Share&) { return NAN; }
+  // Many shares' quotes at once (delayed allowed), each its fields by name (open, last, close, bid, ask ...; empty: no
+  // answer), in the shares' order: the last half-hour's prices at 15:30 (bridge/late.hpp). None by default.
+  virtual std::vector<std::map<std::string, double>> quotes(const std::vector<Share>& shares) { return std::vector<std::map<std::string, double>>(shares.size()); }
   // How far behind the share's market data is, in minutes (0: real time). A paper account fills its orders from the
   // data it has: on delayed data the open reaches it that much later.
   virtual int dataDelayMinutes(const Share&) { return 0; }

@@ -72,7 +72,14 @@ class FakeBroker : public Broker {
     }
     std::vector<Position> r;
     for (int id : order)
-      if (held[id].second > 0) r.push_back({held[id].first, held[id].second, 0});
+      if (held[id].second > 0 || (shorts && held[id].second < 0)) r.push_back({held[id].first, held[id].second, 0});
+    return r;
+  }
+  bool shorts = false;  // positions() gives short positions too (IBKR does: the last half-hour's checks)
+  std::map<std::string, std::map<std::string, double>> quoteOf;  // each symbol's quote (the last half-hour's)
+  std::vector<std::map<std::string, double>> quotes(const std::vector<Share>& ss) override {
+    std::vector<std::map<std::string, double>> r;
+    for (const auto& x : ss) r.push_back(quoteOf.count(x.symbol) ? quoteOf[x.symbol] : std::map<std::string, double>{});
     return r;
   }
   std::vector<Holding> portfolio() override {

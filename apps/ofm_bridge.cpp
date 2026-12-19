@@ -32,6 +32,7 @@
 
 #include "bridge/book.hpp"
 #include "bridge/holds.hpp"
+#include "bridge/late.hpp"
 #include "bridge/http.hpp"
 #include "bridge/isolate.hpp"
 #include "bridge/rescan.hpp"
@@ -415,6 +416,48 @@ class Bridge {
     }
     return d;
   }
+  // --- the last half-hour (bridge/late.hpp): its own references, state (late-<MARKET>.json) and IBKR connection
+  const std::vector<std::string> lateMarkets = listOf(env("LATE_MARKETS", "US"));
+  bool lateOn(const std::string& m) const { return std::find(lateMarkets.begin(), lateMarkets.end(), m) != lateMarkets.end(); }
+  fs::path lateState(const std::string& m) const { return history / ("late-" + m + ".json"); }
+  bool lateLeft(const std::string& m) const {
+    try {
+      const ojson st = ojson::parse(std::ifstream(lateState(m)));
+      return st.contains("left") && st["left"].is_object() && !st["left"].empty();
+    } catch (...) {
+      return false;
+    }
+  }
+  Done lateAction(const std::string& m, const std::string& action) {
+    return step([&]() -> Done {
+      ojson bk;
+      if (action == "enter") {
+        try {
+          bk = ojson::parse(csv::slurp(book::fetch(m + "-late").string()));
+        } catch (const std::exception& e) {
+          return {true, m + " last half-hour (enter): no signal file (orders/" + m + "-late.json: " + e.what() + "): nothing placed", false};
+        }
+      }
+      const auto avoid = holdSymbols(m);
+      const bool buysOn = marketBuys(m) && [this] { std::lock_guard<std::mutex> l(m_); return buys; }();
+      ojson r;
+      try {
+        r = isolated(m + " late " + action, kJobSeconds, [&] {
+          auto ib = Ib::connect(rec::clientId(m) + 9);
+          Late l(*ib, m, today(m), lateState(m));
+          const std::string summary = l.run(action, bk, avoid, buysOn);
+          ib->close();
+          return ojson{{"lines", l.lines()}, {"last", summary}};
+        });
+      } catch (...) {
+        mirror.changed();
+        throw;
+      }
+      mirror.changed();
+      const auto lines = r.value("lines", std::vector<std::string>{});
+      return {true, r.value("last", std::string()), !lines.empty()};
+    });
+  }
   Done holdsAction(const std::string& m, const std::string& action) {
     return step([&]() -> Done {
       const auto r = holds(m, action, ojson());
@@ -791,7 +834,7 @@ class Bridge {
       if (d.ok && doneOnOk) markDone(m, stepName);
       // a step that gave way to another market's fetch (tried again later) is not an outcome: not on the desk
       // the data's steps (bars, 5-minute bars, spreads) are no trading outcome: on the desk's Activity only when failed
-      if (stepName != "hold-protect" && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
+      if (stepName != "hold-protect" && !(stepName == "late-cover" && d.ok && !d.active) && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
       err(m + " " + stepName + ": " + (d.ok ? "" : "FAILED ") + d.summary);
       std::lock_guard<std::mutex> l(m_);
       running.erase(k);
@@ -802,10 +845,12 @@ class Bridge {
     sch::World w;
     w.now = floor<seconds>(clockNow());
     const std::string d = today(m);
-    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close"})
+    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "late-enter", "late-close", "late-after", "late-left"})
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
     w.holdBook = w.automatic && liveIsHold(m);
+    w.late = w.automatic && lateOn(m);
+    w.lateLeft = w.late && lateLeft(m);
     {
       std::lock_guard<std::mutex> l(m_);
     }
@@ -818,7 +863,8 @@ class Bridge {
     for (const auto& r : running) {
       if (r.rfind(m + " ", 0) == 0) w.running.insert(r.substr(m.size() + 1));
       const std::string s = r.substr(r.find(' ') + 1);
-      if (s == "leftovers" || s == "place" || s == "close" || s == "flat" || s == "report" || s == "hold-place" || s == "hold-close" || s == "hold-record")
+      if (s == "leftovers" || s == "place" || s == "close" || s == "flat" || s == "report" || s == "hold-place" || s == "hold-close" || s == "hold-record" ||
+          s.rfind("late-", 0) == 0)
         w.stepsPending = true;
     }
     if (!trading() && rec::pause().on()) w.stepsPending = true;  // the trading bridge's step holding IBKR (BRIDGE_SHARED)
@@ -861,6 +907,8 @@ class Bridge {
       else if (s == "hold-protect") job(m, s, [this, m] { return protectHolds(m); }, false);
       else if (s == "flat") job(m, s, [this, m] { return flatCheck(m); }, false);
       else if (s == "report") job(m, s, [this, m] { return report(m); }, true);
+      else if (s == "late-enter" || s == "late-close" || s == "late-after" || s == "late-left") job(m, s, [this, m, s] { return lateAction(m, s.substr(5)); }, true);
+      else if (s == "late-cover") job(m, s, [this, m] { return lateAction(m, "cover"); }, false);
     }
   }
 

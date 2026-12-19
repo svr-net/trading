@@ -76,6 +76,13 @@
       "budget": {
         "fit_costs": false,
         "total": 100000
+      },
+      "late": {
+        "about": "The last half-hour, long and short (scan/late.hpp, bridge/late.hpp): at 15:30 the shares at $50 or more ranked on today's move from the open (reversed) and their own last half-hour over the last 40 sessions, the two ranks averaged; the 5 highest bought, the 5 lowest sold short, $25,000 a side; all of it out in the closing auction. Its own money, apart from the split.",
+        "names": 5,
+        "side": 25000,
+        "minPrice": 50,
+        "lookback": 40
       }
     },
     "APAC": {

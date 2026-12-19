@@ -715,6 +715,34 @@ double Ib::openToday(const Share& s) {
   const auto it = q.find("open");
   return it != q.end() && it->second > 0 ? it->second : NAN;
 }
+// Many quotes at once: 40 shares at a time (the account's market data lines: 100), each batch's requests and
+// cancellations 30 ms apart (IBKR's API takes at most 50 messages a second and drops a client that sends more), each
+// batch given up to 6 seconds for every share's last price and one more for the rest of its fields.
+std::vector<std::map<std::string, double>> Ib::quotes(const std::vector<Share>& shares) {
+  std::vector<std::map<std::string, double>> out(shares.size());
+  constexpr std::size_t kBatch = 40;
+  for (std::size_t i = 0; i < shares.size(); i += kBatch) {
+    const std::size_t n = std::min(kBatch, shares.size() - i);
+    std::vector<int> ids;
+    for (std::size_t k = 0; k < n; ++k) {
+      ids.push_back(stream(shares[i + k], "", 4));
+      sleep(0.03);
+    }
+    for (int t = 0; t < 12; ++t) {
+      sleep(0.5);
+      bool all = true;
+      for (int id : ids) all = all && fields(id).count("last");
+      if (all) break;
+    }
+    sleep(1.0);
+    for (std::size_t k = 0; k < n; ++k) {
+      out[i + k] = fields(ids[k]);
+      unstream(ids[k]);
+      sleep(0.03);
+    }
+  }
+  return out;
+}
 std::map<std::string, double> Ib::quote(const Share& s, double seconds, const std::vector<std::string>& want) {
   const int id = stream(s, "", 4);
   std::map<std::string, double> got;
