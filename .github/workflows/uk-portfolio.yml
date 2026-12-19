@@ -149,16 +149,6 @@ jobs:
       - name: Weekly momentum's ranking (US)
         if: ${{ matrix.market == 'US' && github.ref == 'refs/heads/main' }}
         run: ofm ofm_scan momentum --market US --csv data/stocks.csv --out data/eoddata/orders/US-momentum.json | tee -a "$GITHUB_STEP_SUMMARY"
-      # What this run downloaded goes back to svr-net/eod (libgit2: one commit, never forced). Another market's
-      # job may push first: this run's changes are made again on top of its commit (a file both updated, the
-      # shared series, keeps this run's version, which holds the same days or more).
-      - name: Push the new data to the EOD store (svr-net/eod, libgit2)
-        if: ${{ always() }}
-        # A failure here (e.g. an expired EOD_TOKEN) is reported but does not stop the page's scan.
-        continue-on-error: true
-        env:
-          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
-        run: ofm ofm_eod push --dir data/eoddata --message "$MARKET data $(date -u +%Y-%m-%d)" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.market }}-report
@@ -177,6 +167,10 @@ jobs:
           # The other market's job may push first: start again from main's newest commit and retry.
           for k in 1 2 3 4 5; do
             git fetch -q origin main && git reset -q --hard origin/main
+            # The account's split made again on every market's newest record as main holds it now (a retry sees the
+            # record that came first), stamped now: the scan published last has seen them all, and its split, the
+            # newest, sizes every market (into this market's book, its page report and its budget).
+            ofm ofm_scan split --market "$MARKET" | tee -a "$GITHUB_STEP_SUMMARY"
             jq -c --arg ex "$EXCHANGES" '.exchanges = ($ex | split(","))' report/ofm.json > "web/data/$M.json"  # the page names the exchanges scanned
             ofm ofm_scan track report/ofm.json "$TRACK"
             ofm ofm_scan index report/strategies.json web/data/strategies.json  # the market's entry in the strategies' index
@@ -189,6 +183,17 @@ jobs:
             sleep $((k * 5))
           done
           gh workflow run pages.yml --ref main
+      # What this run downloaded goes back to svr-net/eod (libgit2: one commit, never forced). Another market's
+      # job may push first: this run's changes are made again on top of its commit (a file both updated, the
+      # shared series, keeps this run's version, which holds the same days or more). After the publishing: the
+      # market's book carries the split made there, on every market's newest record.
+      - name: Push the new data to the EOD store (svr-net/eod, libgit2)
+        if: ${{ always() }}
+        # A failure here (e.g. an expired EOD_TOKEN) is reported but does not stop the page's scan.
+        continue-on-error: true
+        env:
+          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
+        run: ofm ofm_eod push --dir data/eoddata --message "$MARKET data $(date -u +%Y-%m-%d)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Email the daily report (scheduled runs, or when asked)
         if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.email) }}
         env:

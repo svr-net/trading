@@ -64,7 +64,7 @@ function session(m, now = new Date()) {
 }
 // The next session's orders as the bridge has them: none when the market has no money; each placed at the open while
 // the market's money lasts (in rank order, no margin) or waiting for money to free up (the scan marks which).
-// the newest scan's split of the account's money (each scan learns it from every market's record as it stands then;
+// the newest split of the account's money (each scan makes it again at publishing, on every market's newest record;
 // the bridge sizes every market on the newest one, and so does the page)
 function newestSplit() {
   let best = null;

@@ -68,9 +68,9 @@ inline ojson orders(const std::string& market) {
 }
 
 // The account's money is every market's together and none beyond it (no margin). Each market's scan learns the split
-// from every market's record as it stands when it runs, so scans at different times see different records and their own
+// from every market's record as it stands then, so scans at different times see different records and their own
 // shares need not add up (13 Dec: 117%, then 83% with money left idle). So every market takes its share from one split:
-// the newest scan's (budget.split, budget.at), its money and its orders' amounts scaled from the share its own scan gave
+// the newest (budget.split, budget.at; each scan makes it again at publishing, on every market's newest record), its money and its orders' amounts scaled from the share its own scan gave
 // it to that one (a market the newest split gives nothing: no buys). Books written before scans carried their split:
 // the shares added up (sum) and scaled down only when over the whole.
 inline ojson scaled(ojson book, double f) {
