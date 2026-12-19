@@ -33,6 +33,7 @@
 #include "bridge/book.hpp"
 #include "bridge/holds.hpp"
 #include "bridge/late.hpp"
+#include "bridge/momentum.hpp"
 #include "bridge/http.hpp"
 #include "bridge/isolate.hpp"
 #include "bridge/rescan.hpp"
@@ -246,7 +247,8 @@ class Bridge {
         for (const auto& o : r["orders"])
           if (o.is_object() && o.contains("ticker")) out.insert(o["ticker"].get<std::string>());
     }
-    const auto keep = holdSymbols(m);
+    auto keep = holdSymbols(m);
+    for (const auto& s : momentumSymbols(m)) keep.insert(s);  // weekly momentum's shares: its own steps sell them
     std::vector<std::string> v;
     for (const auto& t : out)
       if (!keep.count(t.substr(t.rfind(':') == std::string::npos ? 0 : t.rfind(':') + 1))) v.push_back(t);
@@ -448,6 +450,60 @@ class Bridge {
           const std::string summary = l.run(action, bk, avoid, buysOn);
           ib->close();
           return ojson{{"lines", l.lines()}, {"last", summary}};
+        });
+      } catch (...) {
+        mirror.changed();
+        throw;
+      }
+      mirror.changed();
+      const auto lines = r.value("lines", std::vector<std::string>{});
+      return {true, r.value("last", std::string()), !lines.empty()};
+    });
+  }
+  // --- weekly momentum (bridge/momentum.hpp): its own references, state (momentum-<MARKET>.json) and IBKR connection
+  const std::vector<std::string> momentumMarkets = listOf(env("MOMENTUM_MARKETS", "US"));
+  bool momentumOn(const std::string& m) const { return std::find(momentumMarkets.begin(), momentumMarkets.end(), m) != momentumMarkets.end(); }
+  fs::path momentumState(const std::string& m) const { return history / ("momentum-" + m + ".json"); }
+  ojson momentumRead(const std::string& m) const {
+    try {
+      const ojson st = ojson::parse(std::ifstream(momentumState(m)));
+      return st.is_object() ? st : ojson::object();
+    } catch (...) {
+      return ojson::object();
+    }
+  }
+  bool momentumLeft(const std::string& m) const {
+    const ojson st = momentumRead(m);
+    return st.contains("left") && st["left"].is_object() && !st["left"].empty();
+  }
+  std::set<std::string> momentumSymbols(const std::string& m) const {
+    std::set<std::string> out;
+    const ojson st = momentumRead(m);
+    for (const char* k : {"picks", "left"})
+      if (st.contains(k) && st[k].is_object())
+        for (const auto& [sym, v] : st[k].items()) out.insert(sym);
+    return out;
+  }
+  Done momentumAction(const std::string& m, const std::string& action) {
+    return step([&]() -> Done {
+      ojson bk;
+      if (action == "enter") {
+        try {
+          bk = ojson::parse(csv::slurp(book::fetch(m + "-momentum").string()));
+        } catch (const std::exception& e) {
+          return {true, m + " weekly momentum (enter): no ranking (orders/" + m + "-momentum.json: " + e.what() + "): nothing placed", false};
+        }
+      }
+      const auto avoid = holdSymbols(m);
+      const bool buysOn = marketBuys(m) && [this] { std::lock_guard<std::mutex> l(m_); return buys; }();
+      ojson r;
+      try {
+        r = isolated(m + " momentum " + action, kJobSeconds, [&] {
+          auto ib = Ib::connect(rec::clientId(m) + 4);
+          Momentum mo(*ib, m, today(m), momentumState(m));
+          const std::string summary = mo.run(action, bk, avoid, buysOn);
+          ib->close();
+          return ojson{{"lines", mo.lines()}, {"last", summary}};
         });
       } catch (...) {
         mirror.changed();
@@ -834,7 +890,7 @@ class Bridge {
       if (d.ok && doneOnOk) markDone(m, stepName);
       // a step that gave way to another market's fetch (tried again later) is not an outcome: not on the desk
       // the data's steps (bars, 5-minute bars, spreads) are no trading outcome: on the desk's Activity only when failed
-      if (stepName != "hold-protect" && !(stepName == "late-cover" && d.ok && !d.active) && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
+      if (stepName != "hold-protect" && !((stepName == "late-cover" || stepName == "mom-cover" || stepName == "mom-fills") && d.ok && !d.active) && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
       err(m + " " + stepName + ": " + (d.ok ? "" : "FAILED ") + d.summary);
       std::lock_guard<std::mutex> l(m_);
       running.erase(k);
@@ -845,12 +901,17 @@ class Bridge {
     sch::World w;
     w.now = floor<seconds>(clockNow());
     const std::string d = today(m);
-    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "late-enter", "late-close", "late-after", "late-left"})
+    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "late-enter", "late-close", "late-after", "late-left",
+                          "mom-enter", "mom-close", "mom-after", "mom-left"})
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
     w.holdBook = w.automatic && liveIsHold(m);
     w.late = w.automatic && lateOn(m);
     w.lateLeft = w.late && lateLeft(m);
+    w.session = bridge::calendar::session(m, d), w.closesAt = bridge::calendar::earlyClose(m, d);
+    w.momentum = w.automatic && momentumOn(m);
+    w.weekFirst = bridge::calendar::weekFirst(m, d) == d, w.weekLast = bridge::calendar::weekLast(m, d) == d;
+    w.momLeft = w.momentum && momentumLeft(m);
     {
       std::lock_guard<std::mutex> l(m_);
     }
@@ -864,7 +925,7 @@ class Bridge {
       if (r.rfind(m + " ", 0) == 0) w.running.insert(r.substr(m.size() + 1));
       const std::string s = r.substr(r.find(' ') + 1);
       if (s == "leftovers" || s == "place" || s == "close" || s == "flat" || s == "report" || s == "hold-place" || s == "hold-close" || s == "hold-record" ||
-          s.rfind("late-", 0) == 0)
+          s.rfind("late-", 0) == 0 || s.rfind("mom-", 0) == 0)
         w.stepsPending = true;
     }
     if (!trading() && rec::pause().on()) w.stepsPending = true;  // the trading bridge's step holding IBKR (BRIDGE_SHARED)
@@ -909,6 +970,8 @@ class Bridge {
       else if (s == "report") job(m, s, [this, m] { return report(m); }, true);
       else if (s == "late-enter" || s == "late-close" || s == "late-after" || s == "late-left") job(m, s, [this, m, s] { return lateAction(m, s.substr(5)); }, true);
       else if (s == "late-cover") job(m, s, [this, m] { return lateAction(m, "cover"); }, false);
+      else if (s == "mom-enter" || s == "mom-close" || s == "mom-after" || s == "mom-left") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, true);
+      else if (s == "mom-cover" || s == "mom-fills") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, false);
     }
   }
 
@@ -1113,8 +1176,10 @@ class Bridge {
       add("Historical data", x.value("historyBars", 0) > 0, std::to_string(x.value("historyBars", 0)) + " daily bars for " + x.value("probe", "?"));
       std::string none;
       std::set<std::string> books;
-      for (const auto& m : automatic)
+      for (const auto& m : automatic) {
         for (const auto& s : holdSymbols(m)) books.insert(s);
+        for (const auto& s : momentumSymbols(m)) books.insert(s);
+      }
       for (const auto& p : x.value("positions", ojson::array()))
         if (!books.count(p.value("symbol", ""))) none += (none.empty() ? "" : ", ") + p.value("symbol", "");
       std::string foreign;

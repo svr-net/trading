@@ -143,6 +143,12 @@ jobs:
       - name: The last half-hour's signal (US)
         if: ${{ matrix.market == 'US' && github.ref == 'refs/heads/main' }}
         run: ofm ofm_scan late --market US --intraday data/intraday --out data/eoddata/orders/US-late.json | tee -a "$GITHUB_STEP_SUMMARY"
+      # Weekly momentum (include/scan/momentum.hpp, include/bridge/momentum.hpp): every US share ranked by its gain from
+      # 126 to 21 sessions back on the daily bars, the bridge's input on the week's first session at 10:00
+      # (orders/US-momentum.json in the store; main only).
+      - name: Weekly momentum's ranking (US)
+        if: ${{ matrix.market == 'US' && github.ref == 'refs/heads/main' }}
+        run: ofm ofm_scan momentum --market US --csv data/stocks.csv --out data/eoddata/orders/US-momentum.json | tee -a "$GITHUB_STEP_SUMMARY"
       # What this run downloaded goes back to svr-net/eod (libgit2: one commit, never forced). Another market's
       # job may push first: this run's changes are made again on top of its commit (a file both updated, the
       # shared series, keeps this run's version, which holds the same days or more).
