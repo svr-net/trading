@@ -106,38 +106,36 @@ inline void fusedShare(Data& d, std::size_t i, const PrepareSpec& s) {
 
 struct UniverseSpec {
   double minValue = 0;       // the median traded value of the 20 bars before (the market's currency)
-  std::size_t warmup = 260;  // sessions since a share's first bar
+  std::size_t warmup = 260;  // sessions since a share's first bar before it is tradable
+  std::size_t seen = 22;     // ... before it is seen: learnt from, and in the market's return
 };
 
-// One day's universe and market return, fused: each share tradable after the close of t (a real bar, a median traded
-// value of at least minValue, warmup sessions of history and a volatility), and the day's mean return over the
-// tradable shares.
-inline void fusedDay(Data& d, std::size_t t, const UniverseSpec& u, std::vector<char>& in) {
+// One day's universe and market return, fused: each share live after the close of t (a real bar, a median traded
+// value of at least minValue and a volatility), seen with `seen` sessions of history (the model learns from it, and
+// the day's mean return is over these: the market's, whatever a strategy's warm-up) and tradable with `warmup`.
+inline void fusedDay(Data& d, std::size_t t, const UniverseSpec& u, std::vector<char>& in, std::vector<char>& seen) {
   const std::size_t N = d.N;
-  for (std::size_t i = 0; i < N; ++i) {
-    const std::size_t k = t * N + i;
-    const bool ok = std::isfinite(d.C[k]) && d.first[i] < d.T && t >= d.first[i] + u.warmup && std::isfinite(d.sigma[k]) && d.sigma[k] > 0 &&
-                    std::isfinite(d.value[k]) && d.value[k] >= u.minValue;
-    in[k] = ok ? 1 : 0;
-  }
   double s = 0, n = 0;
   for (std::size_t i = 0; i < N; ++i) {
     const std::size_t k = t * N + i;
-    if (in[k] && std::isfinite(d.ret[k])) s += d.ret[k], n += 1;
+    const bool live = std::isfinite(d.C[k]) && d.first[i] < d.T && std::isfinite(d.sigma[k]) && d.sigma[k] > 0 && std::isfinite(d.value[k]) &&
+                      d.value[k] >= u.minValue;
+    seen[k] = live && t >= d.first[i] + u.seen, in[k] = live && t >= d.first[i] + u.warmup;
+    if (seen[k] && std::isfinite(d.ret[k])) s += d.ret[k], n += 1;
   }
   d.mkt[t] = n > 0 ? s / n : 0.0;
 }
 
 // The kernels over the whole panel on a back end: shares in parallel, then days in parallel.
-inline void prepare(Data& d, const PrepareSpec& p, const UniverseSpec& u, std::vector<char>& in, const Backend& b) {
+inline void prepare(Data& d, const PrepareSpec& p, const UniverseSpec& u, std::vector<char>& in, std::vector<char>& seen, const Backend& b) {
   const std::size_t T = d.T, N = d.N;
   d.Cf.assign(T * N, kNaN), d.ret.assign(T * N, kNaN), d.sigma.assign(T * N, kNaN), d.value.assign(T * N, kNaN);
-  d.first.assign(N, T), d.mkt.assign(T, 0.0), in.assign(T * N, 0);
+  d.first.assign(N, T), d.mkt.assign(T, 0.0), in.assign(T * N, 0), seen.assign(T * N, 0);
   b.parallelFor(N, [&](std::size_t a, std::size_t e) {
     for (std::size_t i = a; i < e; ++i) fusedShare(d, i, p);
   });
   b.parallelFor(T, [&](std::size_t a, std::size_t e) {
-    for (std::size_t t = a; t < e; ++t) fusedDay(d, t, u, in);
+    for (std::size_t t = a; t < e; ++t) fusedDay(d, t, u, in, seen);
   });
 }
 
