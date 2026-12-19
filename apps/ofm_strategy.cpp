@@ -1201,6 +1201,16 @@ int main(int argc, char** argv) {
     od.amount = learnCap, od.unit = unit;  // its limits fill only on the value traded beyond them, at the learnt order size
     return od;
   };
+  // A candidate's trade's features for the direction (each in its share's daily volatilities, bounded): its learnt edge
+  // before costs, how far under the close its buy limit is, and its bracket's width (0 without both levels).
+  const auto tradeFeat = [&](std::size_t t, std::size_t i, double* tf) {
+    const auto lv = tradeLv(t, i);
+    const strat::McOrder od = orderOf(t, i);
+    const double s = d.sigma[t * N + i], v = std::isfinite(s) && s > 0 ? s : 0.02;
+    tf[0] = std::clamp(lv[2] / v, -2.0, 2.0);
+    tf[1] = std::clamp((1 - od.lim) / v, -2.0, 4.0);
+    tf[2] = od.take > 0 && od.stop > 0 ? std::clamp((od.take - od.stop) / v, 0.0, 8.0) : 0.0;
+  };
   strat::McSpec mc;
   mc.paths = std::max<std::size_t>(20, std::size_t(P["mcpaths"])), mc.horizon = holdN;
   mc.block = std::max<std::size_t>(1, std::size_t(P["mcblock"])), mc.window = std::max<std::size_t>(60, std::size_t(P["mcwindow"]));
@@ -1224,8 +1234,6 @@ int main(int argc, char** argv) {
   strat::DiffNet net;
   std::vector<strat::NnSample> nnSamples;
   std::size_t nnFirstTrained = 0;  // the first reset the network had learnt at (its held-out check starts there)
-  // The network's direction at each decision (every tradable share's mu), for its check against what followed.
-  std::vector<std::pair<std::size_t, std::vector<std::pair<std::size_t, double>>>> nnCalls;
   std::vector<double> nnF;
   std::vector<char> nnOk;
   std::size_t nnAt = SIZE_MAX;
@@ -1288,12 +1296,14 @@ int main(int argc, char** argv) {
   // The network's shapes for a list of shares at day t (its features then): mu and scale each (0 and 1 without it).
   const auto shapesFor = [&](std::size_t t, const std::vector<std::size_t>& list, std::vector<double>& mu, std::vector<double>& sc) {
     mu.assign(list.size(), 0.0), sc.assign(list.size(), 1.0);
-    if (!net.trained) return;
+    if (!net.trained && !net.directed()) return;
     features(t);
+    double tf[strat::kNT];
     for (std::size_t j = 0; j < list.size(); ++j)
       if (nnOk[list[j]]) {
-        const strat::NnShape x = net.shape(&nnF[list[j] * strat::kNF], mc.horizon);
-        mu[j] = x.mu, sc[j] = x.scale;
+        tradeFeat(t, list[j], tf);
+        const strat::NnShape x = net.shape(&nnF[list[j] * strat::kNF], mc.horizon, tf);
+        mu[j] = x.mu, sc[j] = net.trained ? x.scale : 1.0;
       }
   };
   // The network learns at t (once a day at most): from every sample whose outcome is known by t's close, then the
@@ -1332,15 +1342,24 @@ int main(int argc, char** argv) {
     if (t % nnEvery != start % nnEvery) return;
     features(t);
     const double c1 = clock();
-    {  // each seen share's sample in parallel, then kept in the shares' order
+    {  // each seen share's sample in parallel, then kept in the shares' order; a candidate's with its learnt trade, and
+       // the direction's forecast for it at t (its outcome unknown then: the check's)
       std::vector<strat::NnSample> got(N);
-      std::vector<char> has(N, 0);
+      std::vector<char> has(N, 0), cand(N, 0);
+      std::vector<strat::McOrder> od(N);
+      std::vector<double> tf(N * strat::kNT);
+      for (std::size_t i = 0; i < N; ++i)
+        if (nnOk[i] && in[t * N + i] && tradeLv(t, i)[2] > 0) cand[i] = 1, od[i] = orderOf(t, i), tradeFeat(t, i, &tf[i * strat::kNT]);
       backend->parallelFor(N, [&](std::size_t a, std::size_t e) {
-        for (std::size_t i = a; i < e; ++i) has[i] = nnOk[i] && strat::nnSample(d, t, i, &nnF[i * strat::kNF], mc, got[i]);
+        for (std::size_t i = a; i < e; ++i)
+          has[i] = nnOk[i] && strat::nnSample(d, t, i, &nnF[i * strat::kNF], mc, got[i], cand[i] ? &od[i] : nullptr, cand[i] ? &tf[i * strat::kNT] : nullptr);
       });
       const std::size_t from = nnSamples.size();
       for (std::size_t i = 0; i < N; ++i)
-        if (has[i]) nnSamples.push_back(got[i]);
+        if (has[i]) {
+          if (cand[i] && net.directed()) got[i].pred = float(net.driftOf(&nnF[i * strat::kNF], &tf[i * strat::kNT], mc.horizon));
+          nnSamples.push_back(got[i]);
+        }
       strat::nnRelative(nnSamples.data() + from, nnSamples.size() - from);
     }
     prof.sample += clock() - c1;
@@ -1351,12 +1370,6 @@ int main(int argc, char** argv) {
     of = c.size(), decided = t;
     target.clear();
     learn(t, 2);
-    if (net.trained && !rescan) {
-      features(t);
-      auto& call = nnCalls.emplace_back(t, std::vector<std::pair<std::size_t, double>>{}).second;
-      for (std::size_t i = 0; i < N; ++i)
-        if (nnOk[i]) call.emplace_back(i, net.shape(&nnF[i * strat::kNF], mc.horizon).mu);
-    }
     std::vector<double> mu, sc;
     std::vector<std::size_t> cand;  // the candidates whose learnt trade gains (before costs), each with its order
     std::vector<strat::McOrder> ords;
@@ -1880,22 +1893,27 @@ int main(int argc, char** argv) {
                   "%.4f against the plain Monte Carlo's %.4f (lower is better: %+.1f%%)\n",
                   net.trained, nnStep ? (" (every " + std::to_string(nnStep) + " session" + (nnStep > 1 ? "s" : "") + ", the day's bars taken in)").c_str() : " (the resets)",
                   nnSamples.size(), a, b, b > 0 ? 100 * (a / b - 1) : 0.0);
-      double icS = 0, icQ = 0, icN = 0, icUp = 0;  // each day's rank correlation of mu with the moves that followed
-      for (const auto& [t0, call] : nnCalls) {
-        if (t0 + mc.horizon >= T) continue;
+      // each sample day's rank correlation of the direction's forecasts (made that day, the outcomes unknown) with the
+      // candidates' trades' real misses that followed; and the simulation's mean miss on those trades
+      double icS = 0, icQ = 0, icN = 0, icUp = 0, wS = 0, wN = 0;
+      for (std::size_t q = 0; q < nnSamples.size();) {
         std::vector<double> f, y;
-        for (const auto& [i, mu] : call) {
-          const double a0 = d.Cf[t0 * N + i], b0 = d.Cf[(t0 + mc.horizon) * N + i];
-          if (a0 > 0 && b0 > 0) f.push_back(mu), y.push_back(std::log(b0 / a0));
+        std::size_t e = q;
+        for (; e < nnSamples.size() && nnSamples[e].ready == nnSamples[q].ready; ++e) {
+          const auto& s = nnSamples[e];
+          if (s.trade) wS += s.w, wN += 1;
+          if (s.trade && std::isfinite(s.pred)) f.push_back(s.pred), y.push_back(s.wr);
         }
-        if (f.size() < 20) continue;
+        q = e;
+        if (f.size() < 10) continue;
         const double ic = strat::nnRankCorr(f, y);
         icS += ic, icQ += ic * ic, icN += 1, icUp += ic > 0;
       }
       const double icM = icN ? icS / icN : 0.0, icSd = icN > 1 ? std::sqrt(std::max(0.0, (icQ - icN * icM * icM) / (icN - 1))) : 0.0;
-      std::printf("strategy:   its direction (mu) against the shares' next %zu sessions, ranked across the day's shares: rank correlation %+.3f on average "
-                  "over %.0f days (t %.1f), above 0 on %.0f%% of them\n",
-                  mc.horizon, icM, icN, icSd > 0 ? icM / icSd * std::sqrt(icN) : 0.0, icN ? 100 * icUp / icN : 0.0);
+      std::printf("strategy:   its direction (mu: what made the trades win) against the candidates' trades that followed, beyond the simulation's, ranked across "
+                  "the day's candidates: rank correlation %+.3f on average over %.0f days (t %.1f), above 0 on %.0f%% of them; the simulation's mean miss on "
+                  "%.0f trades %+.3f%% (real less simulated, before costs)\n",
+                  icM, icN, icSd > 0 ? icM / icSd * std::sqrt(icN) : 0.0, icN ? 100 * icUp / icN : 0.0, wN, wN ? 100 * wS / wN : 0.0);
       if (nnAdaptive)
         std::printf("strategy:   adaptive learning (resets every session, mcnnstep %zu): trained at %zu resets (%zu early, its error on the outcomes realised since had drifted), the last training kept at %zu\n",
                     nnStep, nnTrainings, nnDrifted, nnSkipped);
