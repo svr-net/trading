@@ -84,7 +84,7 @@ endif()
 # with its checks against the same stand-in IBKR (tests/bridge/); C++20 for its time zones. Built where nlohmann-json and
 # libgit2 are (its store: include/eod/git.hpp).
 if(nlohmann_json_FOUND AND LIBGIT2_FOUND)
-  foreach(check holds_check steps_check schedule_check recordings_check isolate_check rescan_check)
+  foreach(check holds_check steps_check schedule_check recordings_check isolate_check rescan_check late_check)
     add_executable(bridge_${check} tests/bridge/${check}.cpp)
     target_include_directories(bridge_${check} PRIVATE include tests)
     target_link_libraries(bridge_${check} PRIVATE nlohmann_json::nlohmann_json PkgConfig::LIBGIT2)

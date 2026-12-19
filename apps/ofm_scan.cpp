@@ -43,6 +43,7 @@
 #include "eod/http.hpp"
 #include "strategy/groups.hpp"
 #include "scan/opening.hpp"
+#include "scan/late.hpp"
 
 extern char** environ;
 
@@ -2331,6 +2332,92 @@ int cmdTest() {
     check(opening::of(d, "2026-03-02", 60).until == -1, "opening: one session is not enough");
     std::cout << "opening: the share's opening noise (its outlier bars) and its depth (its sessions' deepest fall, news left out), from its 5-minute bars; OK\n";
   }
+  {  // the US last half-hour (scan/late.hpp)
+    const auto session = [](double at, double last, bool whole) {
+      std::vector<opening::Bar> v;
+      for (int m = late::kOpen; m <= late::kLast; m += 5) {
+        if (!whole && m == 12 * 60) continue;
+        const double cl = m == late::kAt ? at : m == late::kLast ? last : 100.0;
+        v.push_back({m, 100.0, 101.0, 99.0, cl, 1000.0});
+      }
+      return v;
+    };
+    check(late::lastHalfHour(session(100, 101, true)).value_or(0) == 101.0 / 100 - 1, "late: the last half-hour, 16:00's close over 15:30's");
+    check(!late::lastHalfHour(session(100, 101, false)), "late: a session with a bar missing has none");
+    opening::Days d;
+    d["2026-01-05"] = session(100, 102, true), d["2026-01-06"] = session(100, 98, true), d["2026-01-07"] = session(100, 101, false);
+    const std::set<std::string> sess{"2026-01-02", "2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"};
+    const auto win = late::window(sess, "2026-01-07", 3);
+    check(win == std::vector<std::string>{"2026-01-05", "2026-01-06", "2026-01-07"}, "late: the window, the market's last sessions to the day");
+    const auto sg = late::signal(d, win);
+    check(sg.days == 2 && std::fabs(sg.hks - 0.0) < 1e-12, "late: the mean over the window's whole sessions");
+    check(late::signal(d, late::window(sess, "2026-01-08", 5)).days == 0, "late: under half the window whole: no signal");
+    check(late::ranks({3, 1, 2, 2}) == std::vector<double>{1.0, 0.0, 0.5, 0.5}, "late: ranks, ties sharing theirs");
+    std::vector<late::Candidate> cs;
+    for (int i = 0; i < 10; ++i) cs.push_back({"NYSE:S" + std::to_string(i), 0.001 * i, 100.0, 100.0 - i});  // the higher i: the more it fell today, the better its last half-hour
+    cs.push_back({"NYSE:CHEAP", 1.0, 20.0, 10.0});   // under the lowest price
+    cs.push_back({"NYSE:NONE", NAN, 100.0, 50.0});    // no signal
+    const auto p = late::choose(cs, 2, 50);
+    check(p.size() == 4 && p[0].ticker == "NYSE:S9" && p[0].side == 1 && p[1].ticker == "NYSE:S8" && p[2].ticker == "NYSE:S0" && p[2].side == -1 && p[3].ticker == "NYSE:S1",
+          "late: the highest averaged rank bought, the lowest sold short; too cheap or no signal left out");
+    check(late::choose(cs, 6, 50).empty(), "late: fewer than both sides' shares: no picks");
+    std::cout << "late: the last half-hour's signal (its window's whole sessions) and the day's picks; OK\n";
+  }
+  return 0;
+}
+
+// The US last half-hour's evening part (scan/late.hpp): each share's mean last half-hour (15:30 to the close) over the
+// market's last `lookback` sessions, from its own 5-minute bars in INTRADAY (NYSE/, NASDAQ/), written to OUT for the
+// bridge, which ranks them with the day's move at 15:30, buys the highest, sells the lowest short and closes all of it
+// in the closing auction. Its settings are the market's "late" in the config (names a side, money a side, the lowest
+// price, the window); none there: nothing written (the bridge then trades no last half-hour).
+//   late --market US --intraday data/intraday --out data/eoddata/orders/US-late.json [--config config/markets.json]
+int cmdLate(const std::vector<std::string>& a) {
+  const std::string market = opt(a, "market", "US"), ix = opt(a, "intraday"), out = opt(a, "out"), configPath = opt(a, "config", "config/markets.json");
+  if (ix.empty() || out.empty()) die("late --market US --intraday DIR --out FILE [--config FILE]");
+  const ojson config = readOJson(configPath);
+  if (!config["markets"].contains(market) || !config["markets"][market].contains("late") || !config["markets"][market]["late"].is_object()) {
+    std::printf("late %s: no \"late\" settings in %s: nothing written\n", market.c_str(), configPath.c_str());
+    return 0;
+  }
+  const ojson& cfg = config["markets"][market]["late"];
+  const std::size_t lookback = cfg.value("lookback", 40);
+  std::map<std::string, opening::Days> bars;  // ticker -> its days
+  std::set<std::string> sessions;
+  for (const std::string ex : {"NYSE", "NASDAQ"}) {
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(fs::path(ix) / ex, ec)) {
+      if (!e.is_directory()) continue;
+      auto d = opening::loadBars(e.path());
+      for (const auto& [day, v] : d)
+        if (int(v.size()) >= late::kBars) sessions.insert(day);
+      std::string sym = e.path().filename().string();
+      std::replace(sym.begin(), sym.end(), '.', ' ');
+      bars[ex + ":" + sym] = std::move(d);
+    }
+  }
+  if (sessions.empty()) die("late " + market + ": no 5-minute bars under " + ix);
+  const std::string asOf = *sessions.rbegin();
+  const auto w = late::window(sessions, asOf, lookback);
+  ojson shares = ojson::array();
+  for (const auto& [ticker, d] : bars) {
+    const auto sg = late::signal(d, w);
+    if (sg.days == 0) continue;
+    shares.push_back({{"ticker", ticker}, {"hks", sg.hks}, {"days", sg.days}});
+  }
+  ojson book = {{"asOf", asOf},
+                {"kind", "late"},
+                {"market", market},
+                {"from", w.front()},
+                {"lookback", lookback},
+                {"names", cfg.value("names", 5)},
+                {"side", cfg.value("side", 25000.0)},
+                {"minPrice", cfg.value("minPrice", 50.0)},
+                {"about", cfg.value("about", std::string())},
+                {"shares", shares}};
+  writeFile(out, book.dump());
+  std::printf("late %s: %zu of %zu shares with their last half-hour over the %zu sessions %s to %s; %d a side, %.0f a side\n", market.c_str(), shares.size(),
+              bars.size(), w.size(), w.front().c_str(), asOf.c_str(), book["names"].get<int>(), book["side"].get<double>());
   return 0;
 }
 
@@ -2338,7 +2425,7 @@ int cmdTest() {
 
 int main(int argc, char** argv) {
   std::vector<std::string> a(argv + 1, argv + argc);
-  if (a.empty()) die("usage: ofm_scan run|track|mail|index|desk|charts|test ...", 2);
+  if (a.empty()) die("usage: ofm_scan run|track|mail|index|desk|charts|lowfirst|late|test ...", 2);
   try {
     if (a[0] == "run") return cmdRun(std::vector<std::string>(a.begin() + 1, a.end()));
     if (a[0] == "track") return cmdTrack(a);
@@ -2347,6 +2434,7 @@ int main(int argc, char** argv) {
     if (a[0] == "desk") return cmdDesk(a);
     if (a[0] == "charts") return cmdCharts(a);
     if (a[0] == "lowfirst") return cmdLowFirst(a);
+    if (a[0] == "late") return cmdLate(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());
