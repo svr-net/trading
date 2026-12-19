@@ -44,6 +44,7 @@
 #include "strategy/groups.hpp"
 #include "scan/opening.hpp"
 #include "scan/late.hpp"
+#include "scan/momentum.hpp"
 
 extern char** environ;
 
@@ -2363,6 +2364,29 @@ int cmdTest() {
     check(late::choose(cs, 6, 50).empty(), "late: fewer than both sides' shares: no picks");
     std::cout << "late: the last half-hour's signal (its window's whole sessions) and the day's picks; OK\n";
   }
+  {  // US momentum (scan/momentum.hpp)
+    const auto d = momentum::dayOf(50, 1000);
+    check(d && d->close == 50 && std::fabs(d->value - 50 * 1000.0) < 1e-6, "momentum: a session's close and value traded from its daily bar");
+    check(!momentum::dayOf(0, 1000) && !momentum::dayOf(NAN, 1000), "momentum: no price, no session");
+    const auto se = momentum::sessions({{"2026-01-02", 100}, {"2026-01-05", 90}, {"2026-01-06", 40}, {"2026-01-07", 100}});
+    check(se == std::vector<std::string>{"2026-01-02", "2026-01-05", "2026-01-07"}, "momentum: the market's sessions, a day with few shares left out");
+    std::vector<std::string> ss;
+    std::map<std::string, momentum::Day> dd;
+    for (int i = 0; i < 30; ++i) {
+      char dname[16];
+      std::snprintf(dname, sizeof dname, "2026-02-%02d", i + 1);
+      ss.push_back(dname);
+      dd[ss.back()] = {i < 5 ? 10.0 : 20.0, 1e7};
+    }
+    const auto sc = momentum::score(dd, ss, 25, 5, 5, 5e6);
+    check(sc.eligible && std::fabs(sc.mom - 1.0) < 1e-12 && sc.close == 20 && sc.medValue == 1e7, "momentum: the score, the close 5 back over the close 25 back");
+    check(!momentum::score(dd, ss, 25, 5, 25, 5e6).eligible && !momentum::score(dd, ss, 25, 5, 5, 2e7).eligible && !momentum::score(dd, ss, 30, 5, 5, 5e6).eligible,
+          "momentum: too cheap, too little traded, too short a history: not eligible");
+    std::map<std::string, momentum::Score> all{{"NYSE:A", {0.1, 10, 1e7, true}}, {"NYSE:B", {0.5, 10, 1e7, true}}, {"NYSE:C", {0.9, 10, 1e7, false}}};
+    const auto rk = momentum::ranked(all);
+    check(rk.size() == 2 && rk[0].first == "NYSE:B" && rk[1].first == "NYSE:A", "momentum: the eligible ranked, highest first");
+    std::cout << "momentum: each share's 6-month score (the last month left out) from its daily bars, the eligible ranked; OK\n";
+  }
   return 0;
 }
 
@@ -2421,11 +2445,78 @@ int cmdLate(const std::vector<std::string>& a) {
   return 0;
 }
 
+// US momentum's evening part (scan/momentum.hpp): each US share's score (its close 21 sessions back over its close 126
+// sessions back) from its daily bars in CSV (date,ticker,open,high,low,close,volume: the scan's data/stocks.csv, built
+// from the store's daily bars, which the bridge refreshes for every US share each evening), the eligible ones ranked,
+// highest first, written to OUT for the bridge, which holds the top `names` at equal weights and changes them once a
+// month at 10:00. Its settings are the market's "momentum" in the config; none there: nothing written.
+//   momentum --market US --csv data/stocks.csv --out data/eoddata/orders/US-momentum.json [--config config/markets.json]
+int cmdMomentum(const std::vector<std::string>& a) {
+  const std::string market = opt(a, "market", "US"), csv = opt(a, "csv"), out = opt(a, "out"), configPath = opt(a, "config", "config/markets.json");
+  if (csv.empty() || out.empty()) die("momentum --market US --csv FILE --out FILE [--config FILE]");
+  const ojson config = readOJson(configPath);
+  if (!config["markets"].contains(market) || !config["markets"][market].contains("momentum") || !config["markets"][market]["momentum"].is_object()) {
+    std::printf("momentum %s: no \"momentum\" settings in %s: nothing written\n", market.c_str(), configPath.c_str());
+    return 0;
+  }
+  const ojson& cfg = config["markets"][market]["momentum"];
+  const int lookback = cfg.value("lookback", 126), skip = cfg.value("skip", 21), names = cfg.value("names", 10);
+  const double minPrice = cfg.value("minPrice", 5.0), minValue = cfg.value("minValue", 5e6);
+  std::string text;
+  if (!tryRead(csv, text)) die("momentum " + market + ": cannot read " + csv);
+  std::map<std::string, std::map<std::string, momentum::Day>> days;  // ticker -> session -> its day
+  std::map<std::string, int> counts;
+  {
+    std::istringstream in(text);
+    std::string line;
+    std::getline(in, line);
+    const auto head = split(line, ',');
+    const auto col = [&](const char* k) { return std::size_t(std::find(head.begin(), head.end(), k) - head.begin()); };
+    const std::size_t cd = col("date"), ct = col("ticker"), cc = col("close"), cv = col("volume");
+    if (std::max({cd, ct, cc, cv}) >= head.size()) die("momentum " + market + ": " + csv + " needs date, ticker, close and volume columns");
+    while (std::getline(in, line)) {
+      const auto c = split(line, ',');
+      if (c.size() <= std::max({cd, ct, cc, cv}) || !isDay(c[cd])) continue;
+      if (const auto d = momentum::dayOf(std::atof(c[cc].c_str()), std::atof(c[cv].c_str())))
+        if (days[c[ct]].emplace(c[cd], *d).second) ++counts[c[cd]];
+    }
+  }
+  const auto sess = momentum::sessions(counts);
+  if (int(sess.size()) <= lookback) die("momentum " + market + ": " + std::to_string(sess.size()) + " sessions in " + csv + ", fewer than the lookback's " + std::to_string(lookback + 1));
+  std::map<std::string, momentum::Score> scores;
+  for (const auto& [t, d] : days) scores[t] = momentum::score(d, sess, lookback, skip, minPrice, minValue);
+  const auto r = momentum::ranked(scores);
+  ojson rank = ojson::array();
+  for (std::size_t i = 0; i < r.size() && i < std::size_t(3 * names); ++i)
+    rank.push_back({{"ticker", r[i].first}, {"mom", r[i].second.mom}, {"close", r[i].second.close}, {"value", r[i].second.medValue}});
+  ojson book = {{"asOf", sess.back()},
+                {"kind", "momentum"},
+                {"market", market},
+                {"from", sess[sess.size() - 1 - std::size_t(lookback)]},
+                {"lookback", lookback},
+                {"skip", skip},
+                {"names", names},
+                {"money", cfg.value("money", 25000.0)},
+                {"eligible", r.size()},
+                {"about", cfg.value("about", std::string())},
+                {"ranked", rank}};
+  writeFile(out, book.dump());
+  std::string top;
+  for (std::size_t i = 0; i < r.size() && i < std::size_t(names); ++i) {
+    char pct[32];
+    std::snprintf(pct, sizeof pct, " %+.0f%%", 100 * r[i].second.mom);
+    top += (i ? ", " : "") + r[i].first + pct;
+  }
+  std::printf("momentum %s: %zu of %zu shares eligible at %s (from %s); the top %d: %s\n", market.c_str(), r.size(), days.size(), sess.back().c_str(),
+              book["from"].get<std::string>().c_str(), names, top.c_str());
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   std::vector<std::string> a(argv + 1, argv + argc);
-  if (a.empty()) die("usage: ofm_scan run|track|mail|index|desk|charts|lowfirst|late|test ...", 2);
+  if (a.empty()) die("usage: ofm_scan run|track|mail|index|desk|charts|lowfirst|late|momentum|test ...", 2);
   try {
     if (a[0] == "run") return cmdRun(std::vector<std::string>(a.begin() + 1, a.end()));
     if (a[0] == "track") return cmdTrack(a);
@@ -2435,6 +2526,7 @@ int main(int argc, char** argv) {
     if (a[0] == "charts") return cmdCharts(a);
     if (a[0] == "lowfirst") return cmdLowFirst(a);
     if (a[0] == "late") return cmdLate(a);
+    if (a[0] == "momentum") return cmdMomentum(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());

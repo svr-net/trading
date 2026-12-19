@@ -83,6 +83,15 @@
         "side": 25000,
         "minPrice": 50,
         "lookback": 40
+      },
+      "momentum": {
+        "about": "6-month momentum, long only (scan/momentum.hpp, bridge/momentum.hpp): the 10 shares that gained most from 126 to 21 sessions back, among those at $5 or more with $5M or more traded a day, bought at equal weights at market at 10:00 on the week's first session and sold in the closing auction of its last session (no stop; never held over a weekend). Its own money, apart from the split.",
+        "names": 10,
+        "money": 25000,
+        "lookback": 126,
+        "skip": 21,
+        "minPrice": 5,
+        "minValue": 5000000
       }
     },
     "APAC": {

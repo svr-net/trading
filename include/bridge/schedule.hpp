@@ -22,6 +22,16 @@
 //   late-close  22 to 28 minutes after it: anything no closing-auction order closes, closed at market
 //   late-after  35 minutes to 4.5 hours after it: the day's result; anything still held noted for the next open
 //   late-left   from the next session's open to 5 minutes before its time: the last session's leftovers closed
+//   (only on a full session: none on a holiday or an early-closing day, bridge/calendar.hpp)
+// Weekly momentum (bridge/momentum.hpp; a market with "momentum" on, US at 10:00, AUTO_US_MOMENTUM; C: the day's close,
+// 13:00 on an early-closing day):
+//   mom-enter   the week's first session, its time to 30 minutes after (up to 3 tries, 5 minutes apart): the top names
+//               bought at market
+//   mom-fills   the same day, 35 minutes after its time to 35 before the close, every 15 minutes: the buys' fills kept
+//   mom-cover   the week's last session, C-29 to C-12, every 2 minutes: the closing-auction sales
+//   mom-close   C-8 to C-2: what no closing-auction order sells, sold at market
+//   mom-after   C+5 to C+270: the week's result; anything still held noted for the next open
+//   mom-left    from a session's open to 30 minutes before its close: what an earlier week left, sold at market
 #pragma once
 
 #include <chrono>
@@ -30,6 +40,7 @@
 #include <string>
 #include <vector>
 
+#include "bridge/calendar.hpp"
 #include "bridge/csv.hpp"
 #include "bridge/holds.hpp"
 
@@ -92,7 +103,16 @@ struct World {
   std::string barsSaturday = "06:00";         // AUTO_BARS ("": none)
   bool late = false;                          // the market trades the last half-hour (LATE_MARKETS)
   bool lateLeft = false;                      // the last half-hour left a position from an earlier session
+  bool session = true;                        // the market holds a session today (bridge/calendar.hpp)
+  std::string closesAt;                       // today's close when early (hh:mm, the market's time); "" the usual
+  bool momentum = false;                      // the market trades weekly momentum (MOMENTUM_MARKETS)
+  bool weekFirst = false, weekLast = false;   // today is the week's first / last session
+  bool momLeft = false;                       // weekly momentum left a position from an earlier week
 };
+// The market's usual close (hh:mm): the US 16:00; elsewhere its close step's time.
+inline std::string usualClose(const std::string& m) { return m == "US" ? std::string("16:00") : times().at(m).close; }
+// Weekly momentum's buying time in the market (hh:mm; "" none): US 10:00 (AUTO_US_MOMENTUM).
+inline std::string momentumAt(const std::string& m) { return m == "US" ? bridge::env("AUTO_US_MOMENTUM", "10:00") : bridge::env(("AUTO_" + m + "_MOMENTUM").c_str(), ""); }
 // The last half-hour's time in the market (hh:mm; "" none): US 15:30 (AUTO_US_LATE).
 inline std::string lateAt(const std::string& m) { return m == "US" ? bridge::env("AUTO_US_LATE", "15:30") : bridge::env(("AUTO_" + m + "_LATE").c_str(), ""); }
 
@@ -155,20 +175,44 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
     out.push_back("hold-protect");
   if (up && between(at(m, t.close, w.now, 30), at(m, t.close, w.now, 240)) && !isDone("flat") && mayTry(w, "flat", 10, 0)) out.push_back("flat");
   const std::string L = w.late ? lateAt(m) : "";
-  if (!L.empty() && up) {
+  if (!L.empty() && up && w.session) {
     const auto& o = marketOpen().at(m);
     const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute);
     const auto lateRunning = [&] { return running("late-enter") || running("late-cover") || running("late-close") || running("late-left"); };
     // tried at all (done, or a try that failed after placing some): its positions always covered and closed
     const auto le = w.attempts.find("late-enter");
     const bool entered = isDone("late-enter") || (le != w.attempts.end() && le->second.count > 0);
-    if (w.lateLeft && between(at(m, opens, w.now, 1), at(m, L, w.now, -5)) && !isDone("late-left") && !lateRunning() && mayTry(w, "late-left", 10, 0)) out.push_back("late-left");
-    if (between(at(m, L, w.now), at(m, L, w.now, 10)) && !isDone("late-enter") && !lateRunning() && w.buysOn && mayTry(w, "late-enter", 2, 3)) out.push_back("late-enter");
-    if (entered && between(at(m, L, w.now, 1), at(m, L, w.now, 18)) && !lateRunning() && mayTry(w, "late-cover", 2, 0)) out.push_back("late-cover");
-    if (entered && between(at(m, L, w.now, 22), at(m, L, w.now, 28)) && !isDone("late-close") && !lateRunning() && mayTry(w, "late-close", 1, 3))
+    const bool full = w.closesAt.empty();  // an early-closing day: no last half-hour (its time is after the close)
+    const auto leftEnd = full ? at(m, L, w.now, -5) : at(m, w.closesAt, w.now, -30);
+    if (w.lateLeft && between(at(m, opens, w.now, 1), leftEnd) && !isDone("late-left") && !lateRunning() && mayTry(w, "late-left", 10, 0)) out.push_back("late-left");
+    if (full && between(at(m, L, w.now), at(m, L, w.now, 10)) && !isDone("late-enter") && !lateRunning() && w.buysOn && mayTry(w, "late-enter", 2, 3)) out.push_back("late-enter");
+    if (full && entered && between(at(m, L, w.now, 1), at(m, L, w.now, 18)) && !lateRunning() && mayTry(w, "late-cover", 2, 0)) out.push_back("late-cover");
+    if (full && entered && between(at(m, L, w.now, 22), at(m, L, w.now, 28)) && !isDone("late-close") && !lateRunning() && mayTry(w, "late-close", 1, 3))
       out.push_back("late-close");
-    if (between(at(m, L, w.now, 35), at(m, L, w.now, 270)) && !isDone("late-after") && !lateRunning() && mayTry(w, "late-after", 10, 0))
+    if (full && between(at(m, L, w.now, 35), at(m, L, w.now, 270)) && !isDone("late-after") && !lateRunning() && mayTry(w, "late-after", 10, 0))
       out.push_back("late-after");
+  }
+  const std::string M = w.momentum ? momentumAt(m) : "";
+  if (!M.empty() && up && w.session) {
+    const auto& o = marketOpen().at(m);
+    const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute), C = w.closesAt.empty() ? usualClose(m) : w.closesAt;
+    const auto momRunning = [&] {
+      for (const char* s : {"mom-enter", "mom-fills", "mom-cover", "mom-close", "mom-after", "mom-left"})
+        if (running(s)) return true;
+      return false;
+    };
+    const auto me = w.attempts.find("mom-enter");
+    const bool entered = isDone("mom-enter") || (me != w.attempts.end() && me->second.count > 0);
+    if (w.momLeft && between(at(m, opens, w.now, 1), at(m, C, w.now, -30)) && !isDone("mom-left") && !momRunning() && mayTry(w, "mom-left", 10, 0))
+      out.push_back("mom-left");
+    if (w.weekFirst && between(at(m, M, w.now), at(m, M, w.now, 30)) && !isDone("mom-enter") && !momRunning() && w.buysOn && mayTry(w, "mom-enter", 5, 3))
+      out.push_back("mom-enter");
+    if (w.weekFirst && entered && between(at(m, M, w.now, 35), at(m, C, w.now, -35)) && !momRunning() && mayTry(w, "mom-fills", 15, 0)) out.push_back("mom-fills");
+    if (w.weekLast && between(at(m, C, w.now, -29), at(m, C, w.now, -12)) && !momRunning() && mayTry(w, "mom-cover", 2, 0)) out.push_back("mom-cover");
+    if (w.weekLast && between(at(m, C, w.now, -8), at(m, C, w.now, -2)) && !isDone("mom-close") && !momRunning() && mayTry(w, "mom-close", 1, 3))
+      out.push_back("mom-close");
+    if (w.weekLast && between(at(m, C, w.now, 5), at(m, C, w.now, 270)) && !isDone("mom-after") && !momRunning() && mayTry(w, "mom-after", 10, 0))
+      out.push_back("mom-after");
   }
   if (between(at(m, t.report, w.now), at(m, t.report, w.now, 180)) && !isDone("report") && mayTry(w, "report", 10, 0)) out.push_back("report");
   return out;
