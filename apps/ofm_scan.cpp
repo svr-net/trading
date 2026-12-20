@@ -459,30 +459,36 @@ Record recordOf(const ojson& r) {
 }
 
 // fund (the account's): a market's funding apart from the edge rule (fund_t): "always", money on its record whatever the
-// rule; "never", none (its record left out of the split, the others' shares as if it were not there). Not listed: the rule.
+// rule; "never", none (its record left out of the split, the others' shares as if it were not there); a number, that fixed
+// share of the account's limit, outside the learnt split (fixedShareOf). Not listed: the rule.
 std::string fundingOf(const ojson& acc, const std::string& m) {
   if (!acc.contains("fund") || !acc["fund"].is_object() || !acc["fund"].contains(m) || !acc["fund"][m].is_string()) return "";
   return acc["fund"][m].get<std::string>();
 }
+// A market's fixed share (fund's number, 0 to 1), whatever its record; < 0: none, its money learnt.
+double fixedShareOf(const ojson& acc, const std::string& m) {
+  if (!acc.contains("fund") || !acc["fund"].is_object() || !acc["fund"].contains(m) || !acc["fund"][m].is_number()) return -1.0;
+  return std::clamp(acc["fund"][m].get<double>(), 0.0, 1.0);
+}
 
-// fund_t (the account's): a market gets money only while its own record shows an edge: its days' mean result at least
-// fund_t standard errors over nothing (t = mean / sd * sqrt(days), 60 days at least) and still gaining over its last 120
-// days (an edge that has gone: the US, 18 Dec, replayed +22% a year, +61% to June, -7% since). One that does not is left
-// out of the split as one not funded. No fund_t: every market's record counts. The reason, said: t and the recent mean.
+// fund_t (the account's): a market gets money only while its own record shows an edge, judged on its realised trades
+// alone (a day with none, nothing proposed or nothing filled, is no evidence): those days' mean result at least fund_t
+// standard errors over nothing (t = mean / sd * sqrt(days), 60 days at least) and still gaining, its cumulative growth over
+// its last 120 such days above nothing (an edge that has gone: the US, 18 Dec, replayed +22% a year, +61% to June, -7%
+// since). One that does not is left out of the split as one not funded. No fund_t: every market's record counts. The
+// reason, said: t, the days, the cumulative growth and the recent one.
 bool edgeShown(const Record& r, double tMin, std::string* why = nullptr) {
   std::vector<double> v;
-  for (const auto& [d, x] : r) v.push_back(x);
-  const std::size_t n = v.size();
-  double m = 0, q = 0, mr = 0;
-  for (double x : v) m += x;
+  for (const auto& [d, x] : r)
+    if (x != 0) v.push_back(x);
+  const std::size_t n = v.size(), k = std::min<std::size_t>(120, n);
+  double m = 0, q = 0, lg = 0, lr = 0;
+  for (std::size_t i = 0; i < n; ++i) m += v[i], lg += std::log1p(v[i]), lr += i >= n - k ? std::log1p(v[i]) : 0.0;
   m = n ? m / double(n) : 0.0;
   for (double x : v) q += (x - m) * (x - m);
   const double sd = n > 1 ? std::sqrt(q / double(n - 1)) : 0.0, t = sd > 0 ? m / sd * std::sqrt(double(n)) : 0.0;
-  const std::size_t k = std::min<std::size_t>(120, n);
-  for (std::size_t i = n - k; i < n; ++i) mr += v[i];
-  mr = k ? mr / double(k) : 0.0;
-  if (why) *why = f("t %.2f", t) + ", the last " + std::to_string(k) + " days " + f("%+.1f%% a year", 100 * 252 * mr);
-  return n >= 60 && t >= tMin && mr > 0;
+  if (why) *why = f("t %.2f on its ", t) + std::to_string(n) + " days of realised trades, " + f("%+.1f%% cumulative, the last ", 100 * std::expm1(lg)) + std::to_string(k) + f(" %+.1f%%", 100 * std::expm1(lr));
+  return n >= 60 && t >= tMin && lr > 0;
 }
 
 // The split's shares a market cannot use (its share of the account under one order for each slot of its smallest
@@ -548,16 +554,21 @@ Choice choose(const std::map<int, Record>& series, std::size_t window = 250, std
   return c;
 }
 
-std::pair<double, double> stats(const std::vector<double>& x) {
+// A record's days, compounded: the money's cumulative growth (each day's result, its realised trades after costs, kept
+// in), that growth a year (252 sessions) and the Sharpe. A day with no realised trade (0) leaves the growth as it was.
+struct Perf {
+  double cum = 0, annual = 0, sharpe = 0;
+};
+Perf perfOf(const std::vector<double>& x) {
   const std::size_t n = x.size();
-  if (n < 2) return {0.0, 0.0};
-  double m = 0;
-  for (double y : x) m += y;
+  if (n < 2) return {};
+  double m = 0, lg = 0;
+  for (double y : x) m += y, lg += std::log1p(y);
   m /= double(n);
   double v = 0;
   for (double y : x) v += (y - m) * (y - m);
   v /= double(n);
-  return {252 * m, v > 0 ? m / std::sqrt(v) * std::sqrt(252.0) : 0.0};
+  return {std::expm1(lg), std::expm1(lg * 252.0 / double(n)), v > 0 ? m / std::sqrt(v) * std::sqrt(252.0) : 0.0};
 }
 
 ojson readOJson(const std::string& p) { return ojson::parse(readFile(p)); }
@@ -649,20 +660,26 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
   const auto pub = publishedBudgets(config);
   std::map<std::string, Record> recs;
   std::map<std::string, double> held;
+  std::map<std::string, double> fixed;  // fund's numbers: the shares the account fixes, outside the learnt split
+  double fixedSum = 0;
+  for (auto it = config["markets"].begin(); it != config["markets"].end(); ++it)
+    if (const double v = fixedShareOf(acc, it.key()); v >= 0) fixed[it.key()] = v, fixedSum += v;
   const bool byEdge = acc.contains("fund_t") && acc["fund_t"].is_number();
   std::string edges;  // fund_t: each market's case, said
-  const auto edgeOk = [&](const std::string& m, const Record& r) {
-    if (!byEdge) return true;
+  const auto edgeOk = [&](const std::string& m, const Record& r) {  // true: its record in the learnt split
+    if (!byEdge && !fixed.count(m)) return true;
     std::string why;
-    const bool shown = edgeShown(r, acc["fund_t"].get<double>(), &why), always = fundingOf(acc, m) == "always";
-    edges += std::string(edges.empty() ? "" : "; ") + m + (shown || always ? " funded (" : " not funded (") + why + (always && !shown ? "; the account funds it always" : "") + ")";
-    return shown || always;
+    const bool shown = byEdge && edgeShown(r, acc["fund_t"].get<double>(), &why), always = fundingOf(acc, m) == "always";
+    if (always && !shown) why += "; the account funds it always";
+    if (fixed.count(m)) why += (why.empty() ? "" : "; ") + f("the account funds it at a fixed %.0f%%", 100 * fixed.at(m));
+    edges += std::string(edges.empty() ? "" : "; ") + m + (shown || always || fixed.count(m) ? " funded (" : " not funded (") + why + ")";
+    return (shown || always) && !fixed.count(m);
   };
   for (const auto& [m, bb] : pub) {
     if (m == market || !fresh(bb) || fundingOf(acc, m) == "never") continue;
     if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
       if (Record r = recordOf(bb["record"]); edgeOk(m, r)) recs[m] = r;
-    } else {
+    } else if (!fixed.count(m)) {
       held[m] = bb.value("share", 0.0);
     }
   }
@@ -679,6 +696,7 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
   {  // the split moved from the newest published one (its filter's state) toward this scan's by this scan's evidence
     const auto noise = splitNoise(recs, acc.value("market_cap", 0.5), floor_, &floors, ls.w);
     filterState = priorSplit(config);
+    for (const auto& [m, v] : fixed) filterState.erase(m);  // a fixed share carries no learnt state
     const bool had = !filterState.empty();
     const auto w = filterSplit(ls.w, noise, filterState);
     std::string each;
@@ -687,6 +705,15 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
               f("%.1f", 100 * std::sqrt(noise.count(m) ? noise.at(m) : 0.0)) + " points)";
     moved = std::string("budget:   the split moved ") + (had ? "from the newest published one toward this scan's by its evidence" : "to this scan's (no earlier state)") + ": " + each;
     for (const auto& [m, v] : w) alloc[m] = v * room;
+  }
+  {  // the fixed shares beside the learnt ones: taken from what the learnt split leaves free, the learnt shares shrunk only
+     // as far as the whole needs (20 Dec: the UK's learnt 38% kept beside four fixed 10%)
+    double learnt = 0;
+    for (const auto& [m, v] : alloc) learnt += v;
+    const double fit = fixedSum > room ? room / fixedSum : 1.0;
+    const double scale = learnt > 0 && learnt + fixedSum > room ? std::max(0.0, room - fixedSum) / learnt : 1.0;
+    for (auto& [m, v] : alloc) v *= scale;
+    for (const auto& [m, v] : fixed) alloc[m] = v * fit;
   }
   {
     std::string each;
@@ -1230,31 +1257,32 @@ int cmdRun(const std::vector<std::string>& args) {
     const int k = int(ci);
     std::vector<double> x;
     for (const auto& d : days) x.push_back(series[k][d]);
-    const auto [an, sh] = stats(x);
+    const Perf p = perfOf(x);
     const long cnt = std::count(ch.picks.begin(), ch.picks.end(), k);
     char line[320];
-    std::snprintf(line, sizeof line, "budget:   %2d trades of %s%s: %+.1f%% a year, Sharpe %.2f; chosen on %ld of %zu days", cands[ci].k, thousands(runTotal / cands[ci].k).c_str(),
-                  variants.size() > 1 ? (", " + variants[cands[ci].v].label).c_str() : "", 100 * an, sh, cnt, days.size());
+    std::snprintf(line, sizeof line, "budget:   %2d trades of %s%s: %+.1f%% cumulative (%+.1f%% a year), Sharpe %.2f; chosen on %ld of %zu days", cands[ci].k, thousands(runTotal / cands[ci].k).c_str(),
+                  variants.size() > 1 ? (", " + variants[cands[ci].v].label).c_str() : "", 100 * p.cum, 100 * p.annual, p.sharpe, cnt, days.size());
     lines.push_back(line);
     if (replayOn) {
       std::vector<double> e;
       for (const auto& d : days) e.push_back(engineOwn.at(k).count(d) ? engineOwn.at(k).at(d) : 0.0);
-      const auto [ea, es] = stats(e);
+      const Perf ep = perfOf(e);
       char own[160];
-      std::snprintf(own, sizeof own, " (the engine's own backtest: %+.1f%% a year, Sharpe %.2f)", 100 * ea, es);
+      std::snprintf(own, sizeof own, " (the engine's own backtest: %+.1f%% cumulative, %+.1f%% a year, Sharpe %.2f)", 100 * ep.cum, 100 * ep.annual, ep.sharpe);
       lines.push_back("budget:      the replay (the bridge's own code on the 5-minute bars, its 5-minute checks too) on " + std::to_string(replayed[k]) + " of its sessions" +
                       (replayed[k] ? "; the engine's own record on the days without bars" : ": no 5-minute bars, the engine's own record") + own);
     }
-    annual[cands[ci].label] = an, chosen[cands[ci].label] = cnt;
+    annual[cands[ci].label] = p.annual, chosen[cands[ci].label] = cnt;
   }
   if (variants.size() > 1) lines.push_back("budget:   learnt settings for the next session: " + chosenV.label);
-  const auto [aAll, shAll] = stats(ch.meta);
+  const Perf all = perfOf(ch.meta);
+  const double aAll = all.annual, shAll = all.sharpe;
   {
     const std::size_t h = ch.meta.size() / 2;
-    const auto [a1, s1] = stats(std::vector<double>(ch.meta.begin(), ch.meta.begin() + long(h)));
-    const auto [a2, s2] = stats(std::vector<double>(ch.meta.begin() + long(h), ch.meta.end()));
-    char line[256];
-    std::snprintf(line, sizeof line, "budget:   chosen day by day: %+.1f%% a year, Sharpe %.2f | first half %+.1f%% %.2f | second half %+.1f%% %.2f", 100 * aAll, shAll, 100 * a1, s1, 100 * a2, s2);
+    const Perf p1 = perfOf(std::vector<double>(ch.meta.begin(), ch.meta.begin() + long(h))), p2 = perfOf(std::vector<double>(ch.meta.begin() + long(h), ch.meta.end()));
+    char line[320];
+    std::snprintf(line, sizeof line, "budget:   chosen day by day: %+.1f%% cumulative over %zu days (%+.1f%% a year), Sharpe %.2f | first half %+.1f%% %.2f | second half %+.1f%% %.2f", 100 * all.cum,
+                  ch.meta.size(), 100 * aAll, shAll, 100 * p1.cum, p1.sharpe, 100 * p2.cum, p2.sharpe);
     lines.push_back(line);
   }
   std::map<int, std::map<std::string, std::vector<double>>> orders;
@@ -1479,7 +1507,7 @@ int cmdRun(const std::vector<std::string>& args) {
   const ojson expectedJ{{"daily", ed}, {"yearly", ey}, {"ordersPerDay", opd}, {"filled", fr}, {"lastYearDaily", ed1}, {"lastYearYearly", ey1}};
   writeFile("report/budget.json", ojson{{"market", market}, {"date", days.empty() ? "" : days.back()}, {"score", score}, {"share", share}, {"allocation", al}, {"record", rec},
                                         {"total", total}, {"currency", mcur}, {"slots", slotsJ},
-                                        {"next", trades}, {"amount", total / trades}, {"chosen", chosen}, {"annual", annual}, {"auto", {{"annual", aAll}, {"sharpe", shAll}}},
+                                        {"next", trades}, {"amount", total / trades}, {"chosen", chosen}, {"annual", annual}, {"auto", {{"annual", aAll}, {"cumulative", all.cum}, {"sharpe", shAll}}},
                                         {"expected", expectedJ}, {"learnt", variants.size() > 1 ? ojson{{"settings", chosenV.label}, {"params", chosenV.params}} : ojson()}}
                                       .dump(1));
   ojson rj;
@@ -2222,9 +2250,10 @@ int cmdTest() {
     std::cout << "the split across scans: each scan's noise from the records' own error (" << f("%.1f", secs) << " s), the shares moved by the evidence: steady under noise (moved "
               << f("%.0f%%", 100 * filtMove / rawMove) << " of the scans' moves), following a real change; OK\n";
   }
-  {  // fund: a market funded always, one never, the others by the edge rule
-    const ojson acc = ojson::parse(R"({"fund": {"UK": "always", "US": "never"}})");
-    check(fundingOf(acc, "UK") == "always" && fundingOf(acc, "US") == "never" && fundingOf(acc, "EU").empty() && fundingOf(ojson::object(), "UK").empty(),
+  {  // fund: a market funded always, one never, one at a fixed share, the others by the edge rule
+    const ojson acc = ojson::parse(R"({"fund": {"UK": "always", "US": "never", "EU": 0.1}})");
+    check(fundingOf(acc, "UK") == "always" && fundingOf(acc, "US") == "never" && fundingOf(acc, "EU").empty() && fundingOf(ojson::object(), "UK").empty() &&
+              fixedShareOf(acc, "EU") == 0.1 && fixedShareOf(acc, "UK") < 0 && fixedShareOf(acc, "APAC") < 0,
           "the account's funding");
     {  // fund_t: money only on a record's edge, and only while it still gains
       Record steady, faded, flat;
@@ -2265,6 +2294,8 @@ int cmdTest() {
       };
       const ojson edge = splitWith(rec["EU"]), gone = splitWith(rec["APAC"]);  // EU's newest record: an edge, then none
       const ojson budgetJ = readOJson("report/budget.json"), page = readOJson("report/ofm.json")["budget"];
+      writeFile("config.json", R"({"markets": {"UK": {}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0, "market_cap": 1, "fund_t": 1, "fund": {"EU": 0.1}}})");
+      const ojson fixedB = splitWith(rec["APAC"]);  // EU's newest record without an edge, its share fixed by the account
       fs::current_path(home);
       fs::remove_all(sd);
       const double e1 = edge["split"].value("EU", 0.0), e2 = gone["split"].value("EU", 0.0);
@@ -2272,6 +2303,9 @@ int cmdTest() {
                 page["split"] == gone["split"] && page["at"] == gone["at"] && std::fabs(gone.value("total", 0.0) - 17000.0 * budgetJ.value("share", 0.0)) < 1e-6,
             "the split made again at publishing, on every market's newest record: EU " + f("%.0f%%", 100 * e1) + " on its record with an edge, " + f("%.0f%%", 100 * e2) +
                 " once its newest has none; the book, the page and the budget alike");
+      const double fe = fixedB["split"].value("EU", 0.0), fu = fixedB["split"].value("UK", 0.0);
+      check(std::fabs(fe - 0.1) < 1e-12 && fu > 0 && fe + fu <= 1 + 1e-12 && !fixedB["filter"].contains("EU"),
+            "a fixed share: EU " + f("%.0f%%", 100 * fe) + " whatever its record, outside the learnt split (UK " + f("%.0f%%", 100 * fu) + ")");
     }
     {  // each market's learnt settings: every combination, the later setting fastest; none without learn
       const auto none = learnVariants(ojson::parse(R"({"params": {"hold": 2}})"), "T");
@@ -2287,7 +2321,7 @@ int cmdTest() {
     check(r.size() == 2 && r.at("2026-06-05") == 0.01 && !r.count("2026-06-08"), "a published record's day without a number left out");
   }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
-            << SPLIT_WINDOW << " sessions only; the account's own funding; the walk-forward choice; each market's learnt settings, every combination; OK\n";
+            << SPLIT_WINDOW << " sessions only; the account's own funding, fixed shares too; the walk-forward choice; each market's learnt settings, every combination; OK\n";
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
     const auto L = jsonLines(
         R"({"kind":"placed","date":"2026-11-20","market":"UK","orders":[{"ticker":"LSE:BBB"},{"ticker":"LSE:BT A"}]})"
