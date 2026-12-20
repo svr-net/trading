@@ -98,6 +98,25 @@ struct NnSample {
   std::size_t ready;  // the day its horizon ends (usable only by a reset after it)
 };
 
+// The behaviour's own record in a market: the candidates' trades whose forecast was made before their outcome and
+// whose outcome was known by t0, the ones it kept (forecast over 0) against the ones it dropped, after their costs.
+struct NnGateRecord {
+  double n[2] = {}, s[2] = {}, q[2] = {}, b[2] = {}, w[2] = {};  // each side's trades, results, squares, bought, gained
+  NnGateRecord(const std::vector<NnSample>& all, std::size_t t0) {
+    for (const NnSample& x : all)
+      if (x.trade && x.own && x.ready <= t0 && std::isfinite(x.gate)) {
+        const int g = x.gate > 0 ? 1 : 0;
+        n[g] += 1, s[g] += x.net, q[g] += double(x.net) * x.net, b[g] += x.net != 0, w[g] += x.net > 0;
+      }
+  }
+  double mean(int g) const { return n[g] ? s[g] / n[g] : 0.0; }
+  double t() const {  // the kept ones' mean against the dropped ones', in its standard errors
+    const auto v = [&](int g) { return n[g] > 1 ? std::max(0.0, (q[g] - n[g] * mean(g) * mean(g)) / (n[g] - 1)) / n[g] : 0.0; };
+    const double se = std::sqrt(v(0) + v(1));
+    return se > 0 ? (mean(1) - mean(0)) / se : 0.0;
+  }
+};
+
 // The behaviour: what the candidates' trades that made money after their costs had in common. Each of a trade's traits
 // (its share's ranks, its order's features) is cut into fifths at the known trades' own; the ridge regression of
 // the trades' results after their costs (nv, in their shares' daily volatilities) on the fifths they fell in, every
@@ -108,14 +127,17 @@ struct NnSample {
 // the other markets' trades too where they are known (their learn caches' behaviour.bin): every market's behaviour, then
 // this market's own, each effect shrunk toward every market's (a market with few trades leans on all of them; one with
 // many on its own), and every market's kept where this market's quarters disagree. Its forecast for a candidate: what
-// the trades that behaved like it made after their costs (a candidate is traded only over 0).
+// the trades that behaved like it made after their costs (a candidate is traded only over 0). It filters a market's
+// candidates only while its own forecasts there, each made before its outcome, have kept the better trades (the kept
+// ones over the dropped ones by at least kProve standard errors): learnt from every market, proven in each.
 struct NnProfile {
   // the fifths' effects (kE), the base of every market's trades, this market's own base against it
   static constexpr std::size_t kT = kNR + kNT, kQ = 5, kE = kT * (kQ - 1), kP = kE + 2;
   float cut[kT][kQ - 1] = {};
   double w[kP] = {};
   std::size_t nOwn = 0, nOther = 0;  // the trades of the last fit: this market's, the other markets'
-  bool fitted = false;
+  bool fitted = false, proven = false;  // proven: its record in this market at the last fit (it filters only then)
+  double proof = 0;                     // that record's t
   template <class F, class G>
   void row(const F* f, const G* tf, double* x, bool own = true) const {  // the fifth each trait fell in (the first: none), the bases
     for (std::size_t k = 0; k < kT; ++k) {
@@ -134,6 +156,8 @@ struct NnProfile {
     return v;
   }
   void fit(const std::vector<NnSample>& all, const std::vector<NnSample>& others, std::size_t t0) {
+    const NnGateRecord r(all, t0);
+    proof = r.t(), proven = r.n[0] + r.n[1] >= kMin && proof >= kProve;
     std::vector<const NnSample*> s, own;
     for (const auto* v : {&all, &others})
       for (const NnSample& x : *v)
@@ -238,7 +262,7 @@ struct NnProfile {
       out[c] = u / A[c][c];
     }
   }
-  static constexpr double kPrior = 50, kAgree = 0.75;
+  static constexpr double kPrior = 50, kAgree = 0.75, kProve = 1;
   static constexpr std::size_t kQuarter = 63, kMinQuarter = 100, kMin = 200;
 };
 
@@ -264,6 +288,7 @@ class DiffNet {
     return gate_.fitted ? gate_.nv(f, tf) : std::numeric_limits<double>::quiet_NaN();
   }
   bool gated() const { return gate_.fitted; }
+  bool filters() const { return gate_.fitted && gate_.proven; }  // its record in this market shows it keeps the better trades
   const NnProfile& behaviour() const { return gate_; }
   // The other markets' trades the behaviour learns from too (each usable from the first day after its outcome's).
   void pool(std::vector<NnSample> others) { others_ = std::move(others); }

@@ -1337,7 +1337,7 @@ int main(int argc, char** argv) {
   const std::size_t nnStep = std::size_t(std::max(0.0, P["mcnnstep"]));
   const bool nnAdaptive = nnStep > 1;
   const std::size_t nnEvery = nnAdaptive ? nnStep : 1;
-  std::size_t lastTrain = SIZE_MAX, nnTrainings = 0, nnDrifted = 0, nnSkipped = 0;
+  std::size_t lastTrain = SIZE_MAX, nnTrainings = 0, nnDrifted = 0, nnSkipped = 0, gateResets = 0, gateOn = 0;
   const auto trainNow = [&](std::size_t t) {
     if (!nnAdaptive || lastTrain == SIZE_MAX || !net.trained || t >= lastTrain + nnStep) return true;
     double a = 0, b = 0, n = 0;
@@ -1387,11 +1387,12 @@ int main(int argc, char** argv) {
     target.clear();
     learn(t, 2);
     std::vector<double> sc;
-    // the candidates whose learnt trade gains (before costs) and, once the behaviour is fitted, whose like trades of the
-    // last year made money after their costs; each with its order
+    // the candidates whose learnt trade gains (before costs) and, while the behaviour's record in this market shows it
+    // keeps the better trades, whose like trades made money after their costs; each with its order
     std::vector<std::size_t> cand;
     std::vector<strat::McOrder> ords;
-    const bool gated = net.gated();
+    const bool gated = net.filters();
+    gateResets += net.gated(), gateOn += gated;
     if (gated) features(t);
     for (const auto& [sc_, i] : c)
       if (tradeLv(t, i)[2] > 0 && (!gated || (nnOk[i] && net.gateOf(&nnF[i * strat::kNF], tradeOf(t, i).tf) > 0))) cand.push_back(i), ords.push_back(orderOf(t, i));
@@ -1915,20 +1916,14 @@ int main(int argc, char** argv) {
                   nnSamples.size(), a, b, b > 0 ? 100 * (a / b - 1) : 0.0);
       {  // the behaviour's gate on the candidates' trades that followed (its forecasts made before their outcomes): what
          // the ones it kept made after their costs against the ones it dropped
-        double gn[2] = {}, gs[2] = {}, gq[2] = {}, gb[2] = {}, gw[2] = {};
-        for (const auto& x : nnSamples)
-          if (x.trade && std::isfinite(x.gate)) {
-            const int g = x.gate > 0 ? 1 : 0;
-            gn[g] += 1, gs[g] += x.net, gq[g] += double(x.net) * x.net, gb[g] += x.net != 0, gw[g] += x.net > 0;
-          }
-        const auto gm = [&](int g) { return gn[g] ? gs[g] / gn[g] : 0.0; };
-        const auto gv = [&](int g) { return gn[g] > 1 ? std::max(0.0, (gq[g] - gn[g] * gm(g) * gm(g)) / (gn[g] - 1)) / gn[g] : 0.0; };
-        const double se = std::sqrt(gv(0) + gv(1));
+        const strat::NnGateRecord r(nnSamples, T);
+        const auto &gn = r.n, &gs = r.s, &gb = r.b, &gw = r.w;
         std::printf("strategy:   its behaviour (what the trades that made money after their costs had in common), on the candidates' trades that followed: the "
                     "%.0f it kept (%.0f bought) made %+.3f%% each after their costs (%+.3f%% a bought one), the %.0f it dropped (%.0f bought) %+.3f%% (%+.3f%%) "
-                    "(difference t %.1f)\n",
-                    gn[1], gb[1], 100 * gm(1), gb[1] ? 100 * gs[1] / gb[1] : 0.0, gn[0], gb[0], 100 * gm(0), gb[0] ? 100 * gs[0] / gb[0] : 0.0,
-                    se > 0 ? (gm(1) - gm(0)) / se : 0.0);
+                    "(difference t %.1f); it filtered the candidates at %zu of the %zu resets it had forecast at (only while its record here, each forecast "
+                    "made before its outcome, had kept the better trades by t %.0f or more), %s now (t %.1f)\n",
+                    gn[1], gb[1], 100 * r.mean(1), gb[1] ? 100 * gs[1] / gb[1] : 0.0, gn[0], gb[0], 100 * r.mean(0), gb[0] ? 100 * gs[0] / gb[0] : 0.0, r.t(),
+                    gateOn, gateResets, strat::NnProfile::kProve, net.filters() ? "filtering" : "not filtering", net.behaviour().proof);
         const auto pc = [](double part, double whole) { return whole > 0 ? 100 * part / whole : 0.0; };
         std::printf("strategy:   its buy signals against the trades that made money after their costs (its forecasts made before their "
                     "outcomes): of the %.0f bought, %.0f made money; it had signalled %.0f%% of those, and %.0f%% of all bought; %.0f%% of the "
