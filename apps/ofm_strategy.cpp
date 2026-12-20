@@ -1904,8 +1904,14 @@ int main(int argc, char** argv) {
         const auto gv = [&](int g) { return gn[g] > 1 ? std::max(0.0, (gq[g] - gn[g] * gm(g) * gm(g)) / (gn[g] - 1)) / gn[g] : 0.0; };
         const double se = std::sqrt(gv(0) + gv(1));
         std::printf("strategy:   its behaviour (what the trades that made money after their costs had in common), on the candidates' trades that followed: the "
-                    "%.0f it kept (%.0f bought) made %+.3f%% each after their costs, the %.0f it dropped (%.0f bought) %+.3f%% (difference t %.1f)\n",
-                    gn[1], gb[1], 100 * gm(1), gn[0], gb[0], 100 * gm(0), se > 0 ? (gm(1) - gm(0)) / se : 0.0);
+                    "%.0f it kept (%.0f bought) made %+.3f%% each after their costs (%+.3f%% a bought one), the %.0f it dropped (%.0f bought) %+.3f%% (%+.3f%%) "
+                    "(difference t %.1f)\n",
+                    gn[1], gb[1], 100 * gm(1), gb[1] ? 100 * gs[1] / gb[1] : 0.0, gn[0], gb[0], 100 * gm(0), gb[0] ? 100 * gs[0] / gb[0] : 0.0,
+                    se > 0 ? (gm(1) - gm(0)) / se : 0.0);
+        if (net.gated())
+          std::printf("strategy:   its behaviour at the last reset (each trait's fifths that most quarters agreed on: a trade's result after its costs "
+                      "against the trait's lowest fifth, in daily volatilities): %s\n",
+                      net.behaviour().describe().c_str());
       }
       if (nnAdaptive)
         std::printf("strategy:   adaptive learning (resets every session, mcnnstep %zu): trained at %zu resets (%zu early, its error on the outcomes realised since had drifted), the last training kept at %zu\n",
