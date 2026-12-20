@@ -8,7 +8,8 @@
 //            before the close on its last day (before that, with an exit level, offered at or above it for the rest
 //            of the day)
 //   record   the close's catch-up when its window was missed: the day's buys recorded
-//   liquidate  every position from an earlier day sold now
+//   liquidate  every position from an earlier day sold now (before the open: in its opening auction); a position being
+//            sold today takes none of the book's slots or money
 // The bracket's orders carry the orderRef ofm-<MARKET>S-... (T: the take-profit, L: the stop).
 #pragma once
 
@@ -678,6 +679,7 @@ class Holds {
     double used = 0;
     for (const auto& [sym, p] : held_) {
       const ojson pos = asMap(map("positions").value(sym, ojson()));
+      if (str(pos, "exiting") == today_) continue;  // being sold today: its sale pays for the day's buys
       used += p.qty * (has(pos, "entry") && num(pos, "entry") > 0 ? num(pos, "entry") / unit : p.avgCost / unit);
     }
     for (const auto& t : ib_.openOrders())
@@ -1080,13 +1082,16 @@ class Holds {
     std::set<std::string> working;
     for (const auto& t : ib_.openOrders())
       if (t.ref == ref_ && t.action == "BUY" && !t.dead()) working.insert(t.share.symbol);
-    // The book's slots not held: its own positions only (positions with no plan of their own: an earlier book's).
-    long long own = 0;
-    for (const auto& p : map("positions"))
+    // The book's slots not held: its own positions only (positions with no plan of their own: an earlier book's), none
+    // being sold today (liquidate: sold at the open, its slot the day's).
+    long long own = 0, nPos = 0;
+    for (const auto& p : map("positions")) {
+      if (p.is_object() && str(p, "exiting") == today_) continue;
+      ++nPos;
       if (p.is_object() && p.contains("days")) ++own;
+    }
     const long long slots = book.contains("slots") && book.at("slots").is_number() ? book.at("slots").get<long long>() : 10;
     long long free = std::max(0LL, slots - own);
-    const long long nPos = (long long)map("positions").size();
     if (own < nPos)
       lines_.push_back(std::to_string(nPos - own) + " positions of an earlier book held (sold by their own rule); " + std::to_string(free) + " of the book's " +
                        std::to_string(slots) + " slots free");

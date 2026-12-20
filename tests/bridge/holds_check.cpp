@@ -223,6 +223,12 @@ static std::string liquidateBook() {
   check(b.where([](const T& t) { return startsWith(t.order.ref, "ofm-USS") && t.status != "Cancelled" && t.status != "Filled"; }).empty(), "its stops cancelled: " + liq);
   const std::string again = run(b, "US", "liquidate", st, ojson());
   check(b.where([](const T& t) { return t.share.symbol == "BRK B" && endsWith(t.order.ref, "-exit"); }).size() == 1, "sold once: " + again);
+  // the day's book placed while it is being sold (one slot, money for one buy): the position takes neither
+  ojson day = book("uk", 260, 1, ojson::array({order("DDD", 100, 101, nullptr, 260, 10000, 20000)}));
+  day["budget"] = {{"total", 12000.0}};
+  at("America/New_York", 10, 5);
+  const std::string placed = run(b, "US", "place", st, day);
+  check(b.find("DDD", "BUY") != nullptr, "the day's buy in the slot and money of the position being sold: " + placed);
   return liq;
 }
 
@@ -857,7 +863,7 @@ int main() {
   show(unfundedCheck(), "a market the newest split gives nothing: a tiny leftover of money taken to 0, its kept-apart orders never watched or bought; OK");
   show(rescanCheck(), "the 5-minute rescan: its book is the book now: a held position's new bracket, a dropped one sold; a buy working at each new limit with its stop, moved with it, cancelled when dropped; nothing without an answer or near the close; OK");
   show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
-  show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; OK");
+  show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; the day's buy in its slot and money; OK");
   show(usBook(), "US: BRK.B as BRK B, routed SMART, good only through New York's opening auction; OK");
   show(apacBook(), "Asia-Pacific: ASX until 10:12 Sydney, SGX until 09:02 Singapore in round lots; OK");
   show(indexBook(), "INDEX: a Xetra ETF on IBIS, good only through Frankfurt's opening auction; OK");

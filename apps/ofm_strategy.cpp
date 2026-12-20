@@ -1237,6 +1237,27 @@ int main(int argc, char** argv) {
   std::size_t mcChosen = 0, mcFromTop = 0;  // the simulation's picks, and how many of them the strategy's own top k held too
   strat::DiffNet net;
   std::vector<strat::NnSample> nnSamples;
+  if (lcOn && !rescan) {  // the other markets' trades (their learn caches beside this one's): the behaviour learns from them too
+    namespace fs = std::filesystem;
+    fs::path own = fs::path(lcDir).lexically_normal();
+    if (own.filename().empty()) own = own.parent_path();
+    std::vector<fs::path> dirs;
+    std::error_code ec;
+    for (fs::directory_iterator it(own.parent_path().empty() ? fs::path(".") : own.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+      if (it->is_directory() && it->path().filename() != own.filename() && fs::exists(it->path() / "behaviour.bin")) dirs.push_back(it->path());
+    std::sort(dirs.begin(), dirs.end());  // the markets in their names' order: the same sums everywhere
+    std::vector<strat::NnSample> others;
+    std::string from;
+    for (const auto& p : dirs) {
+      const auto got = strat::nnLoadTrades((p / "behaviour.bin").string(), d.days);
+      if (got.empty()) continue;
+      from += (from.empty() ? "" : ", ") + p.filename().string() + " " + std::to_string(got.size());
+      others.insert(others.end(), got.begin(), got.end());
+    }
+    if (!others.empty())
+      std::printf("strategy: the behaviour learns from the other markets' trades too (each from this market's first day after its outcome's): %s\n", from.c_str());
+    net.pool(std::move(others));
+  }
   std::size_t nnFirstTrained = 0;  // the first reset the network had learnt at (its held-out check starts there)
   std::vector<double> nnF;
   std::vector<char> nnOk;
@@ -1914,9 +1935,10 @@ int main(int argc, char** argv) {
                     "signalled ones made money, %.0f%% of the others\n",
                     gb[0] + gb[1], gw[0] + gw[1], pc(gw[1], gw[0] + gw[1]), pc(gb[1], gb[0] + gb[1]), pc(gw[1], gb[1]), pc(gw[0], gb[0]));
         if (net.gated())
-          std::printf("strategy:   its behaviour at the last reset against what happened (each trait's fifths: the known trades' result after their "
-                      "costs against its lowest fifth, observed / learnt, in daily volatilities): %s\n",
-                      net.behaviour().compare(nnSamples, T).c_str());
+          std::printf("strategy:   its behaviour at the last reset (learnt on %zu of this market's trades and %zu of the other markets') against "
+                      "what happened (each trait's fifths: this market's known trades' result after their costs against its lowest fifth, observed / "
+                      "learnt, in daily volatilities): %s\n",
+                      net.behaviour().nOwn, net.behaviour().nOther, net.behaviour().compare(nnSamples, T).c_str());
       }
       if (nnAdaptive)
         std::printf("strategy:   adaptive learning (resets every session, mcnnstep %zu): trained at %zu resets (%zu early, its error on the outcomes realised since had drifted), the last training kept at %zu\n",
@@ -2056,6 +2078,12 @@ int main(int argc, char** argv) {
       else std::filesystem::remove(tmp);
     }
     std::printf("strategy: the per-trade learning: %zu read back from the learn cache, %zu learnt (%s)\n", lcHits, lcMiss, lcPath.c_str());
+  }
+  if (lcOn && !rescan) {  // this market's trades for the other markets' behaviour (a temporary file renamed: whole or not at all)
+    std::filesystem::create_directories(lcDir);
+    const std::string bp = std::string(lcDir) + "/behaviour.bin", tmp = bp + ".tmp" + std::to_string(::getpid());
+    if (strat::nnSaveTrades(tmp, nnSamples, d.days)) std::filesystem::rename(tmp, bp);
+    else std::filesystem::remove(tmp);
   }
   if (rescan && lcOn)
     std::printf("strategy: the check's per-trade learning: %zu read back from the learn cache, %zu learnt; its learners' actors: %zu read back, %zu written\n", lcHits, lcMiss,

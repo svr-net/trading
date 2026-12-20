@@ -15,7 +15,9 @@
 //              that each of the 12 ranks and the trade's own features (its learnt edge, its limit's depth, its
 //              bracket's width and its round trip, in daily volatilities) fell in, over every trade known by t0 (all the
 //              history), a fifth's effect kept only where most quarters (3 in 4), each fitted on its own, agree on its
-//              sign: refitted at every reset; a candidate is traded only when its forecast is over 0
+//              sign: refitted at every reset; first on every market's trades (the other markets', from their learn
+//              caches' behaviour.bin, each from the first day after its outcome's), then on this market's own, shrunk
+//              toward every market's; a candidate is traded only when its forecast is over 0
 //   spread     s: the differential network 15 -> 16 tanh -> 1, s = exp(0.7 tanh(o)), trained on the CRPS of the
 //              share's simulated futures against its real return y: the mean of |X_p - y| less half the mean of
 //              |X_p - X_q|, X_p = s S_p (S_p: the path's sum of the drawn real days' moves); its exact gradient
@@ -32,6 +34,7 @@
 #include <map>
 #include <string>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <vector>
 
@@ -91,7 +94,7 @@ struct NnSample {
   // days, 0 unfilled; net, and nv in its share's daily volatilities); the behaviour's forecast of nv when the sample
   // was taken (NaN before it was fitted).
   float tf[kNT], net = 0, nv = 0, gate = std::numeric_limits<float>::quiet_NaN();
-  bool trade = false;
+  bool trade = false, own = true;  // own: this market's (else another market's trade, its traits and result only)
   std::size_t ready;  // the day its horizon ends (usable only by a reset after it)
 };
 
@@ -101,22 +104,27 @@ struct NnSample {
 // trait at once (traits that move together count once; each fifth's effect shrunk as if kPrior more trades had shown
 // none), over every trade whose outcome is known (all the history): refitted at every reset. A fifth's effect is kept
 // only where at least kAgree of the quarters, each quarter's trades fitted on their own, gave it the same sign (a
-// pattern used only once it has held most of the time; one quarter's luck is not a pattern). Its forecast for a
-// candidate: what the trades that behaved like it made after their costs (a candidate is traded only over 0).
+// pattern used only once it has held most of the time; one quarter's luck is not a pattern). Learnt in two steps, from
+// the other markets' trades too where they are known (their learn caches' behaviour.bin): every market's behaviour, then
+// this market's own, each effect shrunk toward every market's (a market with few trades leans on all of them; one with
+// many on its own), and every market's kept where this market's quarters disagree. Its forecast for a candidate: what
+// the trades that behaved like it made after their costs (a candidate is traded only over 0).
 struct NnProfile {
-  static constexpr std::size_t kT = kNR + kNT, kQ = 5, kP = kT * (kQ - 1) + 1;
+  // the fifths' effects (kE), the base of every market's trades, this market's own base against it
+  static constexpr std::size_t kT = kNR + kNT, kQ = 5, kE = kT * (kQ - 1), kP = kE + 2;
   float cut[kT][kQ - 1] = {};
   double w[kP] = {};
+  std::size_t nOwn = 0, nOther = 0;  // the trades of the last fit: this market's, the other markets'
   bool fitted = false;
   template <class F, class G>
-  void row(const F* f, const G* tf, double* x) const {  // the fifth each trait fell in (the first: none), a constant
+  void row(const F* f, const G* tf, double* x, bool own = true) const {  // the fifth each trait fell in (the first: none), the bases
     for (std::size_t k = 0; k < kT; ++k) {
       const float v = float(k < kNR ? f[k] : tf[k - kNR]);
       std::size_t q = 0;
       while (q + 1 < kQ && v > cut[k][q]) ++q;
       for (std::size_t b = 1; b < kQ; ++b) x[k * (kQ - 1) + b - 1] = q == b ? 1.0 : 0.0;
     }
-    x[kP - 1] = 1.0;
+    x[kE] = 1.0, x[kE + 1] = own ? 1.0 : 0.0;
   }
   template <class F, class G>
   double nv(const F* f, const G* tf) const {
@@ -125,30 +133,46 @@ struct NnProfile {
     for (std::size_t k = 0; k < kP; ++k) v += w[k] * x[k];
     return v;
   }
-  void fit(const std::vector<NnSample>& all, std::size_t t0) {
-    std::vector<const NnSample*> s;
-    for (const NnSample& x : all)
-      if (x.trade && x.ready <= t0) s.push_back(&x);
+  void fit(const std::vector<NnSample>& all, const std::vector<NnSample>& others, std::size_t t0) {
+    std::vector<const NnSample*> s, own;
+    for (const auto* v : {&all, &others})
+      for (const NnSample& x : *v)
+        if (x.trade && x.ready <= t0) s.push_back(&x);
+    for (const NnSample* p : s)
+      if (p->own) own.push_back(p);
     if (s.size() < kMin) return;
+    nOwn = own.size(), nOther = s.size() - nOwn;
     std::vector<float> v(s.size());
     for (std::size_t k = 0; k < kT; ++k) {
       for (std::size_t j = 0; j < s.size(); ++j) v[j] = k < kNR ? s[j]->f[k] : s[j]->tf[k - kNR];
       std::sort(v.begin(), v.end());
       for (std::size_t q = 1; q < kQ; ++q) cut[k][q - 1] = v[q * v.size() / kQ];
     }
-    solve(s, w);
+    double pool[kP] = {}, mine[kP];  // every market's behaviour (none without the other markets' trades), this market's
+    if (nOther > 0 && !agreed(s, pool, pool)) return;
+    if (own.size() >= kMin && agreed(own, pool, mine)) std::copy(mine, mine + kP, w);
+    else if (nOther > 0) std::copy(pool, pool + kP, w);
+    else return;
+    fitted = true;
+  }
+  // The fit of these trades shrunk toward prior, a fifth's effect kept only where most quarters on their own agree on it
+  // (else the prior's); false: too few quarters to tell.
+  bool agreed(const std::vector<const NnSample*>& s, const double* prior, double* out) const {
+    double m[kP];
+    std::copy(prior, prior + kP, m);
+    solve(s, m, out);
     std::map<std::size_t, std::vector<const NnSample*>> byQ;  // each quarter's trades, by when their outcome was known
     for (const NnSample* p : s) byQ[p->ready / kQuarter].push_back(p);
     std::vector<std::array<double, kP>> per;
     for (const auto& [q, ps] : byQ)
-      if (ps.size() >= kMinQuarter) per.emplace_back(), solve(ps, per.back().data());
-    if (per.size() < 2) return;
-    for (std::size_t k = 0; k + 1 < kP; ++k) {  // a fifth's effect only where most quarters on their own agree on it
+      if (ps.size() >= kMinQuarter) per.emplace_back(), solve(ps, m, per.back().data());
+    if (per.size() < 2) return false;
+    for (std::size_t k = 0; k < kE; ++k) {
       std::size_t same = 0;
-      for (const auto& p : per) same += p[k] != 0 && (p[k] > 0) == (w[k] > 0);
-      if (double(same) < kAgree * double(per.size())) w[k] = 0;
+      for (const auto& p : per) same += p[k] != 0 && (p[k] > 0) == (out[k] > 0);
+      if (double(same) < kAgree * double(per.size())) out[k] = m[k];
     }
-    fitted = true;
+    return true;
   }
   // The behaviour against what happened: each trait's fifths (the last fit's), the known trades' realised result after
   // their costs against its lowest fifth's (observed, each trait alone) beside the learnt effect (every trait at once,
@@ -171,7 +195,7 @@ struct NnProfile {
         }
       }
     std::string out;
-    char b[128];
+    char b[160];
     std::size_t kept = 0, same = 0;
     for (std::size_t k = 0; k < kT; ++k) {
       if (!(n[k][0] > 0)) continue;
@@ -185,21 +209,23 @@ struct NnProfile {
       }
       out += (out.empty() ? "" : "; ") + std::string(name[k]) + " (" + one + ")";
     }
-    std::snprintf(b, sizeof b, " | %zu of %zu fifths kept, %zu of them on the observed side; the lowest fifths' base %+.2f", kept, kP - 1, same, w[kP - 1]);
+    std::snprintf(b, sizeof b, " | %zu of %zu fifths kept, %zu of them on the observed side; the lowest fifths' base %+.2f (every market's %+.2f)", kept, kE, same,
+                  w[kE] + w[kE + 1], w[kE]);
     return out + b;
   }
-  // The ridge regression of the trades' nv on the fifths they fell in (each fifth's effect shrunk toward none by kPrior).
-  void solve(const std::vector<const NnSample*>& s, double* out) const {
+  // The ridge regression of the trades' nv on the fifths they fell in (each fifth's effect shrunk toward prior's by kPrior).
+  void solve(const std::vector<const NnSample*>& s, const double* prior, double* out) const {
     double A[kP][kP + 1] = {}, x[kP];
     for (const NnSample* p : s) {
-      row(p->f, p->tf, x);
+      row(p->f, p->tf, x, p->own);
       for (std::size_t a = 0; a < kP; ++a)
         if (x[a] != 0) {
           for (std::size_t b = 0; b < kP; ++b) A[a][b] += x[a] * x[b];
           A[a][kP] += x[a] * p->nv;
         }
     }
-    for (std::size_t a = 0; a + 1 < kP; ++a) A[a][a] += kPrior;
+    for (std::size_t a = 0; a < kP; ++a)
+      if (a != kE) A[a][a] += kPrior, A[a][kP] += kPrior * prior[a];  // every effect and the own base shrunk; the common base not
     for (std::size_t c = 0; c < kP; ++c)  // positive definite: no pivoting needed
       for (std::size_t r = c + 1; r < kP; ++r) {
         const double q = A[r][c] / A[c][c];
@@ -239,12 +265,14 @@ class DiffNet {
   }
   bool gated() const { return gate_.fitted; }
   const NnProfile& behaviour() const { return gate_; }
+  // The other markets' trades the behaviour learns from too (each usable from the first day after its outcome's).
+  void pool(std::vector<NnSample> others) { others_ = std::move(others); }
 
   // One pass over the samples usable at day t0 (ready <= t0), the newest `limit` of them, in minibatches.
   // b: the back end the samples' gradients are computed on (each its own, then summed in their order: the same
   // numbers on every back end); null: one thread.
   void train(const std::vector<NnSample>& all, std::size_t t0, std::size_t limit, int epochs, const Backend* b = nullptr) {
-    gate_.fit(all, t0);
+    gate_.fit(all, others_, t0);
     std::vector<std::size_t> idx;
     for (std::size_t j = 0; j < all.size(); ++j)
       if (all[j].ready <= t0) idx.push_back(j);  // its horizon ended by t0's close: known then
@@ -382,6 +410,7 @@ class DiffNet {
   static constexpr double kS = 0.7, kLr = 0.003, kB1 = 0.9, kB2 = 0.999, kDecay = 1e-4;
   static constexpr std::size_t kBatch = 128, kBlock = 16;  // a minibatch; the fused kernel's block of samples
   NnProfile gate_;
+  std::vector<NnSample> others_;
   double W1[kNH][kNF], b1[kNH] = {}, W2[kNH], b2 = 0;
   struct Grad {
     double W1[kNH][kNF], b1[kNH], W2[kNH], b2;
@@ -562,4 +591,44 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
   return true;
 }
 
+// The behaviour's trades in a file (the learn cache's behaviour.bin), for the other markets to learn from: each known
+// trade's outcome day (yyyymmdd), its traits (the ranks, then the trade's own) and its result after its costs (nv).
+inline int nnDay(const std::string& day) {  // "yyyy-mm-dd" as yyyymmdd
+  return day.size() >= 10 ? std::atoi(day.substr(0, 4).c_str()) * 10000 + std::atoi(day.substr(5, 2).c_str()) * 100 + std::atoi(day.substr(8, 2).c_str()) : 0;
+}
+inline bool nnSaveTrades(const std::string& path, const std::vector<NnSample>& all, const std::vector<std::string>& days) {
+  std::ofstream f(path, std::ios::binary);
+  const std::uint32_t head[2] = {0x424D464FU, std::uint32_t(NnProfile::kT)};  // "OFMB", the traits a trade has
+  f.write(reinterpret_cast<const char*>(head), sizeof head);
+  for (const NnSample& s : all)
+    if (s.trade && s.own && s.ready < days.size()) {
+      const std::int32_t day = nnDay(days[s.ready]);
+      float r[NnProfile::kT + 1];
+      for (std::size_t k = 0; k < NnProfile::kT; ++k) r[k] = k < kNR ? s.f[k] : s.tf[k - kNR];
+      r[NnProfile::kT] = s.nv;
+      f.write(reinterpret_cast<const char*>(&day), sizeof day), f.write(reinterpret_cast<const char*>(r), sizeof r);
+    }
+  return bool(f);
+}
+// Another market's trades, each usable from this market's first day after its outcome's (a market that closes later the
+// same day is not known yet at this one's close); those after this market's last day are left out.
+inline std::vector<NnSample> nnLoadTrades(const std::string& path, const std::vector<std::string>& days) {
+  std::vector<NnSample> out;
+  std::ifstream f(path, std::ios::binary);
+  std::uint32_t head[2] = {};
+  if (!f.read(reinterpret_cast<char*>(head), sizeof head) || head[0] != 0x424D464FU || head[1] != NnProfile::kT) return out;
+  std::vector<int> own(days.size());
+  for (std::size_t t = 0; t < days.size(); ++t) own[t] = nnDay(days[t]);
+  std::int32_t day = 0;
+  float r[NnProfile::kT + 1];
+  while (f.read(reinterpret_cast<char*>(&day), sizeof day) && f.read(reinterpret_cast<char*>(r), sizeof r)) {
+    const std::size_t t = std::size_t(std::upper_bound(own.begin(), own.end(), int(day)) - own.begin());
+    if (t >= days.size()) continue;
+    NnSample s{};
+    for (std::size_t k = 0; k < NnProfile::kT; ++k) (k < kNR ? s.f[k] : s.tf[k - kNR]) = r[k];
+    s.nv = r[NnProfile::kT], s.trade = true, s.own = false, s.ready = t, s.gate = std::numeric_limits<float>::quiet_NaN();
+    out.push_back(s);
+  }
+  return out;
+}
 }  // namespace strat
