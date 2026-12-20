@@ -1894,11 +1894,11 @@ int main(int argc, char** argv) {
                   nnSamples.size(), a, b, b > 0 ? 100 * (a / b - 1) : 0.0);
       {  // the behaviour's gate on the candidates' trades that followed (its forecasts made before their outcomes): what
          // the ones it kept made after their costs against the ones it dropped
-        double gn[2] = {}, gs[2] = {}, gq[2] = {}, gb[2] = {};
+        double gn[2] = {}, gs[2] = {}, gq[2] = {}, gb[2] = {}, gw[2] = {};
         for (const auto& x : nnSamples)
           if (x.trade && std::isfinite(x.gate)) {
             const int g = x.gate > 0 ? 1 : 0;
-            gn[g] += 1, gs[g] += x.net, gq[g] += double(x.net) * x.net, gb[g] += x.net != 0;
+            gn[g] += 1, gs[g] += x.net, gq[g] += double(x.net) * x.net, gb[g] += x.net != 0, gw[g] += x.net > 0;
           }
         const auto gm = [&](int g) { return gn[g] ? gs[g] / gn[g] : 0.0; };
         const auto gv = [&](int g) { return gn[g] > 1 ? std::max(0.0, (gq[g] - gn[g] * gm(g) * gm(g)) / (gn[g] - 1)) / gn[g] : 0.0; };
@@ -1908,10 +1908,15 @@ int main(int argc, char** argv) {
                     "(difference t %.1f)\n",
                     gn[1], gb[1], 100 * gm(1), gb[1] ? 100 * gs[1] / gb[1] : 0.0, gn[0], gb[0], 100 * gm(0), gb[0] ? 100 * gs[0] / gb[0] : 0.0,
                     se > 0 ? (gm(1) - gm(0)) / se : 0.0);
+        const auto pc = [](double part, double whole) { return whole > 0 ? 100 * part / whole : 0.0; };
+        std::printf("strategy:   its buy signals against the trades that made money after their costs (its forecasts made before their "
+                    "outcomes): of the %.0f bought, %.0f made money; it had signalled %.0f%% of those, and %.0f%% of all bought; %.0f%% of the "
+                    "signalled ones made money, %.0f%% of the others\n",
+                    gb[0] + gb[1], gw[0] + gw[1], pc(gw[1], gw[0] + gw[1]), pc(gb[1], gb[0] + gb[1]), pc(gw[1], gb[1]), pc(gw[0], gb[0]));
         if (net.gated())
-          std::printf("strategy:   its behaviour at the last reset (each trait's fifths that most quarters agreed on: a trade's result after its costs "
-                      "against the trait's lowest fifth, in daily volatilities): %s\n",
-                      net.behaviour().describe().c_str());
+          std::printf("strategy:   its behaviour at the last reset against what happened (each trait's fifths: the known trades' result after their "
+                      "costs against its lowest fifth, observed / learnt, in daily volatilities): %s\n",
+                      net.behaviour().compare(nnSamples, T).c_str());
       }
       if (nnAdaptive)
         std::printf("strategy:   adaptive learning (resets every session, mcnnstep %zu): trained at %zu resets (%zu early, its error on the outcomes realised since had drifted), the last training kept at %zu\n",

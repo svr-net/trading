@@ -150,25 +150,43 @@ struct NnProfile {
     }
     fitted = true;
   }
-  // The behaviour in words: each trait's fifths whose effect is kept, against its lowest fifth (a trade's result after
-  // its costs, in daily volatilities; a rank's top fifth: its highest values).
-  std::string describe() const {
+  // The behaviour against what happened: each trait's fifths (the last fit's), the known trades' realised result after
+  // their costs against its lowest fifth's (observed, each trait alone) beside the learnt effect (every trait at once,
+  // shrunk, kept only where most quarters agreed; -: not kept), in daily volatilities; a rank's top fifth: its highest values.
+  std::string compare(const std::vector<NnSample>& all, std::size_t t0) const {
     static const char* const name[kT] = {"12-1 month return", "6-1 month return", "1-month return", "63-session volatility", "252-session volatility",
                                          "distance from the 52-week high", "last day's return", "last 5 days' return", "last open's gap",
                                          "last day's move from the open", "close in the day's range", "traded value against its usual",
                                          "learnt edge", "limit's depth", "bracket's width", "round trip"};
     static const char* const fifth[kQ - 1] = {"2nd", "3rd", "4th", "top"};
+    double s[kT][kQ] = {}, n[kT][kQ] = {}, x[kP];
+    for (const NnSample& p : all)
+      if (p.trade && p.ready <= t0) {
+        row(p.f, p.tf, x);
+        for (std::size_t k = 0; k < kT; ++k) {
+          std::size_t q = 0;
+          for (std::size_t b = 1; b < kQ; ++b)
+            if (x[k * (kQ - 1) + b - 1] != 0) q = b;
+          s[k][q] += p.nv, n[k][q] += 1;
+        }
+      }
     std::string out;
-    char b[96];
-    std::size_t kept = 0;
+    char b[128];
+    std::size_t kept = 0, same = 0;
     for (std::size_t k = 0; k < kT; ++k) {
+      if (!(n[k][0] > 0)) continue;
+      const double m0 = s[k][0] / n[k][0];
       std::string one;
-      for (std::size_t q = 0; q + 1 < kQ; ++q)
-        if (const double e = w[k * (kQ - 1) + q]; e != 0) std::snprintf(b, sizeof b, "%s%s %+.2f", one.empty() ? "" : ", ", fifth[q], e), one += b, ++kept;
-      if (!one.empty()) out += (out.empty() ? "" : "; ") + std::string(name[k]) + " (" + one + ")";
+      for (std::size_t q = 1; q < kQ; ++q) {
+        const double seen = n[k][q] > 0 ? s[k][q] / n[k][q] - m0 : 0.0, e = w[k * (kQ - 1) + q - 1];
+        if (e != 0) ++kept, same += (e > 0) == (seen > 0), std::snprintf(b, sizeof b, "%s%s %+.2f/%+.2f", q > 1 ? ", " : "", fifth[q - 1], seen, e);
+        else std::snprintf(b, sizeof b, "%s%s %+.2f/-", q > 1 ? ", " : "", fifth[q - 1], seen);
+        one += b;
+      }
+      out += (out.empty() ? "" : "; ") + std::string(name[k]) + " (" + one + ")";
     }
-    std::snprintf(b, sizeof b, " | the lowest fifths' base %+.2f; %zu of %zu fifths kept", w[kP - 1], kept, kP - 1);
-    return (out.empty() ? "no trait" : out) + b;
+    std::snprintf(b, sizeof b, " | %zu of %zu fifths kept, %zu of them on the observed side; the lowest fifths' base %+.2f", kept, kP - 1, same, w[kP - 1]);
+    return out + b;
   }
   // The ridge regression of the trades' nv on the fifths they fell in (each fifth's effect shrunk toward none by kPrior).
   void solve(const std::vector<const NnSample*>& s, double* out) const {
