@@ -60,8 +60,9 @@ results; the final orders are sorted by expected return, with their costs, each 
 ## Data
 
 Everything is stored and cached in the private repository `svr-net/eod` (`EOD_TOKEN`): IBKR's daily and 5-minute
-bars (fetched by the bridge), the series, the orders, the bridge's state and the scans' learn cache. Each run brings its
-clone up to date and pushes what it added through libgit2 (`apps/ofm_eod`: `sync`, `series`, `aim`, `push`).
+bars (fetched by the bridge), the series, the orders, the bridge's state and the scans' learn cache (with each
+market's trades, `behaviour.bin`, which every market's behaviour learns from too). Each run brings its clone up to
+date and pushes what it added through libgit2 (`apps/ofm_eod`: `sync`, `series`, `aim`, `push`).
 Prices are never published, only results.
 
 ## Schedule
