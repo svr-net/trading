@@ -1,12 +1,15 @@
 # A request to the IBKR bridge, apart from the gateway's runs: written to svr-net/eod bridge/requests/<id>.json, where
 # the gateway run takes it within a minute (its answer kept in bridge/requests-done/<id>.json). When no gateway run is
 # up, one is started for it (outside the trading windows: no automatic trading, as long as the request needs). A request
-# never waits behind a run in the gateway's queue nor replaces one there, and stays until a run takes it.
+# never waits behind a run in the gateway's queue nor replaces one there, and stays until a run takes it; one with `after`
+# (a UTC time) is taken only from then, by the scheduled runs.
 #   bars      the markets' daily bars, a month back (their pools)
 #   spreads   the markets' quoted spreads over the last `days` sessions (their whole pools)
 #   backfill  the markets' 5-minute bars (config/intraday-backfill.json); `repeat` more runs after this one
 #   place     the markets' orders placed now (the day's placing again; buys already working kept)
 #   sell      the named positions sold at the next price (`symbols`)
+#   liquidate the markets' multi-day books' positions from an earlier day sold (their brackets cancelled first); with
+#             `after` before the market's placing (UK 07:45 London): in its opening auction, the day's buys in their slots
 #   report    the markets' day reported again now (today's fills at IBKR; the history keeps the latest report)
 #   test      each market's placing as a dry run, its IBKR data (type, quote, daily and bid/ask bars), a test order
 name: IBKR request
@@ -16,7 +19,7 @@ on:
       kind:
         description: "What the bridge is asked for"
         type: choice
-        options: [bars, spreads, backfill, place, sell, report, test]
+        options: [bars, spreads, backfill, place, sell, liquidate, report, test]
       markets:
         description: "The markets (comma separated; empty: every market)"
         default: ''
@@ -29,6 +32,9 @@ on:
       repeat:
         description: "backfill: this many more runs after this one"
         default: '0'
+      after:
+        description: "Not before this UTC time (e.g. 2026-12-21T07:30:00Z); empty: now"
+        default: ''
 permissions:
   contents: read
   actions: write    # a gateway run started when none is up
@@ -45,21 +51,26 @@ jobs:
           SYMBOLS: ${{ inputs.symbols }}
           DAYS: ${{ inputs.days }}
           REPEAT: ${{ inputs.repeat }}
+          AFTER: ${{ inputs.after }}
         run: |
           set -euo pipefail
           id="$(date -u +%Y%m%dT%H%M%SZ)-$KIND-${{ github.run_id }}"
-          body=$(jq -nc --arg kind "$KIND" --arg ms "$MARKETS" --arg sy "$SYMBOLS" --arg days "$DAYS" --arg rep "$REPEAT" --arg at "$(date -u +%FT%TZ)" '
+          body=$(jq -nc --arg kind "$KIND" --arg ms "$MARKETS" --arg sy "$SYMBOLS" --arg days "$DAYS" --arg rep "$REPEAT" --arg after "$AFTER" --arg at "$(date -u +%FT%TZ)" '
             def list: split(",") | map(gsub(" "; "")) | map(select(length > 0));
             {kind: $kind, markets: ($ms | ascii_upcase | list), symbols: ($sy | list), days: ($days | tonumber? // 20),
-             repeat: ($rep | tonumber? // 0), asked: $at}')
+             repeat: ($rep | tonumber? // 0), asked: $at} + (if $after == "" then {} else {after: $after} end)')
           gh api -X PUT "repos/${{ github.repository_owner }}/eod/contents/bridge/requests/$id.json" -f message="bridge request $id" \
             -f content="$(printf '%s' "$body" | base64 -w0)" > /dev/null
           echo "request $id: $body" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "KIND=$KIND" >> "$GITHUB_ENV"
+          echo "AFTER=$AFTER" >> "$GITHUB_ENV"
       - name: A gateway run for it when none is up
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ -n "$AFTER" ] && [[ "$(date -u +%FT%TZ)" < "$AFTER" ]]; then
+            echo "not before $AFTER: the scheduled gateway runs take it then" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
           up=$(gh api "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/runs?per_page=20" \
             --jq '[.workflow_runs[] | select(.status == "in_progress" or .status == "queued" or .status == "pending" or .status == "waiting")] | length')
           if [ "${up:-0}" -gt 0 ]; then
