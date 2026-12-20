@@ -13,8 +13,9 @@
 //              after their costs had in common. Each candidate's learnt order is played on its real days and its round
 //              trip taken off; the results (in daily volatilities) are regressed (ridge, solved exactly) on the fifths
 //              that each of the 12 ranks and the trade's own features (its learnt edge, its limit's depth, its
-//              bracket's width and its round trip, in daily volatilities) fell in, over the trades known by t0 and at
-//              most a year old: refitted at every reset; a candidate is traded only when its forecast is over 0
+//              bracket's width and its round trip, in daily volatilities) fell in, over every trade known by t0 (all the
+//              history), a fifth's effect kept only where most quarters (3 in 4), each fitted on its own, agree on its
+//              sign: refitted at every reset; a candidate is traded only when its forecast is over 0
 //   spread     s: the differential network 15 -> 16 tanh -> 1, s = exp(0.7 tanh(o)), trained on the CRPS of the
 //              share's simulated futures against its real return y: the mean of |X_p - y| less half the mean of
 //              |X_p - X_q|, X_p = s S_p (S_p: the path's sum of the drawn real days' moves); its exact gradient
@@ -24,11 +25,14 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <string>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
 
 #include <atomic>
@@ -92,10 +96,12 @@ struct NnSample {
 };
 
 // The behaviour: what the candidates' trades that made money after their costs had in common. Each of a trade's traits
-// (its share's ranks, its order's features) is cut into fifths at the last year's trades' own; the ridge regression of
+// (its share's ranks, its order's features) is cut into fifths at the known trades' own; the ridge regression of
 // the trades' results after their costs (nv, in their shares' daily volatilities) on the fifths they fell in, every
 // trait at once (traits that move together count once; each fifth's effect shrunk as if kPrior more trades had shown
-// none), over the trades whose outcome is known and at most a year old: refitted at every reset. Its forecast for a
+// none), over every trade whose outcome is known (all the history): refitted at every reset. A fifth's effect is kept
+// only where at least kAgree of the quarters, each quarter's trades fitted on their own, gave it the same sign (a
+// pattern used only once it has held most of the time; one quarter's luck is not a pattern). Its forecast for a
 // candidate: what the trades that behaved like it made after their costs (a candidate is traded only over 0).
 struct NnProfile {
   static constexpr std::size_t kT = kNR + kNT, kQ = 5, kP = kT * (kQ - 1) + 1;
@@ -122,7 +128,7 @@ struct NnProfile {
   void fit(const std::vector<NnSample>& all, std::size_t t0) {
     std::vector<const NnSample*> s;
     for (const NnSample& x : all)
-      if (x.trade && x.ready <= t0 && x.ready + kYear > t0) s.push_back(&x);
+      if (x.trade && x.ready <= t0) s.push_back(&x);
     if (s.size() < kMin) return;
     std::vector<float> v(s.size());
     for (std::size_t k = 0; k < kT; ++k) {
@@ -130,6 +136,42 @@ struct NnProfile {
       std::sort(v.begin(), v.end());
       for (std::size_t q = 1; q < kQ; ++q) cut[k][q - 1] = v[q * v.size() / kQ];
     }
+    solve(s, w);
+    std::map<std::size_t, std::vector<const NnSample*>> byQ;  // each quarter's trades, by when their outcome was known
+    for (const NnSample* p : s) byQ[p->ready / kQuarter].push_back(p);
+    std::vector<std::array<double, kP>> per;
+    for (const auto& [q, ps] : byQ)
+      if (ps.size() >= kMinQuarter) per.emplace_back(), solve(ps, per.back().data());
+    if (per.size() < 2) return;
+    for (std::size_t k = 0; k + 1 < kP; ++k) {  // a fifth's effect only where most quarters on their own agree on it
+      std::size_t same = 0;
+      for (const auto& p : per) same += p[k] != 0 && (p[k] > 0) == (w[k] > 0);
+      if (double(same) < kAgree * double(per.size())) w[k] = 0;
+    }
+    fitted = true;
+  }
+  // The behaviour in words: each trait's fifths whose effect is kept, against its lowest fifth (a trade's result after
+  // its costs, in daily volatilities; a rank's top fifth: its highest values).
+  std::string describe() const {
+    static const char* const name[kT] = {"12-1 month return", "6-1 month return", "1-month return", "63-session volatility", "252-session volatility",
+                                         "distance from the 52-week high", "last day's return", "last 5 days' return", "last open's gap",
+                                         "last day's move from the open", "close in the day's range", "traded value against its usual",
+                                         "learnt edge", "limit's depth", "bracket's width", "round trip"};
+    static const char* const fifth[kQ - 1] = {"2nd", "3rd", "4th", "top"};
+    std::string out;
+    char b[96];
+    std::size_t kept = 0;
+    for (std::size_t k = 0; k < kT; ++k) {
+      std::string one;
+      for (std::size_t q = 0; q + 1 < kQ; ++q)
+        if (const double e = w[k * (kQ - 1) + q]; e != 0) std::snprintf(b, sizeof b, "%s%s %+.2f", one.empty() ? "" : ", ", fifth[q], e), one += b, ++kept;
+      if (!one.empty()) out += (out.empty() ? "" : "; ") + std::string(name[k]) + " (" + one + ")";
+    }
+    std::snprintf(b, sizeof b, " | the lowest fifths' base %+.2f; %zu of %zu fifths kept", w[kP - 1], kept, kP - 1);
+    return (out.empty() ? "no trait" : out) + b;
+  }
+  // The ridge regression of the trades' nv on the fifths they fell in (each fifth's effect shrunk toward none by kPrior).
+  void solve(const std::vector<const NnSample*>& s, double* out) const {
     double A[kP][kP + 1] = {}, x[kP];
     for (const NnSample* p : s) {
       row(p->f, p->tf, x);
@@ -148,13 +190,12 @@ struct NnProfile {
       }
     for (std::size_t c = kP; c-- > 0;) {
       double u = A[c][kP];
-      for (std::size_t k = c + 1; k < kP; ++k) u -= A[c][k] * w[k];
-      w[c] = u / A[c][c];
+      for (std::size_t k = c + 1; k < kP; ++k) u -= A[c][k] * out[k];
+      out[c] = u / A[c][c];
     }
-    fitted = true;
   }
-  static constexpr double kPrior = 50;
-  static constexpr std::size_t kYear = 252, kMin = 200;
+  static constexpr double kPrior = 50, kAgree = 0.75;
+  static constexpr std::size_t kQuarter = 63, kMinQuarter = 100, kMin = 200;
 };
 
 class DiffNet {
@@ -179,6 +220,7 @@ class DiffNet {
     return gate_.fitted ? gate_.nv(f, tf) : std::numeric_limits<double>::quiet_NaN();
   }
   bool gated() const { return gate_.fitted; }
+  const NnProfile& behaviour() const { return gate_; }
 
   // One pass over the samples usable at day t0 (ready <= t0), the newest `limit` of them, in minibatches.
   // b: the back end the samples' gradients are computed on (each its own, then summed in their order: the same
@@ -474,8 +516,10 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
   if (ni < 60) return false;
   const double shift = sm / double(hi - lo + 1) - si / ni;
   std::vector<std::size_t> days;
+  std::uint64_t key = 1469598103934665603ULL;  // the share's own (its ticker's FNV-1a): its draws the same whatever
+  for (const char ch : d.tickers[i]) key = (key ^ std::uint8_t(ch)) * 1099511628211ULL;  // other shares the data holds
   for (std::size_t p = 0; p < kNP; ++p) {
-    mcDays(t, d.T, s, mcMix(0xD1FF ^ mcMix(t * 1000003ULL + i * 7919ULL + p)), false, days);
+    mcDays(t, d.T, s, mcMix(0xD1FF ^ mcMix(t * 1000003ULL + key + p)), false, days);
     double S = 0;
     for (std::size_t q : days) {
       const double r = d.ret[q * N + i];
