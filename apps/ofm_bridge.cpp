@@ -237,15 +237,21 @@ class Bridge {
     for (const auto& s : symbolsIn(lateState(m), {"picks", "left"})) out.insert(s);
     return out;
   }
-  static std::set<std::string> symbolsIn(const fs::path& state, std::initializer_list<const char*> keys) {
-    std::set<std::string> out;
+  // a book's state file (an empty object when missing or unreadable), and the shares under its keys
+  static ojson stateOf(const fs::path& state) {
     try {
       const ojson st = ojson::parse(std::ifstream(state));
-      for (const char* k : keys)
-        if (st.contains(k) && st[k].is_object())
-          for (const auto& [s, v] : st[k].items()) out.insert(s);
+      return st.is_object() ? st : ojson::object();
     } catch (...) {
+      return ojson::object();
     }
+  }
+  static std::set<std::string> symbolsIn(const fs::path& state, std::initializer_list<const char*> keys) {
+    std::set<std::string> out;
+    const ojson st = stateOf(state);
+    for (const char* k : keys)
+      if (st.contains(k) && st[k].is_object())
+        for (const auto& [s, v] : st[k].items()) out.insert(s);
     return out;
   }
   // the shares the model placed in this market lately (the leftovers step's only shares; never the book's)
@@ -435,14 +441,7 @@ class Bridge {
   const std::vector<std::string> lateMarkets = listOf(env("LATE_MARKETS", "US"));
   bool lateOn(const std::string& m) const { return std::find(lateMarkets.begin(), lateMarkets.end(), m) != lateMarkets.end(); }
   fs::path lateState(const std::string& m) const { return history / ("late-" + m + ".json"); }
-  bool lateLeft(const std::string& m) const {
-    try {
-      const ojson st = ojson::parse(std::ifstream(lateState(m)));
-      return st.contains("left") && st["left"].is_object() && !st["left"].empty();
-    } catch (...) {
-      return false;
-    }
-  }
+  bool lateLeft(const std::string& m) const { return !symbolsIn(lateState(m), {"left"}).empty(); }
   Done lateAction(const std::string& m, const std::string& action) {
     return step([&]() -> Done {
       ojson bk;
@@ -477,18 +476,7 @@ class Bridge {
   const std::vector<std::string> momentumMarkets = listOf(env("MOMENTUM_MARKETS", "US"));
   bool momentumOn(const std::string& m) const { return std::find(momentumMarkets.begin(), momentumMarkets.end(), m) != momentumMarkets.end(); }
   fs::path momentumState(const std::string& m) const { return history / ("momentum-" + m + ".json"); }
-  ojson momentumRead(const std::string& m) const {
-    try {
-      const ojson st = ojson::parse(std::ifstream(momentumState(m)));
-      return st.is_object() ? st : ojson::object();
-    } catch (...) {
-      return ojson::object();
-    }
-  }
-  bool momentumLeft(const std::string& m) const {
-    const ojson st = momentumRead(m);
-    return st.contains("left") && st["left"].is_object() && !st["left"].empty();
-  }
+  bool momentumLeft(const std::string& m) const { return !symbolsIn(momentumState(m), {"left"}).empty(); }
   std::set<std::string> momentumSymbols(const std::string& m) const { return symbolsIn(momentumState(m), {"picks", "left"}); }
   Done momentumAction(const std::string& m, const std::string& action) {
     return step([&]() -> Done {
@@ -803,12 +791,12 @@ class Bridge {
       const std::string day = today(m);
       got = isolated(m + " trades", kJobSeconds, [&] {
         auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), rec::clientId(m) + 6, 2);
-        ojson hb = ojson::object();
-        try {
-          hb = ojson::parse(std::ifstream(holdState(m)));
-        } catch (...) {
-        }
-        ojson s = steps::state(*ib, m, list, book::capital(), day, hb);
+        // the held rows: the multi-day book's, weekly momentum's and the last half-hour's
+        ojson others = Momentum::desk(stateOf(momentumState(m)), m, day);
+        const ojson late = Late::desk(stateOf(lateState(m)), day);
+        for (const auto& [sym, p] : late.items())
+          if (!others.contains(sym)) others[sym] = p;
+        ojson s = steps::state(*ib, m, list, book::capital(), day, stateOf(holdState(m)), others);
         ib->close();
         return s;
       });

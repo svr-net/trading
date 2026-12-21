@@ -88,6 +88,24 @@ class Momentum {
     return s;
   }
   const ojson& state() const { return st_; }
+  // The book's shares as the desk shows them (its held rows, beside the multi-day book's): the week's buys since its first
+  // session, at the price paid, sold at the close of its last session; what an earlier week left, sold at market.
+  static ojson desk(const ojson& st, const std::string& market, const std::string& today) {
+    ojson out = ojson::object();
+    if (!st.is_object()) return out;
+    const std::string week = st.value("week", today);
+    const auto [k, all] = calendar::weekSession(market, today);
+    if (st.contains("picks") && st["picks"].is_object())
+      for (const auto& [sym, p] : st["picks"].items())
+        if (n(p, "filled") > 0)
+          out[sym] = {{"since", week}, {"days", all}, {"closes", k - 1}, {"qty", n(p, "filled")}, {"entry", n(p, "value") / n(p, "filled")},
+                      {"exit", "weekly momentum: sold at the close of " + calendar::weekLast(market, week)}};
+    if (st.contains("left") && st["left"].is_object())
+      for (const auto& [sym, p] : st["left"].items())
+        if (p.is_object())
+          out[sym] = {{"since", p.value("day", week)}, {"qty", n(p, "qty")}, {"exit", "weekly momentum, left from " + p.value("day", std::string("an earlier week")) + ": sold at market"}};
+    return out;
+  }
 
   // The ranking fresh enough: from one of the 3 sessions before today (it moves little in a few days; the evening's
   // scan may miss a day).

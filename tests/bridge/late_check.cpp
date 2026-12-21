@@ -48,6 +48,13 @@ int main() {
     (void)id;
   }
   const std::string day = "2026-12-21";
+  {  // its shares for the desk: today's buys, sold in today's closing auction (a short sale not held); an earlier day's left
+    const ojson d = Late::desk({{"day", day}, {"picks", {{"AAA", {{"side", 1}}}, {"BBB", {{"side", -1}}}}}, {"left", {{"CCC", {{"qty", 7}, {"day", "2026-12-18"}}}}}}, day);
+    expect(d.size() == 2 && d["AAA"]["exit"] == "last half-hour: sold in today's closing auction" && d["AAA"]["since"] == day && !d.contains("BBB") &&
+               d["CCC"]["since"] == "2026-12-18" && d["CCC"]["qty"] == 7 && d["CCC"]["exit"] == "last half-hour, left from 2026-12-18: sold at market",
+           "its shares for the desk: " + d.dump());
+    expect(Late::desk({{"day", "2026-12-18"}, {"picks", {{"AAA", {{"side", 1}}}}}}, day).empty(), "an earlier day's picks: none held for the desk");
+  }
   expect(Late::fresh(signalFile("2026-12-18"), day) && Late::fresh(signalFile("2026-12-16"), day) && !Late::fresh(signalFile("2026-12-15"), day) &&
              !Late::fresh(signalFile(day), day) && !Late::fresh(ojson(), day),
          "the signal file fresh up to 3 sessions back (a Monday: Friday, Thursday, Wednesday), never today's or none");

@@ -157,6 +157,21 @@ static std::string state() {
     check(ht.size() == 1 && ht[0]["ticker"] == "EEE" && ht[0]["qty"] == 4 && ht[0]["since"] == TODAY && ht[0]["session"] == "1 of 1" && ht[0]["stop"] == 46 &&
               ht[0]["take"] == 55 && ht[0]["entry"] == 49,
           "today's buy held from its fill: " + ht.dump());
+    // the other books' shares (weekly momentum's, one an earlier week left): held rows beside the hold book's, said how
+    // each leaves, protected by it (no bracket); the sessions only of the week's
+    bt.fill(buy(bt, "CCC", 10, "ofm-UKM-" + TODAY), 10, 79);
+    bt.place(share("CCC"), NewOrder::of("SELL", "MKT", 4, 0, 0, "ofm-UKSL-" + TODAY, "DAY"));  // 4 sold by another step
+    bt.fill(bt.trades.back().get(), 4, 80);
+    bt.fill(buy(bt, "DDD", 5, "ofm-UKM-2026-11-09"), 5, 98);
+    const ojson others = {{"CCC", {{"since", TODAY}, {"days", 4}, {"closes", 1}, {"qty", 10}, {"entry", 79}, {"exit", "weekly momentum: sold at the close of 2026-12-24"}}},
+                          {"DDD", {{"since", "2026-11-09"}, {"qty", 5}, {"exit", "weekly momentum, left from 2026-11-09: sold at market"}}}};
+    const ojson so = bridge::steps::state(bt, "UK", "EEE", 1000, TODAY, today, others);
+    ojson ho = ojson::object();
+    for (const auto& r : so["held"]) ho[r["ticker"].get<std::string>()] = r;
+    check(ho.size() == 3 && ho["EEE"]["stop"] == 46 && ho["CCC"]["status"] == "weekly momentum: sold at the close of 2026-12-24" && ho["CCC"]["protected"] == true &&
+              ho["CCC"]["session"] == "2 of 4" && ho["CCC"]["entry"] == 79 && ho["CCC"]["qty"] == 6 && ho["CCC"]["stop"].is_null() && ho["DDD"]["session"].is_null() &&
+              ho["DDD"]["status"] == "weekly momentum, left from 2026-11-09: sold at market" && ho["DDD"]["since"] == "2026-11-09",
+          "the other books' shares held beside the hold book's (no more than IBKR holds), each said how it leaves: " + ho.dump());
   }
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19" && x.status != "Cancelled"; })[0]->id);
   const ojson s2 = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
