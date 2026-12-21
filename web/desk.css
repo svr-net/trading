@@ -95,3 +95,39 @@ button.ghost { font: 600 13px var(--body); padding: 7px 12px; border-radius: 8px
 .params td { white-space: normal; }  /* a long value wraps in its cell instead of pushing the values out of view */
 .params td:first-child { width: 45%; }
 .card.positions { margin: 14px 0; }
+
+/* the explainer (how.html): the desk's cards, with its diagrams in the desk's colours */
+.how p { margin: 0 0 10px; max-width: 78ch; }
+.how .lede { font-size: 16px; }
+.how figure { margin: 12px 0 0; }
+.how figcaption { color: var(--muted); font-size: 13px; margin-top: 8px; max-width: 80ch; }
+.how .scroll { overflow-x: auto; }
+.how svg { display: block; width: 100%; height: auto; color: var(--ink); font-family: var(--body); }
+.how .scroll svg { min-width: 720px; }
+.how svg .a { fill: var(--accent); }
+.how svg .as { stroke: var(--accent); }
+.how svg .lane { fill: var(--bg); }
+.how svg .gap { stroke: var(--surface); }
+.how-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.how-nav a { font: 500 12px var(--mono); padding: 4px 10px; border: 1px solid var(--rule); border-radius: 999px; background: var(--bg); color: var(--ink); text-decoration: none; }
+.how-nav a:hover { border-color: var(--accent); }
+.how-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 28px; align-items: start; }
+.how-steps { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+.how-steps li { counter-increment: s; display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; padding: 10px 0; border-top: 1px solid var(--rule); }
+.how-steps li::before { content: counter(s); font: 800 22px/1 var(--display); color: var(--muted); }
+.how-steps li.key::before { color: var(--accent); }
+.how-steps b, .how-map b { display: block; font-weight: 600; }
+.how-books { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 14px; }
+.how-books > div { border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; background: var(--bg); }
+.how-books .name { font: 700 16px var(--display); }
+.how-books p { margin: 6px 0 0; font-size: 14px; }
+.how-books dl { margin: 10px 0 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; font-size: 14px; }
+.how-books dt { font: 12px var(--mono); color: var(--muted); padding-top: 2px; }
+.how-books dd { margin: 0; }
+.how-money > div { display: grid; grid-template-columns: 56px minmax(0, 1fr) minmax(0, auto); gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--rule); }
+.how-money b { font: 600 13px var(--mono); }
+.how-money .track { height: 8px; border-radius: 4px; background: var(--rule); overflow: hidden; }
+.how-money .track i { display: block; height: 100%; background: var(--accent); }
+.how-map { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 0 28px; }
+.how-map > div { padding: 10px 0; border-top: 1px solid var(--rule); }
+@media (max-width: 860px) { .how-split { grid-template-columns: minmax(0, 1fr); } }
