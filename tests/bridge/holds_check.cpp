@@ -844,6 +844,44 @@ static std::string unfundedCheck() {
   return placed + out + "\n" + again + "\n";
 }
 
+// The bridge's other books' shares (weekly momentum's, the last half-hour's): never this book's (21 Dec: momentum's U,
+// GMAB and MANH, on the book's watch list, recorded as its own from its plans, given its stops, U offered for sale).
+static std::string otherBooks() {
+  at("Europe/London", 10, 0);
+  FakeBroker b;
+  const fs::path st = dir / "holds-UK-others.json";
+  ojson s = ojson::object();
+  s["plans"] = {{"AAA", {{"conId", 1}, {"ticker", "AAA"}, {"qty", 5}, {"limit", 349}, {"watch", true}, {"fallback", "watching"}, {"placed", TODAY}}},
+                {"BBB", {{"conId", 2}, {"ticker", "BBB"}, {"qty", 9}, {"limit", 119}, {"watch", true}, {"fallback", "watching"}, {"placed", TODAY}}}};
+  s["positions"] = {{"CCC", {{"conId", 3}, {"qty", 10}, {"entry", 80}, {"since", TODAY}, {"days", 2}, {"adopted", TODAY}}}};
+  s["pending"] = ojson::object();
+  save(st, s);
+  for (const auto& [sym, px] : std::vector<std::pair<std::string, double>>{{"AAA", 350}, {"BBB", 120}, {"CCC", 80}}) {  // momentum's buys
+    bridge::Fill f;
+    f.share = b.qualify({0, sym, "", "", ""}), f.side = "BOT", f.shares = 20, f.price = px, f.ref = "ofm-UKM-" + TODAY;
+    b.fillList.push_back(f);
+  }
+  b.place(b.qualify({0, "CCC", "", "", ""}), bridge::NewOrder::of("SELL", "STP", 10, 0, 74, "ofm-UKSL-" + TODAY, "GTC"));  // the stop it gave CCC
+  bridge::Holds h(b, "UK", "protect", st, 5000, TODAY);
+  h.setOthers({"AAA", "CCC"});
+  std::string out = h.run(ojson());
+  for (const auto& l : h.lines()) out += "\n  " + l;
+  const ojson s1 = state(st);
+  check(!s1["positions"].contains("CCC") && !s1["plans"].contains("AAA") && !s1["positions"].contains("AAA") && contains(out, "CCC: another of the bridge's books holds it"),
+        "another book's shares let go: " + out);
+  check(b.where([](const T& t) { return t.share.symbol == "CCC" && t.order.type == "STP" && t.status != "Cancelled"; }).empty(), "its stop here cancelled: " + out);
+  check(s1["positions"].contains("BBB"), "the book's own plan still recorded from what IBKR holds: " + out);
+  ojson bk = book("uk", 2, 3, ojson::array({order("AAA", 350, 351, nullptr, 2, 1000, 2000)}));
+  at("Europe/London", 7, 45);
+  FakeBroker b2;
+  bridge::Holds h2(b2, "UK", "place", dir / "holds-UK-others2.json", 5000, TODAY);
+  h2.setOthers({"AAA"});
+  std::string placed = h2.run(ojson::parse(bk.dump()));
+  for (const auto& l : h2.lines()) placed += "\n  " + l;
+  check(b2.where([](const T& t) { return t.share.symbol == "AAA"; }).empty() && contains(placed, "AAA: another of the bridge's books holds it, not bought"), "never bought: " + placed);
+  return out + "\n" + placed + "\n";
+}
+
 int main() {
   TODAY = std::format("{:%F}", floor<days>(system_clock::now()));
   dir = fs::temp_directory_path() / ("holds-check-" + std::to_string(::getpid()));
@@ -881,6 +919,7 @@ int main() {
   show(unsoldProtected(), "hold book: a last-day sale IBKR refuses leaves the position under its stop and take-profit (good till cancelled), kept by the next checks; OK");
   show(closeOrders(), "hold book: no closing-auction order: the exit level offered by a day limit in its bracket's group (on its own when refused), the last day sold at market before the close; OK");
   show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
+  show(otherBooks(), "the other books' shares: never this book's (let go with their orders here, never recorded from a watched plan, never bought); OK");
   show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);
 }

@@ -283,7 +283,8 @@ class Holds {
   std::string run(const ojson& book) {
     held_.clear();
     for (const auto& p : ib_.positions())
-      if (p.qty > 0) held_[p.share.symbol] = p;
+      if (p.qty > 0 && !others_.count(p.share.symbol)) held_[p.share.symbol] = p;
+    release();
     adopt(action_ == "record");
     if (action_ == "protect" && book.is_object()) takeMoney(book), refreshTables(book);
     if (action_ == "protect") protect();
@@ -311,6 +312,10 @@ class Holds {
   // today's included)
   using Rescan = std::function<ojson(const std::map<std::string, std::vector<std::array<double, 4>>>&, const std::map<std::string, long long>&)>;
   void setRescan(Rescan r) { rescan_ = std::move(r); }
+  // The shares the bridge's other books hold (weekly momentum's, the last half-hour's): never this book's, held,
+  // planned or bought (21 Dec: momentum's U, GMAB and MANH, on this book's watch list, recorded as its own from its
+  // plans and given its stops, U offered for sale).
+  void setOthers(std::set<std::string> s) { others_ = std::move(s); }
   const ojson& state() const { return st_; }
 
   void save() const {
@@ -332,7 +337,8 @@ class Holds {
   std::string today_, stopRef_, ref_;
   ojson st_;
   std::vector<std::string> lines_;
-  std::map<std::string, Position> held_;
+  std::map<std::string, Position> held_;  // IBKR's positions, the other books' shares left out
+  std::set<std::string> others_;
   int dataDelay_ = -1;
   Rescan rescan_;  // the market data's delay in minutes (asked once a placing; -1: not yet)
 
@@ -351,6 +357,19 @@ class Holds {
     return r;
   }
 
+  // Another book's share the book has recorded, planned or ordered: let go, its orders here cancelled.
+  void release() {
+    std::set<std::string> gone;
+    for (const char* k : {"positions", "pending", "plans"})
+      for (const auto& sym : keys(map(k)))
+        if (others_.count(sym)) map(k).erase(sym), gone.insert(sym);
+    for (const auto& sym : gone) {
+      int n = 0;
+      for (const auto& t : ib_.openOrders())
+        if (t.share.symbol == sym && !t.dead() && (t.ref.rfind(stopRef_, 0) == 0 || t.ref == ref_)) ib_.cancel(t.orderId), ++n;
+      lines_.push_back(sym + ": another of the bridge's books holds it, not this book's" + (n ? "; its " + std::to_string(n) + " order(s) here cancelled" : ""));
+    }
+  }
   std::vector<Ord> stopsOf(const std::string& sym) {
     std::vector<Ord> r;
     for (const auto& t : ib_.openOrders())
@@ -601,7 +620,7 @@ class Holds {
     const std::string ticker = str(o, "ticker");
     const auto colon = ticker.rfind(':');
     const std::string sym = ibSymbol(colon == std::string::npos ? ticker : ticker.substr(colon + 1), market_);
-    if (ticker.empty() || map("plans").contains(sym) || map("positions").contains(sym) || held_.count(sym) || !(num(o, "close") > 0)) return false;
+    if (ticker.empty() || map("plans").contains(sym) || map("positions").contains(sym) || held_.count(sym) || others_.count(sym) || !(num(o, "close") > 0)) return false;
     const Share c0 = shareOf(ticker, market_);
     const Share c = c0.valid() ? ib_.qualify(c0) : Share{};
     if (!c.valid()) return false;
@@ -1126,6 +1145,10 @@ class Holds {
       const std::string ticker = has(o, "ticker") ? str(o, "ticker") : "null";
       const auto colon = ticker.rfind(':');
       const std::string sym = ibSymbol(colon == std::string::npos ? ticker : ticker.substr(colon + 1), market_);
+      if (others_.count(sym)) {
+        if (!watching) lines_.push_back(sym + ": another of the bridge's books holds it, not bought");
+        continue;
+      }
       if (!watching && free <= 0) {
         lines_.push_back(sym + ": every slot of the book held, not bought");
         continue;

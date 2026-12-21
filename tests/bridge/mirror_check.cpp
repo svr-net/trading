@@ -23,9 +23,9 @@ static void put(const fs::path& p, const std::string& s) {
 int main() {
   using bridge::Mirror;
   const std::string today = "2026-11-29";
-  check(Mirror::kept("history.jsonl", today) && Mirror::kept("buys-on", today) && Mirror::kept("buys-off-markets", today) && Mirror::kept("holds-UK.json", today) && Mirror::kept("model-UK-2026-11-27", today), "kept kinds");
+  check(Mirror::kept("history.jsonl", today) && Mirror::kept("buys-on", today) && Mirror::kept("buys-off-markets", today) && Mirror::kept("holds-UK.json", today) && Mirror::kept("momentum-US.json", today) && Mirror::kept("late-US.json", today) && Mirror::kept("model-UK-2026-11-27", today), "kept kinds");
   check(Mirror::kept("state/2026-11-22/UK-open", today) && !Mirror::kept("state/2026-11-21/UK-open", today) && !Mirror::kept("state/x/UK", today), "state marks of 7 days");
-  check(!Mirror::kept("ibkr-UK.csv", today) && !Mirror::kept("sub/holds-UK.json", today) && !Mirror::kept("UK.json", today), "not the state");
+  check(!Mirror::kept("ibkr-UK.csv", today) && !Mirror::kept("sub/holds-UK.json", today) && !Mirror::kept("momentum-US.csv", today) && !Mirror::kept("UK.json", today), "not the state");
 
   ::setenv("STATE_MIRROR", "0", 1);  // no uploads
   const fs::path root = fs::temp_directory_path() / "bridge-mirror-check";

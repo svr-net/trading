@@ -27,7 +27,8 @@
 // 13:00 on an early-closing day):
 //   mom-enter   the week's first session, its time to 30 minutes after (up to 3 tries, 5 minutes apart): the top names
 //               bought at market
-//   mom-fills   the same day, 35 minutes after its time to 35 before the close, every 15 minutes: the buys' fills kept
+//   mom-fills   the same day, 35 minutes after its time to C+240, every 15 minutes: the buys' fills kept, those of a buy
+//               still working at the close too (21 Dec: MANH's), and the week's picks rebuilt from IBKR if the state lost them
 //   mom-cover   the week's last session, C-29 to C-12, every 2 minutes: the closing-auction sales
 //   mom-close   C-8 to C-2: what no closing-auction order sells, sold at market
 //   mom-after   C+5 to C+270: the week's result; anything still held noted for the next open
@@ -207,7 +208,7 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
       out.push_back("mom-left");
     if (w.weekFirst && between(at(m, M, w.now), at(m, M, w.now, 30)) && !isDone("mom-enter") && !momRunning() && w.buysOn && mayTry(w, "mom-enter", 5, 3))
       out.push_back("mom-enter");
-    if (w.weekFirst && entered && between(at(m, M, w.now, 35), at(m, C, w.now, -35)) && !momRunning() && mayTry(w, "mom-fills", 15, 0)) out.push_back("mom-fills");
+    if (w.weekFirst && entered && between(at(m, M, w.now, 35), at(m, C, w.now, 240)) && !momRunning() && mayTry(w, "mom-fills", 15, 0)) out.push_back("mom-fills");
     if (w.weekLast && between(at(m, C, w.now, -29), at(m, C, w.now, -12)) && !momRunning() && mayTry(w, "mom-cover", 2, 0)) out.push_back("mom-cover");
     if (w.weekLast && between(at(m, C, w.now, -8), at(m, C, w.now, -2)) && !isDone("mom-close") && !momRunning() && mayTry(w, "mom-close", 1, 3))
       out.push_back("mom-close");

@@ -110,6 +110,18 @@ int main() {
     m3.run("fills");
     expect(m3.state()["picks"]["DDD"]["filled"].get<double>() == 50 && std::fabs(m3.state()["picks"]["DDD"]["value"].get<double>() - 10000) < 1e-9, "a later fill kept too");
     expect(m3.symbols() == std::set<std::string>{"AAA", "BBB", "DDD"}, "its shares, for the other steps to leave alone");
+    // the state lost the same day (21 Dec: not kept between the bridge's runs): the picks rebuilt from IBKR, a buy still
+    // working included, and never bought again
+    const auto lost = dir / "momentum-US-lost.json";
+    ib.place({41, "EEE", "SMART", "", "USD"}, NewOrder::of("BUY", "MKT", 400, 0, 0, ref, "DAY"));
+    Momentum m4(ib, "US", mon, lost);
+    const std::string again = m4.run("enter", ranking("2026-12-18"), {}, true);
+    const ojson& pk = m4.state()["picks"];
+    expect(pk.size() == 4 && pk["AAA"]["filled"].get<double>() == 100 && pk["DDD"]["qty"].get<double>() == 50 && std::fabs(pk["BBB"]["value"].get<double>() - 10000) < 1e-9 &&
+               pk["EEE"]["qty"].get<double>() == 400 && pk["EEE"]["filled"].get<double>() == 0 && again.find("placed already this week") != std::string::npos &&
+               !m4.lines().empty() && m4.lines().front().find("rebuilt from IBKR") != std::string::npos && entries().size() == 4,
+           "the state lost on the week's first session: its picks rebuilt from IBKR, nothing bought again (" + again + ")");
+    ib.cancel(entries().back()->id);
   }
   {  // midweek: the day orders' close and the multi-day book's references never touch its positions
     (void)steps::close(ib, "US", "2026-12-22");
@@ -197,8 +209,8 @@ int main() {
   {  // the schedule
     auto s = walk(mon, worldOf(mon));
     const auto first = [&](const std::string& k) { return s[k].empty() ? std::string("-") : s[k].front(); };
-    expect(first("mom-enter") == "10:00" && s["mom-enter"].size() == 1 && first("mom-fills") == "10:35" && s["mom-fills"].back() <= "15:25",
-           "Monday: bought at 10:00, once; the fills kept from 10:35 every 15 minutes (" + std::to_string(s["mom-fills"].size()) + ")");
+    expect(first("mom-enter") == "10:00" && s["mom-enter"].size() == 1 && first("mom-fills") == "10:35" && s["mom-fills"].back() >= "19:45" && s["mom-fills"].back() <= "20:00",
+           "Monday: bought at 10:00, once; the fills kept from 10:35 every 15 minutes, past the close to 20:00 (" + std::to_string(s["mom-fills"].size()) + ")");
     expect(s["mom-cover"].empty() && s["mom-close"].empty() && s["mom-after"].empty() && first("late-enter") == "15:30", "Monday: no sale; the last half-hour as usual");
     s = walk("2026-12-23", worldOf("2026-12-23"));
     expect(s["mom-enter"].empty() && s["mom-cover"].empty() && s["mom-after"].empty(), "Wednesday: nothing");

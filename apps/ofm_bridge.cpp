@@ -227,12 +227,23 @@ class Bridge {
 
   std::string today(const std::string& m) const { return sch::day(m, floor<seconds>(clockNow())); }
   fs::path holdState(const std::string& m) const { return history / ("holds-" + m + ".json"); }
-  std::set<std::string> holdSymbols(const std::string& m) const {
+  // the multi-day book's shares, held or ordered today (the other books leave them alone; 21 Dec: momentum bought GMAB,
+  // the book's order of the day)
+  std::set<std::string> holdSymbols(const std::string& m) const { return symbolsIn(holdState(m), {"positions", "pending"}); }
+  // the other books' shares (weekly momentum's, the last half-hour's: their picks and what an earlier day left), never the
+  // multi-day book's
+  std::set<std::string> otherSymbols(const std::string& m) const {
+    auto out = symbolsIn(momentumState(m), {"picks", "left"});
+    for (const auto& s : symbolsIn(lateState(m), {"picks", "left"})) out.insert(s);
+    return out;
+  }
+  static std::set<std::string> symbolsIn(const fs::path& state, std::initializer_list<const char*> keys) {
     std::set<std::string> out;
     try {
-      const ojson st = ojson::parse(std::ifstream(holdState(m)));
-      if (st.contains("positions") && st["positions"].is_object())
-        for (const auto& [k, v] : st["positions"].items()) out.insert(k);
+      const ojson st = ojson::parse(std::ifstream(state));
+      for (const char* k : keys)
+        if (st.contains(k) && st[k].is_object())
+          for (const auto& [s, v] : st[k].items()) out.insert(s);
     } catch (...) {
     }
     return out;
@@ -330,11 +341,13 @@ class Bridge {
   steps::Result holds(const std::string& m, const std::string& action, const ojson& bk) {
     const fs::path statePath = holdState(m);
     const std::string day = today(m);
+    const auto others = otherSymbols(m);
     ojson r;
     try {
       r = isolated(m + " " + action, kJobSeconds, [&] {
         auto ib = Ib::connect(rec::clientId(m) + 7);
         Holds h(*ib, m, action, statePath, 1000.0, day);
+        h.setOthers(others);
         h.setRescan([&](const rescan::Bars& bars, const std::map<std::string, long long>& held) { return rescan::run(m, day, bars, held); });
         const std::string summary = h.run(bk);
         ib->close();
@@ -476,14 +489,7 @@ class Bridge {
     const ojson st = momentumRead(m);
     return st.contains("left") && st["left"].is_object() && !st["left"].empty();
   }
-  std::set<std::string> momentumSymbols(const std::string& m) const {
-    std::set<std::string> out;
-    const ojson st = momentumRead(m);
-    for (const char* k : {"picks", "left"})
-      if (st.contains(k) && st[k].is_object())
-        for (const auto& [sym, v] : st[k].items()) out.insert(sym);
-    return out;
-  }
+  std::set<std::string> momentumSymbols(const std::string& m) const { return symbolsIn(momentumState(m), {"picks", "left"}); }
   Done momentumAction(const std::string& m, const std::string& action) {
     return step([&]() -> Done {
       ojson bk;
