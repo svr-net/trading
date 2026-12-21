@@ -110,6 +110,11 @@ int main() {
     m3.run("fills");
     expect(m3.state()["picks"]["DDD"]["filled"].get<double>() == 50 && std::fabs(m3.state()["picks"]["DDD"]["value"].get<double>() - 10000) < 1e-9, "a later fill kept too");
     expect(m3.symbols() == std::set<std::string>{"AAA", "BBB", "DDD"}, "its shares, for the other steps to leave alone");
+    const ojson dk = Momentum::desk(m3.state(), "US", mon);
+    expect(dk.size() == 3 && dk["AAA"]["since"] == mon && dk["AAA"]["days"] == 4 && dk["AAA"]["closes"] == 0 && dk["BBB"]["qty"] == 200 &&
+               std::fabs(dk["BBB"]["entry"].get<double>() - 50) < 1e-9 && dk["DDD"]["exit"] == "weekly momentum: sold at the close of 2026-12-24",
+           "its shares for the desk: since the week's first session, 1 of its 4 (Christmas on the Friday), at the price paid, sold at "
+           "Thursday's close: " + dk.dump());
     // the state lost the same day (21 Dec: not kept between the bridge's runs): the picks rebuilt from IBKR, a buy still
     // working included, and never bought again
     const auto lost = dir / "momentum-US-lost.json";

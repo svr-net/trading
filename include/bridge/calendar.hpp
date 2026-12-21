@@ -7,8 +7,10 @@
 #pragma once
 
 #include <chrono>
+#include <format>
 #include <set>
 #include <string>
+#include <utility>
 
 #include "bridge/holds.hpp"
 
@@ -57,6 +59,16 @@ inline std::string weekLast(const std::string& market, const std::string& day) {
   for (int i = 4; i >= 0; --i)
     if (const std::string s = std::format("{:%F}", monday + std::chrono::days(i)); session(market, s)) return s;
   return "";
+}
+// The day's session in its week (1 the first) and the week's sessions, Monday to Friday: {4, 4} for Thursday 24 Dec 2026
+// in the US (Christmas on the Friday).
+inline std::pair<int, int> weekSession(const std::string& market, const std::string& day) {
+  const auto d = parseDay(day);
+  const auto monday = d - std::chrono::days(std::chrono::weekday{d}.iso_encoding() - 1);
+  int k = 0, all = 0;
+  for (int i = 0; i < 5; ++i)
+    if (const std::string s = std::format("{:%F}", monday + std::chrono::days(i)); session(market, s)) ++all, k += s <= day;
+  return {k, all};
 }
 // The last session before the day.
 inline std::string previousSession(const std::string& market, const std::string& day) {

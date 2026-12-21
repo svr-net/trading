@@ -229,9 +229,11 @@ inline std::string isoNow() {
 }
 
 // The state: the live state of the day's trades and the model's holdings (the desk's "Today at IBKR").
-// holdBook: the market's hold book (holds-<M>.json: its positions held under their bracket), for the desk's held rows.
+// holdBook: the market's hold book (holds-<M>.json: its positions held under their bracket), for the desk's held rows;
+// otherBooks: the other books' shares by ticker (weekly momentum's, the last half-hour's: since, days, closes, qty, entry
+// and "exit", how each leaves), held rows beside the hold book's.
 inline ojson state(Broker& ib, const std::string& market, const std::string& tickers, double capital, const std::string& today,
-                   const ojson& holdBook = ojson::object()) {
+                   const ojson& holdBook = ojson::object(), const ojson& otherBooks = ojson::object()) {
   // sref: the hold book's protective orders (any day's: a position's stop and take-profit, the safety net's stops)
   const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today, sref = "ofm-" + market + "S";
   const auto ours = [&](const std::string& r) { return r.rfind(ref, 0) == 0 || r.rfind(href, 0) == 0 || r.rfind(sref, 0) == 0; };
@@ -380,6 +382,9 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     for (const auto& [t, p] : holdBook["pending"].items())
       if (p.is_object() && !book.contains(t))
         book[t] = {{"since", today}, {"days", p.value("days", ojson())}, {"bracketTake", p.value("bracketTake", ojson())}, {"bracketStop", p.value("bracketStopAt", ojson())}};
+  if (otherBooks.is_object())
+    for (const auto& [t, p] : otherBooks.items())
+      if (p.is_object() && !book.contains(t)) book[t] = p;
   ojson held = ojson::array();
   for (const auto& [t, p] : book.items()) {
     if (!p.is_object()) continue;
@@ -404,14 +409,15 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
       if (s != t || o.action != "SELL" || o.dead() || o.status == "Filled") continue;
       stopOn = stopOn || o.type == "STP" || o.type == "TRAIL", takeOn = takeOn || o.type == "LMT";
     }
-    const bool exiting = p.value("exiting", std::string()) == today;
-    const std::string status = exiting ? "being sold" : stopOn && takeOn ? "stop and take-profit working" : stopOn ? "stop working" : "NO STOP WORKING";
-    held.push_back({{"ticker", t}, {"qty", val(p, "qty") > 0 ? val(p, "qty") : h->qty}, {"since", p.value("since", "")}, {"entry", fin(entry)}, {"price", px > 0 ? fin(px) : ojson()},
+    // another book's share: protected by how its book sells it (no bracket); its sessions only when it counts them
+    const bool exiting = p.value("exiting", std::string()) == today, other = p.contains("exit") && p["exit"].is_string();
+    const std::string status = other ? p["exit"].get<std::string>() : exiting ? "being sold" : stopOn && takeOn ? "stop and take-profit working" : stopOn ? "stop working" : "NO STOP WORKING";
+    held.push_back({{"ticker", t}, {"qty", val(p, "qty") > 0 ? std::min(val(p, "qty"), h->qty) : h->qty}, {"since", p.value("since", "")}, {"entry", fin(entry)}, {"price", px > 0 ? fin(px) : ojson()},
                     {"take", take > 0 ? fin(take) : ojson()}, {"stop", stop > 0 ? fin(stop) : ojson()},
                     {"takeRel", px > 0 && take > 0 ? fin(take / px - 1) : ojson()}, {"stopRel", px > 0 && stop > 0 ? fin(stop / px - 1) : ojson()},
-                    {"session", std::to_string(std::min(closes + 1, days)) + " of " + std::to_string(days)},
+                    {"session", other && !(val(p, "days") > 0) ? ojson() : ojson(std::to_string(std::min(closes + 1, days)) + " of " + std::to_string(days))},
                     {"open", h ? fin(h->unrealizedPnl) : ojson()}, {"ret", px > 0 && entry > 0 ? fin(px / entry - 1) : ojson()},
-                    {"status", status}, {"protected", exiting || stopOn}, {"value", px > 0 ? fin(px * h->qty) : ojson()},
+                    {"status", status}, {"protected", other || exiting || stopOn}, {"value", px > 0 ? fin(px * h->qty) : ojson()},
                     {"p", pNow.count(h->share.symbol) ? ojson(pNow.at(h->share.symbol)) : ojson()},
                     {"pb", pbNow.count(h->share.symbol) ? ojson(pbNow.at(h->share.symbol)) : ojson()}});
   }
