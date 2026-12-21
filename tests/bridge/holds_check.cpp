@@ -141,7 +141,17 @@ static std::string euBook() {
   T* buy3 = b3.find("MC", "BUY");
   check(buy3->order.tif == "DAY" && buy3->order.limit == 503 && contains(day, "then all day"), day);
   for (const auto& x : {placed, late, day}) check(!contains(x, "503") && !contains(x, "500"), x);  // the summaries name no price
-  return placed + late + day;
+  // another market's position takes none of this market's money (21 Dec: the UK's DOCS counted in every market's, Europe
+  // and INDEX left no money for their books)
+  FakeBroker b4;
+  bridge::Fill f;
+  f.share = b4.qualify({0, "AAA", "", "", ""}), f.side = "BOT", f.shares = 20, f.price = 350, f.ref = "ofm-UKH-" + dayPlus(TODAY, -1);
+  b4.fillList.push_back(f);
+  ojson funded = bk;
+  funded["budget"] = {{"total", 6000.0}};
+  const std::string money = run(b4, "EU", "place", dir / "holds-EU-money.json", funded);
+  check(b4.find("MC", "BUY") != nullptr && !contains(money, "held or asked"), "another market's position takes none of its money: " + money);
+  return placed + late + day + money;
 }
 
 static ojson bracketOrder() {

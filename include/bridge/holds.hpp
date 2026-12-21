@@ -672,15 +672,19 @@ class Holds {
   // yet is bought at its new limit with its bracket while a slot is free (until kLateCutoffMinutes before the close).
   // Only shares with bars today are asked about, and nothing changes when the rescan does not answer.
   // The market's money left for a new buy (no margin): its budget (the scan's share of the account, never more than
-  // the account's own) less what its positions hold and its buys working ask. No budget known: no limit here.
+  // the account's own) less what its own book holds (its positions, today's buys once filled; none being sold today:
+  // the sale pays for the day's buys) and its buys working ask. No budget known: no limit here. Another market's
+  // position takes none of it (21 Dec: every position at IBKR counted, the UK's DOCS left Europe and INDEX no money).
   double moneyLeft() {
     if (!st_.contains("money") || !st_["money"].is_number()) return INFINITY;
     const double unit = market_ == "UK" ? 100.0 : 1.0;
     double used = 0;
     for (const auto& [sym, p] : held_) {
-      const ojson pos = asMap(map("positions").value(sym, ojson()));
-      if (str(pos, "exiting") == today_) continue;  // being sold today: its sale pays for the day's buys
-      used += p.qty * (has(pos, "entry") && num(pos, "entry") > 0 ? num(pos, "entry") / unit : p.avgCost / unit);
+      const ojson pos = asMap(map("positions").value(sym, map("pending").value(sym, ojson())));
+      if (pos.empty() || (has(pos, "conId") && num(pos, "conId") != p.share.conId)) continue;  // not this book's
+      if (str(pos, "exiting") == today_) continue;
+      const double px = has(pos, "entry") && num(pos, "entry") > 0 ? num(pos, "entry") : has(pos, "limit") && num(pos, "limit") > 0 ? num(pos, "limit") : p.avgCost;
+      used += p.qty * px / unit;  // a position at its entry, today's buy at its limit (as while it worked)
     }
     for (const auto& t : ib_.openOrders())
       if (t.action == "BUY" && !t.dead() && t.ref.rfind("ofm-" + market_ + "H", 0) == 0) used += std::max(0.0, t.qty - t.filled) * t.limit / unit;
