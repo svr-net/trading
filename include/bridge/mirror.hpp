@@ -107,7 +107,10 @@ class Mirror {
     std::string f = rel;
     std::replace(f.begin(), f.end(), '\\', '/');
     if (f == "history.jsonl" || f == "buys-on" || f == "buys-off-markets") return true;
-    if (f.find('/') == std::string::npos && ((f.rfind("holds-", 0) == 0 && f.size() > 5 && f.compare(f.size() - 5, 5, ".json") == 0) || f.rfind("model-", 0) == 0))
+    // each book's state (the multi-day book's holds-, weekly momentum's momentum-, the last half-hour's late-<MARKET>.json;
+    // 21 Dec: momentum's and the last half-hour's were not kept, lost at every run's start) and the models
+    const bool json = f.size() > 5 && f.compare(f.size() - 5, 5, ".json") == 0;
+    if (f.find('/') == std::string::npos && ((json && (f.rfind("holds-", 0) == 0 || f.rfind("momentum-", 0) == 0 || f.rfind("late-", 0) == 0)) || f.rfind("model-", 0) == 0))
       return true;
     if (f.rfind("state/", 0) == 0) {
       std::vector<std::string> p;

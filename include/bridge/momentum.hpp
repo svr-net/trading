@@ -65,6 +65,7 @@ class Momentum {
   // Runs the step (enter, fills, cover, close, after, left); returns its summary. `book`: the evening's ranking (enter
   // only); `avoid`: the symbols the multi-day book holds or plans; `buys`: new positions allowed.
   std::string run(const std::string& action, const ojson& book = ojson(), const std::set<std::string>& avoid = {}, bool buys = true) {
+    if (st_["picks"].empty() && today_ == week_) recover();
     std::string s;
     if (action == "enter") s = enter(book, avoid, buys);
     else if (action == "fills") s = fills();
@@ -168,6 +169,32 @@ class Momentum {
     }
     if (tried == 0) return "no quote at $" + g(minPrice) + " or more for any of " + std::to_string(cands.size()) + " shares: nothing placed";
     return std::to_string(placed) + " of " + std::to_string(tried) + " placed; " + fills();
+  }
+
+  // The week's picks rebuilt from IBKR on its first session when the state lost them (21 Dec: the bridge kept no state
+  // of this book between its runs; its Friday sale would have found nothing to sell): its buys under the week's
+  // reference, any still working and those filled (IBKR gives a day's fills that day only).
+  void recover() {
+    ojson& picks = st_["picks"];
+    const auto add = [&](const Share& s) -> ojson& {
+      if (!picks.contains(s.symbol))
+        picks[s.symbol] = {{"ticker", tickerOf(s, market_)}, {"conId", s.conId}, {"qty", 0.0}, {"filled", 0.0}, {"value", 0.0}, {"commission", 0.0}, {"recovered", today_}};
+      return picks[s.symbol];
+    };
+    for (const auto& o : ib_.openOrders())
+      if (o.ref == ref_ && o.action == "BUY" && !o.dead()) add(o.share)["qty"] = o.qty;
+    for (const auto& f : ib_.fills())
+      if (f.ref == ref_ && f.side == "BOT") {
+        ojson& p = add(f.share);
+        p["filled"] = n(p, "filled") + f.shares, p["value"] = n(p, "value") + f.shares * f.price, p["commission"] = n(p, "commission") + commissionOf(f);
+      }
+    if (picks.empty()) return;
+    std::string list;
+    for (auto& [sym, p] : picks.items()) {
+      if (n(p, "qty") < n(p, "filled")) p["qty"] = n(p, "filled");
+      list += (list.empty() ? "" : ", ") + sym;
+    }
+    lines_.push_back("the week's picks rebuilt from IBKR (the state had lost them): " + list);
   }
 
   // The entries' fills today (by share): filled, value, commission into the picks.
