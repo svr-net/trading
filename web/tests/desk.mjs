@@ -209,6 +209,10 @@ await step('the history, as the C++ tools publish it', async () => {
   await page.click('.views button[data-view="history"]');
   await page.waitForFunction(() => document.querySelectorAll('#hist-days details').length === 2 && /2 trading days/.test(document.getElementById('hist-summary').textContent), null, { timeout: 15000 }).catch(async (e) => { throw new Error(`${e.message.split('\n')[0]}: ${await page.$eval('#hist-summary', (x) => x.textContent)}`); });
 });
+await step('the menu links the explainer, opened outside the desk', async () => {
+  const a = await page.$eval('.views a', (x) => [x.textContent, x.target, x.href]);
+  if (!/How it works/.test(a[0]) || a[1] !== '_blank' || !a[2].startsWith('https://claude.ai/artifact/')) throw new Error(`the menu's link: ${a.join(' | ')}`);
+});
 await step('no key asked for: no Data screen, no token in the menu', async () => {
   if (await page.$('#settings, #settings-open, #set-token')) throw new Error('a key is still asked for');
 });
