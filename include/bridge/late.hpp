@@ -63,17 +63,20 @@ class Late {
   const std::vector<std::string>& lines() const { return lines_; }
   bool hasLeft() const { return !st_["left"].empty(); }
   const ojson& state() const { return st_; }
-  // The book's shares as the desk shows them (its held rows, beside the multi-day book's): today's buys, sold in today's
-  // closing auction; what an earlier day left, sold at market.
+  // The book's shares as the desk shows them (its held rows, beside the multi-day book's): today's, closed in today's
+  // closing auction (a buy sold, a short sale bought back); what an earlier day left, closed at market.
   static ojson desk(const ojson& st, const std::string& today) {
     ojson out = ojson::object();
     if (!st.is_object()) return out;
     if (st.value("day", std::string()) == today && st.contains("picks") && st["picks"].is_object())
       for (const auto& [sym, p] : st["picks"].items())
-        if (n(p, "side") > 0) out[sym] = {{"since", today}, {"days", 1}, {"closes", 0}, {"exit", "last half-hour: sold in today's closing auction"}};
+        out[sym] = {{"since", today}, {"days", 1}, {"closes", 0},
+                    {"exit", n(p, "side") < 0 ? "last half-hour, short: bought back in today's closing auction" : "last half-hour: sold in today's closing auction"}};
     if (st.contains("left") && st["left"].is_object())
       for (const auto& [sym, p] : st["left"].items())
-        if (p.is_object()) out[sym] = {{"since", p.value("day", today)}, {"qty", n(p, "qty")}, {"exit", "last half-hour, left from " + p.value("day", today) + ": sold at market"}};
+        if (p.is_object())
+          out[sym] = {{"since", p.value("day", today)}, {"qty", n(p, "qty")},
+                      {"exit", "last half-hour, left from " + p.value("day", today) + (n(p, "qty") < 0 ? ": bought back at market" : ": sold at market")}};
     return out;
   }
 

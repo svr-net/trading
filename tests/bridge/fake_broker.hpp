@@ -66,16 +66,19 @@ class FakeBroker : public Broker {
   std::vector<Position> positions() override {
     std::vector<int> order;
     std::map<int, std::pair<Share, double>> held;
-    std::map<int, std::pair<double, double>> paid;  // shares bought and their cost: IBKR's average cost
+    std::map<int, std::pair<double, double>> paid[2];  // shares bought, sold, and their value: IBKR's average cost
     for (const auto& f : fillList) {
       if (!held.count(f.share.conId)) order.push_back(f.share.conId), held[f.share.conId] = {f.share, 0.0};
       held[f.share.conId].second += f.side == "BOT" ? f.shares : -f.shares;
-      if (f.side == "BOT") paid[f.share.conId].first += f.shares, paid[f.share.conId].second += f.shares * f.price;
+      auto& c = paid[f.side == "BOT" ? 0 : 1][f.share.conId];
+      c.first += f.shares, c.second += f.shares * f.price;
     }
     std::vector<Position> r;
     for (int id : order)
-      if (held[id].second > 0 || (shorts && held[id].second < 0))
-        r.push_back({held[id].first, held[id].second, paid[id].first > 0 ? paid[id].second / paid[id].first : 0.0});
+      if (held[id].second > 0 || (shorts && held[id].second < 0)) {
+        const auto& c = paid[held[id].second > 0 ? 0 : 1][id];  // a long position at its buys, a short one at its sales
+        r.push_back({held[id].first, held[id].second, c.first > 0 ? c.second / c.first : 0.0});
+      }
     return r;
   }
   bool shorts = false;  // positions() gives short positions too (IBKR does: the last half-hour's checks)
