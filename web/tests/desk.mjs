@@ -209,17 +209,18 @@ await step('the history, as the C++ tools publish it', async () => {
   await page.click('.views button[data-view="history"]');
   await page.waitForFunction(() => document.querySelectorAll('#hist-days details').length === 2 && /2 trading days/.test(document.getElementById('hist-summary').textContent), null, { timeout: 15000 }).catch(async (e) => { throw new Error(`${e.message.split('\n')[0]}: ${await page.$eval('#hist-summary', (x) => x.textContent)}`); });
 });
-await step('the menu opens the explainer (how.html): its diagrams drawn, and back to the desk', async () => {
+await step("the menu opens the explainer (how.html): its diagrams drawn, and its own menu back to the desk's Today", async () => {
   const p5 = await ctx.newPage();
   p5.on('pageerror', (e) => errors.push(e.message));
   await p5.goto(base);
   await p5.click('#menu-toggle');
   await p5.click('.views a:has-text("How it works")');
   await p5.waitForURL((u) => u.pathname.endsWith('/how.html'), { timeout: 10000 });
-  if (!/How the trading system works/.test(await p5.textContent('h1'))) throw new Error('the explainer has no title');
+  if (!/How it works/.test(await p5.textContent('h1'))) throw new Error('the explainer has no title');
   if (!(await p5.$$eval('#day-svg rect', (r) => r.length))) throw new Error("the weekday diagram is not drawn");
-  await p5.click('a.back');
-  await p5.waitForSelector('#menu-toggle', { timeout: 10000 });
+  await p5.click('#menu-toggle');
+  await p5.click('.views a:has-text("Today")');
+  await p5.waitForSelector('#account .tile', { timeout: 15000 });
   await p5.close();
 });
 await step('no key asked for: no Data screen, no token in the menu', async () => {
