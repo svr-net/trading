@@ -163,15 +163,19 @@ static std::string state() {
     bt.place(share("CCC"), NewOrder::of("SELL", "MKT", 4, 0, 0, "ofm-UKSL-" + TODAY, "DAY"));  // 4 sold by another step
     bt.fill(bt.trades.back().get(), 4, 80);
     bt.fill(buy(bt, "DDD", 5, "ofm-UKM-2026-11-09"), 5, 98);
+    bt.shorts = true;
+    bt.place(share("BBB"), NewOrder::of("SELL", "MKT", 3, 0, 0, "ofm-UKL-" + TODAY, "DAY"));  // the last half-hour's short sale, at 121 (120 now: a gain)
+    bt.fill(bt.trades.back().get(), 3, 121);
     const ojson others = {{"CCC", {{"since", TODAY}, {"days", 4}, {"closes", 1}, {"qty", 10}, {"entry", 79}, {"exit", "weekly momentum: sold at the close of 2026-12-24"}}},
-                          {"DDD", {{"since", "2026-11-09"}, {"qty", 5}, {"exit", "weekly momentum, left from 2026-11-09: sold at market"}}}};
+                          {"DDD", {{"since", "2026-11-09"}, {"qty", 5}, {"exit", "weekly momentum, left from 2026-11-09: sold at market"}}},
+                          {"BBB", {{"since", TODAY}, {"days", 1}, {"closes", 0}, {"exit", "last half-hour, short: bought back in today's closing auction"}}}};
     const ojson so = bridge::steps::state(bt, "UK", "EEE", 1000, TODAY, today, others);
     ojson ho = ojson::object();
     for (const auto& r : so["held"]) ho[r["ticker"].get<std::string>()] = r;
-    check(ho.size() == 3 && ho["EEE"]["stop"] == 46 && ho["CCC"]["status"] == "weekly momentum: sold at the close of 2026-12-24" && ho["CCC"]["protected"] == true &&
+    check(ho.size() == 4 && ho["EEE"]["stop"] == 46 && ho["BBB"]["qty"] == -3 && ho["BBB"]["ret"].get<double>() > 0 && ho["BBB"]["status"] == "last half-hour, short: bought back in today's closing auction" && ho["CCC"]["status"] == "weekly momentum: sold at the close of 2026-12-24" && ho["CCC"]["protected"] == true &&
               ho["CCC"]["session"] == "2 of 4" && ho["CCC"]["entry"] == 79 && ho["CCC"]["qty"] == 6 && ho["CCC"]["stop"].is_null() && ho["DDD"]["session"].is_null() &&
               ho["DDD"]["status"] == "weekly momentum, left from 2026-11-09: sold at market" && ho["DDD"]["since"] == "2026-11-09",
-          "the other books' shares held beside the hold book's (no more than IBKR holds), each said how it leaves: " + ho.dump());
+          "the other books' shares held beside the hold book's (no more than IBKR holds, a short sale too), each said how it leaves: " + ho.dump());
   }
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19" && x.status != "Cancelled"; })[0]->id);
   const ojson s2 = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);

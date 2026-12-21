@@ -392,7 +392,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     for (const auto& it : holdings) {
       std::string sym = it.share.symbol;
       std::replace(sym.begin(), sym.end(), ' ', '.');
-      if (it.qty > 0 && sym == t) h = &it;
+      if (it.qty != 0 && sym == t) h = &it;  // a short sale too (the last half-hour's)
     }
     if (!h) continue;  // sold (the book forgets it at its next step): not held
     // IBKR's price and the book's levels can be in different units (an LSE share: IBKR's price in pounds, the book's
@@ -416,7 +416,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
                     {"take", take > 0 ? fin(take) : ojson()}, {"stop", stop > 0 ? fin(stop) : ojson()},
                     {"takeRel", px > 0 && take > 0 ? fin(take / px - 1) : ojson()}, {"stopRel", px > 0 && stop > 0 ? fin(stop / px - 1) : ojson()},
                     {"session", other && !(val(p, "days") > 0) ? ojson() : ojson(std::to_string(std::min(closes + 1, days)) + " of " + std::to_string(days))},
-                    {"open", h ? fin(h->unrealizedPnl) : ojson()}, {"ret", px > 0 && entry > 0 ? fin(px / entry - 1) : ojson()},
+                    {"open", h ? fin(h->unrealizedPnl) : ojson()}, {"ret", px > 0 && entry > 0 ? fin(h->qty < 0 ? 1 - px / entry : px / entry - 1) : ojson()},
                     {"status", status}, {"protected", other || exiting || stopOn}, {"value", px > 0 ? fin(px * h->qty) : ojson()},
                     {"p", pNow.count(h->share.symbol) ? ojson(pNow.at(h->share.symbol)) : ojson()},
                     {"pb", pbNow.count(h->share.symbol) ? ojson(pbNow.at(h->share.symbol)) : ojson()}});
