@@ -147,6 +147,17 @@ static std::string state() {
               std::fabs(hp[0]["entry"].get<double>() - 350) < 1e-9,
           "the book's prices in pence, IBKR's in pounds: " + hp.dump());
   }
+  // today's buy, filled: held from its fill with the day's plan's bracket, before the close records it in the book (FAN,
+  // 21 Dec: in no book on the desk all day)
+  {
+    FakeBroker bt;
+    bt.fill(buy(bt, "EEE", 4, "ofm-UKH-" + TODAY), 4, 49);
+    const ojson today = ojson::parse(R"({"pending": {"EEE": {"qty": 8, "limit": 49.5, "bracketTake": 55, "bracketStopAt": 46, "days": 1}}})");
+    const ojson ht = bridge::steps::state(bt, "UK", "EEE", 1000, TODAY, today)["held"];
+    check(ht.size() == 1 && ht[0]["ticker"] == "EEE" && ht[0]["qty"] == 4 && ht[0]["since"] == TODAY && ht[0]["session"] == "1 of 1" && ht[0]["stop"] == 46 &&
+              ht[0]["take"] == 55 && ht[0]["entry"] == 49,
+          "today's buy held from its fill: " + ht.dump());
+  }
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19" && x.status != "Cancelled"; })[0]->id);
   const ojson s2 = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
   check(s2["held"][0]["status"] == "NO STOP WORKING" && s2["held"][0]["protected"] == false, "its stop cancelled: not protected, said so: " + s2["held"][0].dump());
