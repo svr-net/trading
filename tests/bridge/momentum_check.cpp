@@ -290,6 +290,16 @@ int main() {
     Momentum(ibP, "US", "2027-01-05", pP).run("guard", lv);
     expect(ibP.where([](const test::FakeBroker::T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.status != "Cancelled"; }).size() == 1,
            "the next check: AAA's sale at market still working, nothing more placed for it");
+    // an order IBKR will not let this connection change (22 Dec: every run connects anew, and the connection could change
+    // only what it had placed itself; no stop moved all day): said, never counted as moved
+    ibP.modifyRefused = true;
+    Momentum mr(ibP, "US", "2027-01-05", pP);
+    const std::string r = mr.run("guard", {{"BBB", {{"take", 61}, {"stop", 48}, {"close", 49}}}, {"SPY", {{"take", 640}, {"stop", 590}, {"close", 610}}}});
+    bool said = false;
+    for (const auto& l : mr.lines()) said = said || l == "BBB: its stop 46.5 -> 48.5 NOT moved: IBKR's order not changeable from this connection";
+    expect(said && r.find("0 levels moved, 2 NOT moved") != std::string::npos && mr.state()["picks"]["BBB"]["stop"] == 46.5,
+           "a refused change said and counted as NOT moved, the stop kept as IBKR holds it (" + r + ")");
+    ibP.modifyRefused = false;
   }
   {  // no fresh ranking, buys off, the multi-day book's shares
     test::FakeBroker ib3;

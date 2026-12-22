@@ -729,7 +729,10 @@ class Holds {
       const double lv = roundTo(want, t.at(want), "down");
       for (const auto& o : stopsOf(sym)) {
         if (o.action != "SELL" || o.type != "STP" || std::fabs(o.aux - lv) < 1e-9) continue;
-        if (!ib_.modify(o, 0, lv)) continue;
+        if (!ib_.modify(o, 0, lv)) {
+          lines_.push_back(sym + ": its stop " + g(o.aux) + " -> " + g(lv) + " NOT moved: IBKR's order not changeable from this connection");
+          continue;
+        }
         lines_.push_back(sym + (early ? ": its stop kept down through its opening (until " + pos.at("openUntil").get<std::string>() + "): " : ": its opening over: its stop back at its level: ") +
                          g(o.aux) + " -> " + g(lv));
       }
@@ -923,7 +926,11 @@ class Holds {
           pos["bracketStop"] = lv;
           continue;
         }
-        if (std::fabs(lv - was) < 1e-9 || !ib_.modify(o, isTake ? lv : 0, isTake ? 0 : lv)) continue;
+        if (std::fabs(lv - was) < 1e-9) continue;
+        if (!ib_.modify(o, isTake ? lv : 0, isTake ? 0 : lv)) {
+          lines_.push_back(cd.sym + ": its " + (isTake ? "take-profit " : "stop ") + g(was) + " -> " + g(lv) + " NOT moved: IBKR's order not changeable from this connection");
+          continue;
+        }
         pos[isTake ? "bracketTake" : "bracketStop"] = lv;
         lines_.push_back(cd.sym + ": its " + (isTake ? "take-profit " : "stop ") + g(was) + " -> " + g(lv) + " (the rescan's)");
       }
