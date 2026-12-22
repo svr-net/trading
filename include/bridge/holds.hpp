@@ -890,6 +890,7 @@ class Holds {
         if (gi == guard.end() || !bars.count(gi->first)) continue;
         levels[gi->second.first] = {{"take", has(lv, "take") && num(lv, "take") > 0 ? ojson(num(lv, "take")) : ojson()},
                                     {"stop", has(lv, "stop") && num(lv, "stop") > 0 ? ojson(num(lv, "stop")) : ojson()},
+                                    {"close", has(lv, "close") && num(lv, "close") > 0 ? ojson(num(lv, "close")) : ojson()},
                                     {"stopLearnt", isTrue(lv, "stopLearnt")}, {"days", has(lv, "days") ? num(lv, "days") : 0.0}, {"at", utcStamp(now)}};
       }
     if (guard.empty()) st_.erase("levels");
