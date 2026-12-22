@@ -241,6 +241,20 @@ int main() {
       fake.sessions = weekdays(sys_days{2023y / 1 / 1});
       fake.most = 1000;
       std::atomic<int> span{60};
+      // a backfill of a share the store holds up to 1 Dec (the running month's later sessions missing, the months before
+      // whole): only the two sessions since asked, once; nothing older asked again
+      const auto before = [](const std::string& mo) { return mo < "2026-12"; };
+      const auto w = rec::walkBack(756, now, before, span, [&](const std::string& e, int s) { return fake.ask(now, e, s); }, [&] { return fake.err; }, "2026-12-01");
+      expect(w.requests == 1 && fake.spans.size() == 1 && fake.spans[0] == 2 && w.days.size() == 2 && w.days.count("2026-12-02") && w.days.count("2026-12-03"),
+             "the walk: the running month's missing sessions only, in one request of 2 (" + std::to_string(w.requests) + " requests)");
+      expect(rec::weekdaysSince("2026-12-01", now) == 2 && rec::weekdaysSince("2026-11-27", now) == 4 && rec::weekdaysSince("2026-12-03", now) == 0,
+             "the sessions since a day: the weekdays after it, today's included");
+    }
+    {
+      Ibkr fake;
+      fake.sessions = weekdays(sys_days{2023y / 1 / 1});
+      fake.most = 1000;
+      std::atomic<int> span{60};
       // a backfill of a share the store holds whole (the running month too): nothing asked
       const auto all = [](const std::string&) { return true; };
       const auto w = rec::walkBack(756, now, all, span, [&](const std::string& e, int s) { return fake.ask(now, e, s); }, [&] { return fake.err; });

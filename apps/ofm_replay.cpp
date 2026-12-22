@@ -13,6 +13,7 @@
 // bracket's leg (child) and its costs: the trades' check (which buys and which exits gain).
 //
 // --rescan: the 5-minute checks run the engine's rescan as the bridge does (include/bridge/rescan.hpp, the same code):
+// each check learnt from its minute on the 5-minute bars of --intraday before the session (the engine's --split);
 // each session's folder holds the evening's data (the CSV to the session before), the engine's arguments (ARGS.json,
 // the evening run's, without --csv), that evening's network (the books' <date>.net) and the learn cache; every
 // MINUTES (5) the session so far is added and the engine decides again.
@@ -60,7 +61,6 @@ namespace {
 }
 
 using opening::Bar;
-using opening::loadBars;
 
 // The simulated IBKR.
 class Sim : public bridge::Broker {
@@ -80,7 +80,11 @@ class Sim : public bridge::Broker {
     double cost;
   };
   std::vector<Detail> details;  // one for each fill, in fillList's order
-  std::map<std::string, std::map<std::string, std::vector<Bar>>> bars;  // symbol -> day -> bars
+  // symbol -> day -> bars: each share's loaded when first asked for (any share of the market: the checks discover
+  // beyond the books), the one copy the checks' learning from their minute reads too (rescan::daysOf)
+  mutable std::map<std::string, std::shared_ptr<const opening::Days>> bars;
+  std::map<std::string, std::string> tickerOf;  // symbol -> the engine's ticker (the daily bars' shares)
+  std::string root, market;                     // the 5-minute bars' store, the market
   std::map<std::string, double> closeOf, costOf;                       // symbol -> the book's close, its round trip
   std::string day;                                                    // the session replayed
   const time_zone* zone = nullptr;
@@ -150,6 +154,7 @@ class Sim : public bridge::Broker {
   }
   int place(const bridge::Share& s, const bridge::NewOrder& o) override {
     advance();
+    daysOf(qualify(s).symbol);  // its bars (the orders are matched against them)
     auto t = std::make_unique<T>();
     t->share = qualify(s), t->order = o, t->id = int(trades.size()) + 1, t->placedAt = now(), t->placedMin = int((now() - at(0)) / 60);
     trades.push_back(std::move(t));
@@ -175,6 +180,15 @@ class Sim : public bridge::Broker {
     return {"dead", {}};
   }
   void sleep(double) override {}
+  // The session before's last close (its last 5-minute bar's), as IBKR's 5-minute bars give it.
+  double lastClose(const bridge::Share& s) override {
+    const auto* d = daysOf(s.symbol);
+    if (!d) return NAN;
+    auto it = d->lower_bound(day);
+    if (it == d->begin()) return NAN;
+    --it;
+    return it->second.empty() ? NAN : it->second.back().c;
+  }
   std::vector<std::array<double, 4>> todayBars(const bridge::Share& s, int) override {
     std::vector<std::array<double, 4>> r;
     for (const auto& b : session(s.symbol))
@@ -191,7 +205,13 @@ class Sim : public bridge::Broker {
     const auto& v = session(sym);
     for (auto it = v.rbegin(); it != v.rend(); ++it)
       if (endOf(*it) <= now()) return it->c;
-    return closeOf.count(sym) ? closeOf.at(sym) : NAN;
+    if (closeOf.count(sym) && std::isfinite(closeOf.at(sym))) return closeOf.at(sym);
+    // a share with no bars today and outside the day's book (one a check discovered, held on): its last close before
+    // (none before: the US replay's value undefined from 26 Feb on)
+    if (const auto* s = daysOf(sym))
+      for (auto it = s->lower_bound(day); it != s->begin();)
+        if (!(--it)->second.empty()) return it->second.back().c;
+    return NAN;
   }
   void closeSession() {
     advance();
@@ -205,6 +225,17 @@ class Sim : public bridge::Broker {
     day = d, done_.clear();
     for (auto& t : trades)  // a good-till-cancelled order works on; its clock from the session's start
       if (live(*t)) t->placedAt = 0;
+  }
+
+  // a share's 5-minute sessions, read from the store when first asked (the replay's discovered shares among them)
+  const opening::Days* daysOf(const std::string& sym) const {
+    auto s = bars.find(sym);
+    if (s == bars.end()) {
+      const auto t = tickerOf.find(sym);
+      if (t == tickerOf.end()) return nullptr;
+      s = bars.emplace(sym, bridge::rescan::daysOf(root, market, t->second)).first;
+    }
+    return s->second.get();
   }
 
  private:
@@ -224,10 +255,9 @@ class Sim : public bridge::Broker {
   }
   long long endOf(const Bar& b) const { return at(b.minute + 5); }
   const std::vector<Bar>& session(const std::string& sym) const {
-    const auto s = bars.find(sym);
-    if (s == bars.end()) return none_;
-    const auto d = s->second.find(day);
-    return d == s->second.end() ? none_ : d->second;
+    const auto* d = daysOf(sym);
+    const auto it = d ? d->find(day) : opening::Days::const_iterator{};
+    return !d || it == d->end() ? none_ : it->second;
   }
   void fill(T& t, double qty, double px) {
     if (!(qty > 0)) return;
@@ -313,15 +343,20 @@ int main(int argc, char** argv) {
   const int slots = std::max(1, std::atoi(arg(a, "slots", "10").c_str()));
   if (market.empty() || booksDir.empty() || ix.empty() || csv.empty()) die("usage: ofm_replay --market UK --books DIR --intraday ROOT --csv stocks.csv [--from day] [--capital N] [--slots K] [--out days.csv]");
   if (!bridge::marketOpen().count(market)) die("no market " + market);
-  // the sessions (the daily bars' dates), each traded from the book of the session before
+  // the sessions (the daily bars' dates), each traded from the book of the session before; the market's shares
   std::vector<std::string> days;
+  std::set<std::string> tickers;
   {
     std::ifstream in(csv);
     std::string l;
     std::getline(in, l);
     std::set<std::string> ds;
     while (std::getline(in, l))
-      if (l.size() >= 10) ds.insert(l.substr(0, 10));
+      if (l.size() >= 10) {
+        ds.insert(l.substr(0, 10));
+        const auto z = l.find(',', 11);
+        if (z != std::string::npos) tickers.insert(l.substr(11, z - 11));
+      }
     days.assign(ds.begin(), ds.end());
   }
   std::map<std::string, ojson> books;
@@ -330,18 +365,9 @@ int main(int argc, char** argv) {
   Sim sim;
   sim.zone = locate_zone(bridge::marketOpen().at(market).zone);
   sim.part = std::clamp(std::atof(arg(a, "participation", "1").c_str()), 1e-6, 1.0);
-  {  // every share any book names: its bars
-    std::set<std::string> tickers;
-    for (const auto& [d, bk] : books)
-      for (const char* k : {"orders", "watch"})
-        if (bk.contains(k))
-          for (const auto& o : bk[k]) tickers.insert(o.value("ticker", ""));
-    for (const auto& tk : tickers) {
-      const auto c = tk.find(':');
-      const std::string sym = c == std::string::npos ? tk : tk.substr(c + 1), dir = opening::folderOf(ix, market, tk);
-      if (!dir.empty()) sim.bars[bridge::ibSymbol(sym, market)] = loadBars(dir);
-    }
-  }
+  sim.root = ix, sim.market = market;
+  const auto symOf = [&](const std::string& tk) { return bridge::ibSymbol(tk.substr(tk.find(':') == std::string::npos ? 0 : tk.find(':') + 1), market); };
+  for (const auto& tk : tickers) sim.tickerOf[symOf(tk)] = tk;  // every share of the market: its bars loaded when first asked for
   const auto& mo = bridge::marketOpen().at(market);
   const int open = mo.hour * 60 + mo.minute, len = bridge::sessionMinutes(market);
   const fs::path state = fs::temp_directory_path() / ("ofm-replay-" + market + "-" + std::to_string(::getpid()) + ".json");
@@ -370,6 +396,7 @@ int main(int argc, char** argv) {
       if (l.size() >= 10) rows.push_back({l.substr(0, 10), l});
     std::stable_sort(rows.begin(), rows.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
     setenv("RESCAN_DIR", (fs::temp_directory_path() / ("ofm-replay-rescan-" + std::to_string(::getpid()))).c_str(), 1);
+    setenv("OFM_INTRADAY", ix.c_str(), 1);  // the checks learn from their minute on this clone's 5-minute bars (before each session)
   }
   const auto prepare = [&](const std::string& d, const std::string& evening) {  // the session's folder, as the bridge's
     const fs::path dir = fs::path(std::getenv("RESCAN_DIR")) / market / d;
@@ -397,8 +424,18 @@ int main(int argc, char** argv) {
   const auto run = [&](const std::string& action, const ojson& bk, int minute) {
     setClock(minute);
     bridge::Holds h(sim, market, action, state, capital, sim.day);
-    if (!rescanArgs.empty() && action == "protect" && (minute - open) % every == 0)
-      h.setRescan([&](const bridge::rescan::Bars& b, const std::map<std::string, long long>& held) { return bridge::rescan::run(market, sim.day, b, held); });
+    if (!rescanArgs.empty() && action == "protect" && (minute - open) % every == 0) {
+      h.setRescan([&](const bridge::rescan::Bars& b, const std::map<std::string, long long>& held) {
+        auto r = bridge::rescan::run(market, sim.day, b, held);
+        // a share a check discovers trades at the round trip its check gave it (the day's book has only its own
+        // shares': the replays' discovered shares traded free before, 22 Dec)
+        if (r.is_object() && r.contains("orders") && r["orders"].is_array())
+          for (const auto& o : r["orders"])
+            if (o.contains("cost") && o["cost"].is_number()) sim.costOf.emplace(symOf(o.value("ticker", "")), o["cost"].get<double>());
+        return r;
+      });
+      h.setUniverse([&] { return bridge::rescan::universe(market, sim.day); });
+    }
     const std::string last = h.run(bk);
     if (std::getenv("OFM_REPLAY_LOG") && !h.lines().empty()) std::cerr << sim.day << " " << minute / 60 << ":" << minute % 60 << " " << last << "\n";
   };
@@ -411,10 +448,10 @@ int main(int argc, char** argv) {
     sim.startSession(d);
     std::size_t covered = 0;
     for (const auto& o : bk->second.value("orders", ojson::array())) {
-      const std::string sym = bridge::ibSymbol(o.value("ticker", "").substr(o.value("ticker", "").find(':') == std::string::npos ? 0 : o.value("ticker", "").find(':') + 1), market);
+      const std::string sym = symOf(o.value("ticker", ""));
       sim.closeOf[sym] = o.value("close", NAN), sim.costOf[sym] = o.value("cost", 0.0);
       bool has = false;
-      if (const auto s = sim.bars.find(sym); s != sim.bars.end()) has = s->second.count(d) > 0;
+      if (const auto* s = sim.daysOf(sym)) has = s->count(d) > 0;
       noBars += !has, covered += has;
     }
     if (!rescanArgs.empty()) prepare(d, days[x - 1]);
@@ -426,9 +463,9 @@ int main(int argc, char** argv) {
         if (b.contains(k) && b[k].is_array())
           for (auto& o : b[k]) {
             const std::string tk = o.value("ticker", "");
-            const auto s = sim.bars.find(bridge::ibSymbol(tk.substr(tk.find(':') == std::string::npos ? 0 : tk.find(':') + 1), market));
-            if (s == sim.bars.end()) continue;
-            const auto w = opening::of(s->second, d, openingSessions);
+            const auto* s = sim.daysOf(symOf(tk));
+            if (!s) continue;
+            const auto w = opening::of(*s, d, openingSessions);
             if (w.until >= 0) o["openUntil"] = opening::hhmm(w.until), o["openDrop"] = w.drop;
           }
       run("place", b, open - 15);
@@ -441,7 +478,14 @@ int main(int argc, char** argv) {
     if (!rescanArgs.empty() && !std::getenv("OFM_REPLAY_KEEP")) fs::remove_all(fs::path(std::getenv("RESCAN_DIR")) / market / d);
     for (std::size_t k = before; k < sim.fillList.size(); ++k) (sim.fillList[k].side == "BOT" ? buys : sells) += 1;
     double held = 0;
-    for (const auto& p : sim.positions()) held += p.qty * sim.last(p.share.symbol) / (market == "UK" ? 100.0 : 1.0);
+    for (const auto& p : sim.positions()) {
+      double px = sim.last(p.share.symbol);
+      if (!std::isfinite(px)) {  // no price in the store at all: at what it cost (said: one undefined made the whole year so)
+        std::cerr << "replay " << market << " " << d << ": " << p.share.symbol << " held (" << p.qty << ") without a price: valued at its cost\n";
+        px = p.avgCost;
+      }
+      held += p.qty * px / (market == "UK" ? 100.0 : 1.0);
+    }
     const double now = total + sim.cash / (market == "UK" ? 100.0 : 1.0) + held;
     daily.push_back({d, now / value - 1}), withBars.push_back(covered), value = now, ++sessions;
   }

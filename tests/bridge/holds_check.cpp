@@ -844,6 +844,64 @@ static std::string unfundedCheck() {
   return placed + out + "\n" + again + "\n";
 }
 
+// The checks discover beyond the day's plans: the market's other shares in turn (the newest scan's candidates first),
+// each priced at IBKR as the evening's close says (pence or pounds), asked with the plans; a discovered share the rescan
+// buys from the price now becomes one of today's plans (judged by the later checks, never dropped as unlisted); an
+// auction-only trade, a share whose IBKR price is not the evening's, and the book's own plans are not discovered.
+static std::string discoveryCheck() {
+  at("Europe/London", 7, 45);
+  FakeBroker b;
+  const fs::path st = dir / "holds-UK-discover.json";
+  ojson d = order("DDD", 100, 99, nullptr, 2, 1000, 20000);
+  d["bracketStop"] = 92;
+  ojson bk = book("uk", 2, 3, ojson::array({d}));
+  bk["budget"] = {{"total", 5000.0}};
+  bk["candidates"] = ojson::array({{{"ticker", "EEE"}, {"rank", 1}}, {{"ticker", "DDD"}, {"rank", 2}}});
+  std::string out = run(b, "UK", "place", st, bk);
+  b.bars5 = {{"DDD", {{100.0, 100.5, 99.8, 100.0}}}, {"EEE", {{50.0, 50.4, 49.6, 50.0}}}, {"CCC", {{80.0, 81.0, 79.0, 80.5}}}, {"BBB", {{120.0, 121.0, 119.0, 120.0}}}};
+  b.before = {{"EEE", 49.8}, {"CCC", 79.5}, {"BBB", 120.0}};
+  // the evening's universe in the engine's prices: CCC in pounds (IBKR's pence over 100), BBB's close not IBKR's
+  const std::map<std::string, double> uni{{"BBB", 61.0}, {"CCC", 0.8}, {"DDD", 100.0}, {"EEE", 50.0}};
+  std::vector<std::map<std::string, std::vector<std::array<double, 4>>>> asked;
+  const auto answer = [&](const auto& bars, const auto&) {
+    asked.push_back(bars);
+    ojson o = ojson::array({{{"ticker", "EEE"}, {"limit", 49.5}, {"bracketTake", 51.0}, {"bracketStop", 48.0}, {"days", 2}, {"capital", 1000}, {"entryDay", true}}});
+    if (bars.count("CCC")) o.push_back({{"ticker", "CCC"}, {"limit", 0.79}, {"bracketStop", 0.77}, {"days", 1}, {"capital", 1000}, {"entryDay", false}});
+    return ojson{{"orders", o}};
+  };
+  for (int minute : {0, 5}) {
+    at("Europe/London", 11, minute);
+    bridge::Holds hd(b, "UK", "protect", st, 5000, TODAY);
+    hd.setRescan(answer);
+    hd.setUniverse([&] { return uni; });
+    out += hd.run(ojson::parse(bk.dump()));
+    for (const auto& l : hd.lines()) out += "\n  " + l;
+    out += "\n";
+  }
+  const ojson s = state(st);
+  check(asked.size() == 2 && asked[0].count("DDD") && asked[0].count("EEE") && asked[0].count("CCC") && !asked[0].count("BBB"),
+        "the book's plan and the market's other shares asked (BBB, its IBKR price not the evening's, left out): " + out);
+  check(asked[0].count("CCC") && std::fabs(asked[0].at("CCC")[0][3] - 0.805) < 1e-9, "a discovered share in the engine's prices (IBKR's pence over 100)");
+  const auto eee = b.where([](const T& t) { return t.share.symbol == "EEE" && t.order.action == "BUY"; });
+  check(eee.size() == 1 && eee[0]->status != "Cancelled" && eee[0]->order.limit == 49.5 && contains(out, "EEE (discovered): the rescan buys it at 49.5"),
+        "a discovered share the rescan buys: bought at its limit, its buy kept by the next check: " + out);
+  check(s["plans"].contains("EEE") && s["plans"]["EEE"].value("discovered", false) && s["plans"]["EEE"].value("placed", "") == TODAY &&
+            s["plans"]["EEE"].value("ticker", "") == "EEE" && !s["plans"]["EEE"].contains("dropped") && s["plans"]["EEE"].contains("exitAbove") && s["plans"]["EEE"]["exitAbove"].is_null(),
+        "one of today's plans from its buy (its bracket its only exit: never offered at the close beside it), never dropped as unlisted: " + s["plans"].dump());
+  check(asked[1].count("EEE") && !s["plans"].contains("CCC") && b.where([](const T& t) { return t.share.symbol == "CCC"; }).empty(),
+        "judged by the next check as a plan; an auction-only trade neither bought nor planned");
+  check(s["rescan"].value("discovered", -1) == 1 && s["discover"].value("day", "") == TODAY, "the discovered shares counted, the turn kept for the session: " + s["rescan"].dump());
+  {  // bought, held two sessions: at the close it is held under its bracket alone (the replay sold DSCV twice, 16-17 Apr, its close offer
+     // beside its bracket: the take-profit sold the whole buy again the next morning)
+    b.fill(eee[0], eee[0]->order.qty, 49.5);
+    at("Europe/London", 16, 35);
+    out += run(b, "UK", "close", st, ojson());
+    check(b.where([](const T& t) { return t.share.symbol == "EEE" && t.order.action == "SELL" && t.order.ref.find("-close") != std::string::npos; }).empty(),
+          "a discovered share bought: no sale offered at the close beside its bracket: " + out);
+  }
+  return out;
+}
+
 // The bridge's other books' shares (weekly momentum's, the last half-hour's): never this book's (21 Dec: momentum's U,
 // GMAB and MANH, on the book's watch list, recorded as its own from its plans, given its stops, U offered for sale).
 static std::string otherBooks() {
@@ -946,6 +1004,7 @@ int main() {
   show(unsoldProtected(), "hold book: a last-day sale IBKR refuses leaves the position under its stop and take-profit (good till cancelled), kept by the next checks; OK");
   show(closeOrders(), "hold book: no closing-auction order: the exit level offered by a day limit in its bracket's group (on its own when refused), the last day sold at market before the close; OK");
   show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
+  show(discoveryCheck(), "the checks discover the market's other shares in turn (priced as the evening's close says), the rescan buys one from the price now: one of today's plans, judged by the later checks; OK");
   show(otherBooks(), "the other books' shares: never this book's (let go with their orders here, never recorded from a watched plan, never bought); OK");
   show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);

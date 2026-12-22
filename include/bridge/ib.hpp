@@ -7,7 +7,6 @@
 #pragma once
 
 #include <chrono>
-#include <deque>
 #include <functional>
 #include <mutex>
 #include <map>
@@ -60,10 +59,10 @@ class Ib : public Broker {
   Fate fate(int orderId, int seconds) override;
   std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes) override;
   double lastClose(const Share& s) override;
-  // IBKR's limit on bar requests: at most this many in any ten minutes (beyond it IBKR holds them back; 15 Dec a
-  // check asking for 19 shares' bars ran past its 10 minutes)
-  static constexpr std::size_t kBarRequests = 60;
-  static constexpr int kBarWindowSeconds = 600;
+  // The requests asked side by side (each): IBKR answers up to 50 historical requests at once, and has lifted its
+  // pacing limits for bars of a minute and longer (its 60 in 10 minutes holds only for bars of 30 seconds or less)
+  static constexpr std::size_t kSideBySide = 8;
+  void each(std::size_t n, const std::function<void(std::size_t)>& work) override;
   // its prices changed, at the size IBKR has it now: a bracket's leg IBKR cut as the other leg partly filled is never
   // sent again at the size first placed (the 5-minute checks move both legs: that would sell more than is held)
   bool modify(const Ord& o, double limit, double aux) override { return modify(o.orderId, limit, aux, o.qty); }
@@ -125,7 +124,6 @@ class Ib : public Broker {
   };
   std::mutex barsM_;
   std::map<std::string, Kept> barsKept_;
-  std::deque<std::chrono::steady_clock::time_point> barsAsked_;
   long long barsQuiet_ = -1;  // the 5 minutes IBKR's bars went unanswered in: not asked again in them
 };
 

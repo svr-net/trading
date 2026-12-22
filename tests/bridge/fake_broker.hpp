@@ -155,6 +155,8 @@ class FakeBroker : public Broker {
   // change in place: id, limit, stop
   std::map<std::string, std::vector<std::array<double, 4>>> bars5, bars1;
   std::map<std::string, double> opens;  // the quote's open (a market without 5-minute data)
+  std::map<std::string, double> before;  // the session before's close, as the last 5-minute bars give it
+  double lastClose(const Share& s) override { return before.count(s.symbol) ? before[s.symbol] : NAN; }
   double openToday(const Share& s) override { return opens.count(s.symbol) ? opens[s.symbol] : NAN; }
   std::vector<int> barsAsked;
   std::vector<std::array<double, 3>> modified;

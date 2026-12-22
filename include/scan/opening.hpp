@@ -51,17 +51,24 @@ inline Days loadBars(const std::filesystem::path& dir) {
   return out;
 }
 
-// The folder of a ticker's bars under the store's root: the UK's under LSE, the US's under NYSE or NASDAQ, any other
-// by its own prefix (FRA:QDVE under FRA); "" when it has none.
-inline std::string folderOf(const std::string& root, const std::string& market, const std::string& ticker) {
+// A ticker's place in the store: its exchanges' folders to look in (the UK's LSE, the US's NYSE or NASDAQ, any other
+// its own prefix: FRA:QDVE under FRA) and its own folder's name (its symbol, a space a dot).
+inline std::vector<std::string> exchangesOf(const std::string& market, const std::string& ticker) {
   const auto c = ticker.find(':');
-  const std::string sym = c == std::string::npos ? ticker : ticker.substr(c + 1);
-  std::string folder = sym;
+  if (c != std::string::npos) return {ticker.substr(0, c)};
+  return market == "UK" ? std::vector<std::string>{"LSE"} : market == "US" ? std::vector<std::string>{"NYSE", "NASDAQ"} : std::vector<std::string>{};
+}
+inline std::string symbolFolder(const std::string& ticker) {
+  const auto c = ticker.find(':');
+  std::string folder = c == std::string::npos ? ticker : ticker.substr(c + 1);
   std::replace(folder.begin(), folder.end(), ' ', '.');
-  const std::vector<std::string> plain = market == "UK" ? std::vector<std::string>{"LSE"} : market == "US" ? std::vector<std::string>{"NYSE", "NASDAQ"} : std::vector<std::string>{};
-  for (const auto& ex : c == std::string::npos ? plain : std::vector<std::string>{ticker.substr(0, c)}) {
+  return folder;
+}
+// The folder of a ticker's bars under the store's root; "" when it has none.
+inline std::string folderOf(const std::string& root, const std::string& market, const std::string& ticker) {
+  for (const auto& ex : exchangesOf(market, ticker)) {
     std::error_code ec;
-    const auto p = std::filesystem::path(root) / ex / folder;
+    const auto p = std::filesystem::path(root) / ex / symbolFolder(ticker);
     if (std::filesystem::is_directory(p, ec)) return p.string();
   }
   return "";

@@ -357,6 +357,34 @@ inline DayRows byDay(const std::vector<Bar>& bars) {
 // Whether the store holds `month` (yyyy-mm) with 15 sessions or more under `dir`.
 // A month the store holds whole: 15 sessions at least and its last ones (a day from the 24th on); `current`: the month
 // running now, held when the store has any of its days (a backfill leaves its newest days to the day's fetch).
+// The newest session the store holds of a share (its running month's, else the month before's; "" none).
+inline std::string newestDay(const std::string& dir, std::chrono::sys_seconds now) {
+  const auto ymd = std::chrono::year_month_day{std::chrono::floor<std::chrono::days>(now)};
+  const auto before = ymd.year() / ymd.month() / 1 - std::chrono::months(1);
+  for (const std::string& mo : {std::format("{:%Y-%m}", now), std::format("{:%Y-%m}", std::chrono::sys_days{before})}) {
+    try {
+      const auto b = store::getBars(dir + mo + ".json");
+      if (!b || b->empty()) continue;
+      const ojson j = ojson::parse(*b);
+      std::string last;
+      if (j.contains("days") && j["days"].is_object())
+        for (const auto& [d, v] : j["days"].items()) last = std::max(last, d);
+      if (!last.empty()) return last;
+    } catch (...) {
+    }
+  }
+  return "";
+}
+// The weekdays after `day` ("yyyy-mm-dd") up to `now`'s, now's included: the sessions a share's store lacks at most.
+inline int weekdaysSince(const std::string& day, std::chrono::sys_seconds now) {
+  using namespace std::chrono;
+  const sys_days to = floor<days>(now);
+  sys_days d = sys_days{year{std::stoi(day.substr(0, 4))} / std::stoi(day.substr(5, 2)) / std::stoi(day.substr(8, 2))};
+  int n = 0;
+  for (d += days(1); d <= to; d += days(1)) n += weekday(d).c_encoding() % 6 != 0;
+  return n;
+}
+
 inline bool haveMonth(const std::string& dir, const std::string& month, bool current = false) {
   try {
     const auto b = store::getBars(dir + month + ".json");
@@ -408,25 +436,28 @@ struct Walk {
 };
 // A share's last `sessions` sessions, newest first: each request ends at the oldest day the one before it answered (a
 // day already had is kept: the newer answer's whole day), so a short answer leaves no hole; a chunk whose months the
-// store holds (`held`) is not asked, the newest one included; two empty answers in a row end it (no older bars).
+// store holds (`held`) is not asked, the newest one included; two empty answers in a row end it (no older bars). With
+// the newest session the store holds (`newest`), the first request asks only the sessions since it: the running
+// month's missing days, not its span again.
 //   ask(end, span): IBKR's 5-minute bars of `span` sessions ending at `end` (UTC "yyyymmdd-hh:mm:ss"; "" now)
 //   error(): the last request's error
 inline Walk walkBack(int sessions, std::chrono::sys_seconds now, const std::function<bool(const std::string&)>& held, std::atomic<int>& span,
-                     const std::function<std::vector<Bar>(const std::string&, int)>& ask, const std::function<std::string()>& error) {
+                     const std::function<std::vector<Bar>(const std::string&, int)>& ask, const std::function<std::string()>& error,
+                     const std::string& newest = "") {
   using namespace std::chrono;
   Walk w;
   sys_seconds endAt = now;
   int had = 0, empties = 0;
-  bool first = true;
+  bool first = true, caught = false;  // caught: the sessions since `newest` answered (its month and newer held from then)
   while (had < sessions && empties < 2) {
-    const int want = std::min(span.load(), sessions - had);
+    const int want = std::min({span.load(), sessions - had, first && newest.size() >= 10 ? std::max(1, weekdaysSince(newest, now)) : sessions});
     const sys_days endDay = floor<days>(endAt);
     const days cover{want * 7 / 5 + 3};  // the calendar days of `want` sessions
     {
       std::set<std::string> months;
       for (sys_days d = endDay - cover; d <= endDay; d += days(1)) months.insert(std::format("{:%Y-%m}", d));
       bool all = true;
-      for (const auto& mo : months) all = all && held(mo);
+      for (const auto& mo : months) all = all && (held(mo) || (caught && mo >= newest.substr(0, 7)));
       if (all) {
         endAt = endDay - cover;
         had += want;
@@ -458,6 +489,7 @@ inline Walk walkBack(int sessions, std::chrono::sys_seconds now, const std::func
     }
     empties = 0;
     const DayRows got = byDay(b);
+    caught = caught || (first && newest.size() >= 10);
     int added = 0;
     for (const auto& [d, rows] : got)
       if (w.days.emplace(d, rows).second) ++added;
@@ -471,7 +503,9 @@ inline Walk walkBack(int sessions, std::chrono::sys_seconds now, const std::func
 }
 
 // The shares' last `days` sessions of 5-minute bars into the store (a month the store holds already skipped; the day's
-// fetch always asks the running month, a backfill only when the store has none of it); each share's months merged with
+// fetch always asks the running month, a backfill when the store lacks a session of it before today's: a backfill that
+// skipped the running month once it held any day left the shares not among the day's candidates without the month's
+// later sessions, 7-21 Dec 2026); only the sessions since the newest held one asked; each share's months merged with
 // the store's and written in one commit.
 inline Result intraday(const std::string& market, const std::vector<std::string>& tickers, int days, bool backfill,
                        const std::function<void(const std::string&)>& progress = {}) {
@@ -499,13 +533,15 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
       const std::string dir = ex + "/" + sym + "/";
       const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
       const std::string thisMonth = std::format("{:%Y-%m}", now);
-      const auto held = [&](const std::string& mo) { return mo < thisMonth ? haveMonth(dir, mo) : backfill && haveMonth(dir, mo, true); };
+      const std::string newest = newestDay(dir, now);
+      // the running month held by a backfill once it has the last weekday before today (today's bars the day's fetch's)
+      const auto held = [&](const std::string& mo) { return mo < thisMonth ? haveMonth(dir, mo) : backfill && newest.size() >= 10 && weekdaysSince(newest, now) <= 1; };
       Walk wk = walkBack(days, now, held, intradaySpan(),
                          [&](const std::string& end, int span) {
                            // a longer span, a longer wait (90 s for 20 sessions)
                            return pacedBars([&] { return ib->intradayBars(q, end, std::to_string(span) + " D", 90 * span / 20); });
                          },
-                         [] { return Ib::barsError(); });
+                         [] { return Ib::barsError(); }, newest);
       requests += wk.requests;
       {
         std::lock_guard<std::mutex> l(m);

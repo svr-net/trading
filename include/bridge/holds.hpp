@@ -73,6 +73,9 @@ constexpr int kFallbackMinutes = 30;
 // The rescan buys until this long before the session's close (a buy at the very end has no session left for its
 // bracket).
 constexpr int kLateCutoffMinutes = 30;
+// The shares each 5-minute check discovers beyond the day's plans (the market's universe in turn: the US's 618 every
+// hour or so), their bars asked side by side with the plans'.
+constexpr std::size_t kDiscoverPerCheck = 40;
 // A stop for a trade that came without one (an orders file from before every trade had one, or a position bought so):
 // the book's own median learnt stop under the close; a book with none, the UK backtest's median (6.5%, 8 Dec 2026)
 constexpr double kStopPct = 0.065;  // a buy placed again after the auction (the share opened under its limit): good this long
@@ -288,7 +291,7 @@ class Holds {
     }
     release();
     adopt(action_ == "record");
-    if (action_ == "protect" && book.is_object()) takeMoney(book), refreshTables(book);
+    if (action_ == "protect" && book.is_object()) takeMoney(book), refreshTables(book), rankedFrom(book);
     if (action_ == "protect") protect();
     if (action_ == "record") record();
     if (action_ == "liquidate") liquidate();
@@ -314,6 +317,10 @@ class Holds {
   // today's included)
   using Rescan = std::function<ojson(const std::map<std::string, std::vector<std::array<double, 4>>>&, const std::map<std::string, long long>&)>;
   void setRescan(Rescan r) { rescan_ = std::move(r); }
+  // The market's shares the rescan can judge, each with its last close in the engine's prices (rescan::universe): the
+  // shares the checks discover beyond the day's plans.
+  using Universe = std::function<std::map<std::string, double>()>;
+  void setUniverse(Universe u) { universe_ = std::move(u); }
   // The shares the bridge's other books hold (weekly momentum's, the last half-hour's): never this book's, held,
   // planned or bought (21 Dec: momentum's U, GMAB and MANH, on this book's watch list, recorded as its own from its
   // plans and given its stops, U offered for sale).
@@ -348,7 +355,9 @@ class Holds {
   std::map<std::string, long long> guarded_;
   std::map<std::string, Position> guardedHeld_;  // IBKR's positions of the guarded shares
   int dataDelay_ = -1;
-  Rescan rescan_;  // the market data's delay in minutes (asked once a placing; -1: not yet)
+  Rescan rescan_;
+  Universe universe_;
+  std::vector<std::string> ranked_;  // the newest scan's candidates by their rank (discovered first)
 
   ojson& map(const std::string& k) { return st_[k]; }
   static ojson asMap(const ojson& v) { return v.is_object() ? v : ojson::object(); }
@@ -587,7 +596,7 @@ class Holds {
         const auto it = by.find(x.at("ticker").get<std::string>());
         // a share of today's plans that the newest scan no longer lists (not bought): no longer bought today, its
         // tables being an older scan's; listed again by a later scan: bought again
-        if (std::string(where) == "plans" && !held_.count(sym) && str(x, "placed") == today_ && !by.empty()) {
+        if (std::string(where) == "plans" && !held_.count(sym) && str(x, "placed") == today_ && !by.empty() && !isTrue(x, "discovered")) {
           if (it == by.end() && str(x, "dropped") != today_) x["dropped"] = today_, dropped.push_back(x.at("ticker").get<std::string>());
           if (it != by.end() && x.contains("dropped")) x.erase("dropped");
         }
@@ -632,13 +641,7 @@ class Holds {
     const Share c0 = shareOf(ticker, market_);
     const Share c = c0.valid() ? ib_.qualify(c0) : Share{};
     if (!c.valid()) return false;
-    const double ref = ib_.referenceClose(c), r = std::isnan(ref) ? NAN : ref / num(o, "close");
-    double scale = NAN;
-    for (double sc : {1.0, 0.01, 100.0})
-      if (r > 0 && std::fabs(std::log(r / sc)) < 0.05) {
-        scale = sc;
-        break;
-      }
+    const double scale = ibkrScale(ib_.referenceClose(c), num(o, "close"));
     if (std::isnan(scale)) return false;
     ojson withPx = o;
     withPx["limit"] = has(o, "limit") && num(o, "limit") > 0 ? num(o, "limit") : num(o, "close");
@@ -653,6 +656,46 @@ class Holds {
     carryOpening(o, plan);
     map("plans")[sym] = plan;
     return true;
+  }
+  // IBKR's price over the engine's (1, or a hundredth or a hundred: pence and pounds), from the same close of each;
+  // NaN: neither within 5%.
+  static double ibkrScale(double ibkr, double engine) {
+    const double r = std::isfinite(ibkr) && engine > 0 ? ibkr / engine : NAN;
+    for (double sc : {1.0, 0.01, 100.0})
+      if (r > 0 && std::fabs(std::log(r / sc)) < 0.05) return sc;
+    return NAN;
+  }
+  void rankedFrom(const ojson& book) {
+    ranked_.clear();
+    if (book.contains("candidates") && book.at("candidates").is_array())
+      for (const auto& c : book.at("candidates"))
+        if (c.is_object() && c.contains("ticker") && c.at("ticker").is_string()) ranked_.push_back(c.at("ticker").get<std::string>());
+  }
+  // The next shares to discover this check: the market's universe in turn (the newest scan's candidates first, by their
+  // rank, then the rest), at most kDiscoverPerCheck, none the book holds, plans or watches today, nor another book's; the
+  // turn kept in the state (discover: day, next) so a session goes round the whole market.
+  std::vector<std::pair<std::string, double>> discoverNext(const std::set<std::string>& known) {
+    const auto uni = universe_ ? universe_() : std::map<std::string, double>{};
+    std::vector<std::string> order;
+    std::set<std::string> seen;
+    for (const auto& tk : ranked_)
+      if (uni.count(tk) && seen.insert(tk).second) order.push_back(tk);
+    for (const auto& [tk, c] : uni)
+      if (seen.insert(tk).second) order.push_back(tk);
+    ojson& d = st_["discover"];
+    if (!d.is_object() || str(asMap(d), "day") != today_) d = {{"day", today_}, {"next", 0}};
+    std::size_t next = has(d, "next") ? std::size_t(num(d, "next")) : 0;
+    std::vector<std::pair<std::string, double>> out;
+    std::size_t k = 0;
+    for (; k < order.size() && out.size() < kDiscoverPerCheck; ++k) {
+      const std::string& tk = order[(next + k) % order.size()];
+      const auto colon = tk.rfind(':');
+      const std::string sym = ibSymbol(colon == std::string::npos ? tk : tk.substr(colon + 1), market_);
+      if (known.count(tk) || map("plans").contains(sym) || map("positions").contains(sym) || held_.count(sym) || others_.count(sym) || guarded_.count(sym)) continue;
+      out.emplace_back(tk, uni.at(tk));
+    }
+    if (!order.empty()) d["next"] = (next + k) % order.size();
+    return out;
   }
   // The market's minute (its time of day) of the session's n-th 5-minute bar's start.
   int minuteNow(std::size_t n) const {
@@ -763,9 +806,18 @@ class Holds {
       guard[tk] = {sym, std::max(1LL, guarded_.at(sym))};
       cands[tk] = {sym, p.share, 1.0, true, "guarded"};
     }
+    // the shares discovered beyond the day's plans (the market's universe in turn): bought by the rescan as any other
+    // when it learns a buy from the price now; none late in the session or without the market's money
+    const bool late = now >= open + std::chrono::minutes(sessionMinutes(market_) - kLateCutoffMinutes);
+    std::vector<std::pair<std::string, double>> found;  // ticker, its last close in the engine's prices
+    if (!late && st_.contains("money") && st_["money"].is_number() && st_["money"].get<double>() > 0) {
+      std::set<std::string> known;
+      for (const auto& [tk, cd] : cands) known.insert(tk);
+      found = discoverNext(known);
+    }
     std::map<std::string, std::vector<std::array<double, 4>>> bars;  // the engine's prices (IBKR's over the scale)
-    // the bars asked for in the order that matters (IBKR's limit on bar requests may leave the last for a later
-    // check): the shares held, today's orders, then the watched ones by their rank
+    // the bars asked for side by side, in the order that matters: the shares held, today's orders, the watched ones
+    // by their rank, then the shares discovered (each its contract first)
     std::vector<std::string> ask;
     for (const auto& [tk, cd] : cands) ask.push_back(tk);
     const auto rankOf = [&](const std::string& tk) {
@@ -775,14 +827,36 @@ class Holds {
       return isTrue(p, "watch") ? (has(p, "rank") ? num(p, "rank") : 1e9) : -1.0;
     };
     std::stable_sort(ask.begin(), ask.end(), [&](const std::string& a, const std::string& b) { return rankOf(a) < rankOf(b); });
-    for (const auto& tk : ask) {
-      const Cand& cd = cands.at(tk);
-      auto b = ib_.todayBars(cd.share, 5);
-      if (b.empty()) continue;
-      recordBars(cd.share, cd.sym, b);
-      for (auto& x : b)
-        for (double& v : x) v /= cd.scale;
-      bars[tk] = std::move(b);
+    const std::size_t nCore = ask.size();
+    std::vector<Share> shares(nCore + found.size());
+    std::vector<std::vector<std::array<double, 4>>> got(shares.size());
+    std::vector<double> before(shares.size(), NAN);  // the session before's close at IBKR (a discovered share's scale)
+    for (std::size_t k = 0; k < nCore; ++k) shares[k] = cands.at(ask[k]).share;
+    ib_.each(shares.size(), [&](std::size_t k) {
+      if (k >= nCore) {
+        const Share c0 = shareOf(found[k - nCore].first, market_);
+        if (!c0.valid() || !(shares[k] = ib_.qualify(c0)).valid()) return;
+      }
+      got[k] = ib_.todayBars(shares[k], 5);
+      if (k >= nCore) before[k] = ib_.lastClose(shares[k]);
+    });
+    std::size_t discovered = 0;
+    for (std::size_t k = 0; k < shares.size(); ++k) {
+      if (got[k].empty()) continue;
+      std::string tk;
+      if (k < nCore) {
+        tk = ask[k];
+        recordBars(shares[k], cands.at(tk).sym, got[k]);
+      } else {
+        const double scale = ibkrScale(before[k], found[k - nCore].second);
+        if (std::isnan(scale)) continue;  // its price at IBKR not the evening's (another share, or no close)
+        tk = found[k - nCore].first;
+        cands[tk] = {shares[k].symbol, shares[k], scale, false, "discover"};
+        ++discovered;
+      }
+      for (auto& x : got[k])
+        for (double& v : x) v /= cands.at(tk).scale;
+      bars[tk] = std::move(got[k]);
     }
     if (bars.empty()) return;
     // the positions: each judged by holding it from now, over the sessions it has left (its holding period less the
@@ -801,7 +875,7 @@ class Holds {
     const ojson out = rescan_(bars, left);
     const bool answered = out.is_object() && out.contains("orders") && out["orders"].is_array();
     // the last rescan, kept in the book's state (mirrored to the store): when, on how many shares, its answer
-    st_["rescan"] = {{"at", utcStamp(now)}, {"asked", bars.size()}, {"answered", answered}, {"chosen", answered ? out["orders"].size() : 0}};
+    st_["rescan"] = {{"at", utcStamp(now)}, {"asked", bars.size()}, {"discovered", discovered}, {"answered", answered}, {"chosen", answered ? out["orders"].size() : 0}};
     if (!answered) {
       lines_.push_back("the 5-minute rescan did not answer: the book kept as it was");
       return;
@@ -857,7 +931,6 @@ class Holds {
     // newly learnt limit with its bracket (a limit is learnt from the price now: it works until the price comes to
     // it, as the engine learns it); a buy whose limit moved is placed again at the new one, a buy for a share it no
     // longer holds is cancelled. Into the free slots, in its order; none in the session's last kLateCutoffMinutes.
-    const bool late = now >= open + std::chrono::minutes(sessionMinutes(market_) - kLateCutoffMinutes);
     std::map<std::string, Ord> working;  // symbol -> its buy of today working
     std::set<std::string> bought;
     for (const auto& t : ib_.openOrders())
@@ -889,6 +962,7 @@ class Holds {
       // trade learnt; a limit resting through the session fills mostly as the share falls through it (the UK's replayed
       // year: the rescan's buys lost after costs in both halves, its auction buys gained). Said once a session.
       if (has(o, "entryDay") && !isTrue(o, "entryDay")) {
+        if (c.where == "discover") continue;
         ojson& p = map("plans")[c.sym];
         if (str(asMap(p), "auctionOnly") != today_) {
           p["auctionOnly"] = today_;
@@ -927,11 +1001,13 @@ class Holds {
       std::string how = "at its rescanned limit (a day order)";
       const Fate f = ib_.fate(placeBuy(c.share, NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY"), qty, true, takeAt, stopAt, holdDays, how), 20);
       ojson& p = map("plans")[c.sym];
+      if (c.where == "discover")  // one of today's plans from now (the later checks judge it, its fill recorded as any)
+        p = {{"conId", (long long)c.share.conId}, {"ticker", tk}, {"scale", c.scale}, {"placed", today_}, {"discovered", true}, {"exit", "up"}, {"exitAbove", ojson()}};
       p["limit"] = lim, p["qty"] = qty, p["bracket"] = true, p["bracketTake"] = std::isnan(takeAt) ? ojson() : ojson(takeAt), p["bracketStopAt"] = stopAt;
       p["days"] = holdDays, p["late"] = {{"at", utcStamp(now)}, {"close", bars[tk].back()[3] * c.scale}};
       if (has(o, "sigma")) p["sigma"] = num(o, "sigma");
       map("pending")[c.sym] = p;
-      lines_.push_back(c.sym + (w != working.end() ? ": the rescan moved its buy " + g(w->second.limit) + " -> " + g(lim) : ": the rescan buys it at " + g(lim)) + ", " + how + ": " +
+      lines_.push_back(c.sym + (c.where == "discover" ? " (discovered)" : "") + (w != working.end() ? ": the rescan moved its buy " + g(w->second.limit) + " -> " + g(lim) : ": the rescan buys it at " + g(lim)) + ", " + how + ": " +
                        f.fate + said(f.messages));
     }
   }

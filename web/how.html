@@ -165,7 +165,7 @@
   <section class="card how-split" id="checks" aria-labelledby="checks-title">
     <div>
       <div class="card-head"><h2 id="checks-title">Every 5 minutes, the bridge checks</h2></div>
-      <p>While a market is open, the bridge reruns the model on the session so far: its buys, its brackets and its sales. It also keeps every take-profit and stop working at IBKR, and downloads the day's 5-minute bars for the next scan.</p>
+      <p>While a market is open, the bridge reruns the model on the session so far: its buys, its brackets and its sales. Each check learns from its own time of day: how each share's past sessions went from that minute on. It looks at the day's plans and about 40 more of the market's shares in turn, so a buy can come from any share during the session. A market that the evening scan finds pays only in the opening auction (the UK now) buys nothing at its checks and only keeps adjusting its positions' brackets. It also keeps every take-profit and stop working at IBKR, and downloads the day's 5-minute bars for the next scan.</p>
       <p>Between gateway shifts the bridge saves its state (each book's file and the day's steps). The next shift picks up where the last one stopped. A newer bridge can be swapped in during a shift without logging out of IBKR.</p>
     </div>
     <figure>

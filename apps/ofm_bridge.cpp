@@ -356,6 +356,7 @@ class Bridge {
         h.setOthers(others);
         h.setGuarded(Momentum::guarded(stateOf(momentumState(m)), m, day));
         h.setRescan([&](const rescan::Bars& bars, const std::map<std::string, long long>& held) { return rescan::run(m, day, bars, held); });
+        h.setUniverse([&] { return rescan::universe(m, day); });
         const std::string summary = h.run(bk);
         ib->close();
         return ojson{{"lines", h.lines()}, {"last", summary}};

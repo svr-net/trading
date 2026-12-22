@@ -477,8 +477,7 @@ Share Ib::qualifyOne(const Share& s) {
 
 // Today's finished bars of `minutes` (1 or 5): the latest session's bars, the last one (still forming) left out.
 // 5-minute bars: read once per 5 minutes per share (kept for every step that asks in them), two sessions at a time
-// (the session before's close kept with them, for lastClose), and within IBKR's limit on bar requests: over it, the
-// bars last kept (or none: the share sits this check out, the callers asking for the ones that matter most first).
+// (the session before's close kept with them, for lastClose).
 // A request IBKR does not answer in its time: no more asked in those 5 minutes (the bars last kept), so a check whose
 // shares' bars go unanswered waits one request's time, not every share's (16 Dec: 13 minutes, every market's checks).
 std::vector<std::array<double, 4>> Ib::todayBars(const Share& s, int minutes) {
@@ -499,10 +498,6 @@ std::vector<std::array<double, 4>> Ib::todayBars(const Share& s, int minutes) {
     const auto it = barsKept_.find(key);
     if (it != barsKept_.end() && it->second.period == period) return it->second.bars;
     if (barsQuiet_ == period) return it != barsKept_.end() ? it->second.bars : std::vector<std::array<double, 4>>{};
-    const auto now = std::chrono::steady_clock::now();
-    while (!barsAsked_.empty() && now - barsAsked_.front() > std::chrono::seconds(kBarWindowSeconds)) barsAsked_.pop_front();
-    if (barsAsked_.size() >= kBarRequests) return it != barsKept_.end() ? it->second.bars : std::vector<std::array<double, 4>>{};
-    barsAsked_.push_back(now);
   }
   const auto all = intradayBars(s, "", "2 D", 30);
   if (all.empty() && unanswered(barsError())) {
@@ -526,6 +521,15 @@ std::vector<std::array<double, 4>> Ib::todayBars(const Share& s, int minutes) {
   std::lock_guard<std::mutex> l(barsM_);
   barsKept_[key] = k;
   return k.bars;
+}
+void Ib::each(std::size_t n, const std::function<void(std::size_t)>& work) {
+  std::atomic<std::size_t> next{0};
+  std::vector<std::thread> side;
+  for (std::size_t w = 0; w < std::min(n, kSideBySide); ++w)
+    side.emplace_back([&] {
+      for (std::size_t k; (k = next++) < n;) work(k);
+    });
+  for (auto& t : side) t.join();
 }
 double Ib::lastClose(const Share& s) {
   std::lock_guard<std::mutex> l(barsM_);
