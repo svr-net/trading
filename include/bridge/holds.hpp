@@ -281,9 +281,11 @@ class Holds {
 
   // Runs the step; returns its last line (the step's summary).
   std::string run(const ojson& book) {
-    held_.clear();
-    for (const auto& p : ib_.positions())
+    held_.clear(), guardedHeld_.clear();
+    for (const auto& p : ib_.positions()) {
       if (p.qty > 0 && !others_.count(p.share.symbol)) held_[p.share.symbol] = p;
+      if (p.qty > 0 && guarded_.count(p.share.symbol)) guardedHeld_[p.share.symbol] = p;
+    }
     release();
     adopt(action_ == "record");
     if (action_ == "protect" && book.is_object()) takeMoney(book), refreshTables(book);
@@ -316,6 +318,10 @@ class Holds {
   // planned or bought (21 Dec: momentum's U, GMAB and MANH, on this book's watch list, recorded as its own from its
   // plans and given its stops, U offered for sale).
   void setOthers(std::set<std::string> s) { others_ = std::move(s); }
+  // The other books' positions whose limits the 5-minute rescan learns too (weekly momentum's: symbol -> the sessions it
+  // may still be held, today's included): each asked as a position held from now, its learnt take-profit and stop kept
+  // in this book's state (levels: symbol -> take, stop, at) for its own book to keep working at IBKR. Never this book's.
+  void setGuarded(std::map<std::string, long long> g) { guarded_ = std::move(g); }
   const ojson& state() const { return st_; }
 
   void save() const {
@@ -339,6 +345,8 @@ class Holds {
   std::vector<std::string> lines_;
   std::map<std::string, Position> held_;  // IBKR's positions, the other books' shares left out
   std::set<std::string> others_;
+  std::map<std::string, long long> guarded_;
+  std::map<std::string, Position> guardedHeld_;  // IBKR's positions of the guarded shares
   int dataDelay_ = -1;
   Rescan rescan_;  // the market data's delay in minutes (asked once a placing; -1: not yet)
 
@@ -747,6 +755,14 @@ class Holds {
       const Share c = c0.valid() ? ib_.qualify(c0) : Share{};
       if (c.valid()) cands[str(p, "ticker")] = {sym, c, scaleOf(p), false, "plans"};
     }
+    // the other books' positions asked about for their limits only (setGuarded): by the engine's ticker
+    std::map<std::string, std::pair<std::string, long long>> guard;  // ticker -> symbol, sessions left
+    for (const auto& [sym, p] : guardedHeld_) {
+      const std::string tk = tickerOf(ib_.qualify(p.share), market_);
+      if (tk.empty() || cands.count(tk)) continue;
+      guard[tk] = {sym, std::max(1LL, guarded_.at(sym))};
+      cands[tk] = {sym, p.share, 1.0, true, "guarded"};
+    }
     std::map<std::string, std::vector<std::array<double, 4>>> bars;  // the engine's prices (IBKR's over the scale)
     // the bars asked for in the order that matters (IBKR's limit on bar requests may leave the last for a later
     // check): the shares held, today's orders, then the watched ones by their rank
@@ -774,6 +790,10 @@ class Holds {
     std::map<std::string, long long> left;
     for (const auto& [tk, cd] : cands) {
       if (!cd.held || !bars.count(tk)) continue;
+      if (cd.where == "guarded") {
+        left[tk] = guard.at(tk).second;
+        continue;
+      }
       const ojson p = asMap(map(cd.where)[cd.sym]);
       const long long days = has(p, "days") && num(p, "days") > 0 ? (long long)num(p, "days") : 1LL, closes = has(p, "closes") ? (long long)num(p, "closes") : 0LL;
       left[tk] = std::max(1LL, days - closes);
@@ -788,10 +808,22 @@ class Holds {
     }
     std::map<std::string, ojson> chosen;
     for (const auto& o : out["orders"]) chosen[str(o, "ticker")] = o;
+    // the other books' positions: their learnt limits (in IBKR's prices), for their own book to keep working
+    ojson levels = ojson::object();
+    if (out.contains("levels") && out["levels"].is_array())
+      for (const auto& lv : out["levels"]) {
+        const auto gi = guard.find(str(lv, "ticker"));
+        if (gi == guard.end() || !bars.count(gi->first)) continue;
+        levels[gi->second.first] = {{"take", has(lv, "take") && num(lv, "take") > 0 ? ojson(num(lv, "take")) : ojson()},
+                                    {"stop", has(lv, "stop") && num(lv, "stop") > 0 ? ojson(num(lv, "stop")) : ojson()},
+                                    {"stopLearnt", isTrue(lv, "stopLearnt")}, {"days", has(lv, "days") ? num(lv, "days") : 0.0}, {"at", utcStamp(now)}};
+      }
+    if (guard.empty()) st_.erase("levels");
+    else st_["levels"] = levels;
     // the positions: one the rescan holds on (holding it from now expected to gain, its buying cost paid already) gets
     // its new bracket; one it does not is sold
     for (const auto& [tk, cd] : cands) {
-      if (!cd.held || !bars.count(tk)) continue;
+      if (!cd.held || !bars.count(tk) || cd.where == "guarded") continue;
       ojson& pos = map(cd.where)[cd.sym];
       const auto ch = chosen.find(tk);
       if (ch == chosen.end()) {

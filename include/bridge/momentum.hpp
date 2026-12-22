@@ -1,14 +1,20 @@
 // Weekly momentum, long only (scan/momentum.hpp has the ranking): the bridge's part. The evening's scan ranks every US
 // share by its gain from 126 to 21 sessions back (svr-net/eod orders/US-momentum.json); on the week's first session at
 // 10:00 New York (never at the open, nor in an auction) the bridge buys the top 10 at equal weights at market, holds
-// them through the week with no stop, and sells them in the closing auction of the week's last session (a Friday, or
-// the session before a Friday holiday; the 13:00 close of an early-closing day): never held over a weekend.
+// them through the week under their learnt take-profit and stop, and sells what is left in the closing auction of the
+// week's last session (a Friday, or the session before a Friday holiday; the 13:00 close of an early-closing day):
+// never held over a weekend.
 //   enter   the week's first session, 10:00: the top names bought at market (no share the account holds or has an
 //           order for, none the multi-day book holds or plans), each the money's equal part at its price now
 //   fills   the same day: what each bought filled, at what price and commission (IBKR gives a day's fills that day
 //           only: kept in the state for the week's result)
-//   cover   the week's last session, 29 to 12 minutes before its close, every 2 minutes: a closing-auction order (MOC,
-//           on the share's primary exchange) for what each still holds that no working one sells yet
+//   guard   every 5 minutes through the week until 30 minutes before its last close: each held pick's take-profit and
+//           stop at IBKR, at the levels the engine's 5-minute rescan learns for it (held from now to the week's close;
+//           the multi-day book's rescan asks, holds.hpp setGuarded): placed once learnt (one OCA group, GTC), the
+//           take-profit moved to each newly learnt level, the stop only ever up; what they sell kept for the week's result
+//   cover   the week's last session, 29 to 12 minutes before its close, every 2 minutes: the take-profits and stops
+//           cancelled, then a closing-auction order (MOC, on the share's primary exchange) for what each still holds
+//           that no working one sells yet
 //   close   8 to 2 minutes before the close: anything no working closing-auction order sells, sold at market
 //   after   from 5 minutes after the close: the week's result (each share's buy from the state, its sale from the
 //           day's fills, the commissions); anything still held noted and sold at the next open
@@ -16,7 +22,8 @@
 // Tested on the store's US bars (bridge's rule: Monday 10:00 to Friday's close, 6-1 momentum, 10 shares, nothing
 // tuned on the held-back year): Dec 2025 - Dec 2026 +5.2% a year after costs (Sharpe 0.34) against -4.7% for every
 // eligible share held the same way, above 80 of 100 random 10-share books; Sep 2024 - Nov 2025 +34.1% (Sharpe 0.91).
-// Its own references (ofm-USM-<week's first session>, its sales ofm-USM-<week>-x, the leftovers' ofm-USMM-<day>) and
+// Its own references (ofm-USM-<week's first session>, its sales ofm-USM-<week>-x, its take-profits -xT and stops -xL,
+// the leftovers' ofm-USMM-<day>) and
 // state (momentum-US.json beside the history); the leftovers and flat steps leave its shares alone.
 #pragma once
 
@@ -42,6 +49,7 @@ class Momentum {
     if (week_.empty()) week_ = today_;
     ref_ = "ofm-" + market_ + "M-" + week_;
     exitRef_ = ref_ + "-x";
+    takeRef_ = exitRef_ + "T", stopRef_ = exitRef_ + "L";
     leftRef_ = "ofm-" + market_ + "MM-" + today_;
     try {
       st_ = ojson::parse(std::ifstream(path_));
@@ -49,7 +57,7 @@ class Momentum {
       st_ = ojson::object();
     }
     if (!st_.is_object()) st_ = ojson::object();
-    for (const char* k : {"picks", "left"})
+    for (const char* k : {"picks", "left", "sales"})
       if (!st_.contains(k) || !st_[k].is_object()) st_[k] = ojson::object();
     if (!st_.contains("weeks") || !st_["weeks"].is_array()) st_["weeks"] = ojson::array();
     if (st_.value("week", std::string()) != week_) {
@@ -57,18 +65,20 @@ class Momentum {
       if (!st_.value("settled", false))
         for (const auto& [sym, p] : st_["picks"].items())
           if (n(p, "filled") > 0) st_["left"][sym] = {{"conId", n(p, "conId")}, {"qty", n(p, "filled")}, {"day", st_.value("week", std::string("?"))}};
-      st_["week"] = week_, st_["picks"] = ojson::object(), st_["settled"] = false;
+      st_["week"] = week_, st_["picks"] = ojson::object(), st_["sales"] = ojson::object(), st_["settled"] = false;
       st_.erase("result");
     }
   }
 
-  // Runs the step (enter, fills, cover, close, after, left); returns its summary. `book`: the evening's ranking (enter
-  // only); `avoid`: the symbols the multi-day book holds or plans; `buys`: new positions allowed.
+  // Runs the step (enter, fills, guard, cover, close, after, left); returns its summary. `book`: the evening's ranking
+  // (enter), the rescan's learnt levels by symbol (guard); `avoid`: the symbols the multi-day book holds or plans; `buys`:
+  // new positions allowed.
   std::string run(const std::string& action, const ojson& book = ojson(), const std::set<std::string>& avoid = {}, bool buys = true) {
     if (st_["picks"].empty() && today_ == week_) recover();
     std::string s;
     if (action == "enter") s = enter(book, avoid, buys);
     else if (action == "fills") s = fills();
+    else if (action == "guard") s = guard(book);
     else if (action == "cover") s = cover();
     else if (action == "close") s = closeOut();
     else if (action == "after") s = after();
@@ -88,6 +98,16 @@ class Momentum {
     return s;
   }
   const ojson& state() const { return st_; }
+  // The week's picks held, each with the sessions it may still be held (today's included): the positions whose limits
+  // the multi-day book's 5-minute rescan learns (holds.hpp setGuarded). None from an earlier week (its shares are left).
+  static std::map<std::string, long long> guarded(const ojson& st, const std::string& market, const std::string& today) {
+    std::map<std::string, long long> out;
+    if (!st.is_object() || st.value("week", std::string()) != calendar::weekFirst(market, today) || !st.contains("picks") || !st["picks"].is_object()) return out;
+    const auto [k, all] = calendar::weekSession(market, today);
+    for (const auto& [sym, p] : st["picks"].items())
+      if (n(p, "filled") > 0) out[sym] = std::max(1, all - k + 1);
+    return out;
+  }
   // The book's shares as the desk shows them (its held rows, beside the multi-day book's): the week's buys since its first
   // session, at the price paid, sold at the close of its last session; what an earlier week left, sold at market.
   static ojson desk(const ojson& st, const std::string& market, const std::string& today) {
@@ -99,7 +119,8 @@ class Momentum {
       for (const auto& [sym, p] : st["picks"].items())
         if (n(p, "filled") > 0)
           out[sym] = {{"since", week}, {"days", all}, {"closes", k - 1}, {"qty", n(p, "filled")}, {"entry", n(p, "value") / n(p, "filled")},
-                      {"exit", "weekly momentum: sold at the close of " + calendar::weekLast(market, week)}};
+                      {"bracketTake", n(p, "take") > 0 ? ojson(n(p, "take")) : ojson()}, {"bracketStop", n(p, "stop") > 0 ? ojson(n(p, "stop")) : ojson()},
+                      {"guarded", true}, {"exit", "weekly momentum: sold at the close of " + calendar::weekLast(market, week)}};
     if (st.contains("left") && st["left"].is_object())
       for (const auto& [sym, p] : st["left"].items())
         if (p.is_object())
@@ -119,7 +140,7 @@ class Momentum {
 
  private:
   Broker& ib_;
-  std::string market_, today_, week_, ref_, exitRef_, leftRef_;
+  std::string market_, today_, week_, ref_, exitRef_, takeRef_, stopRef_, leftRef_;
   std::filesystem::path path_;
   ojson st_;
   std::vector<std::string> lines_;
@@ -258,7 +279,107 @@ class Momentum {
     return c.symbol + ": sell " + g(qty) + (atMarket ? " at market" : " in the closing auction") + ": " + f.fate + said(f.messages);
   }
 
+  // Each held pick's take-profit and stop at IBKR at its levels learnt by the 5-minute rescan (`levels`: symbol -> take,
+  // stop, in IBKR's prices): placed once learnt, as one OCA group good till cancelled (a held position's protection
+  // works overnight too); the take-profit at each newly learnt level, the stop only ever up (never loosened); a bracket
+  // for another quantity than held placed again whole.
+  std::string guard(const ojson& levels) {
+    recordSales();
+    const auto h = held();
+    const auto open = ib_.openOrders();
+    int placed = 0, moved = 0, bare = 0;
+    for (const auto& [id, sq] : h) {
+      const Share& s = sq.first;
+      const double qty = sq.second;
+      const std::string sym = s.symbol;
+      const ojson lv = levels.is_object() && levels.contains(sym) ? levels[sym] : ojson();
+      const double wantStop = n(lv, "stop"), wantTake = n(lv, "take");
+      const Ord* stop = nullptr;
+      const Ord* take = nullptr;
+      for (const auto& o : open)
+        if (o.share.conId == id && o.action == "SELL" && !o.dead() && o.status != "Filled") {
+          if (o.ref == stopRef_) stop = &o;
+          if (o.ref == takeRef_) take = &o;
+        }
+      const auto rest = [](const Ord* o) { return o->remaining > 0 ? o->remaining : o->qty - o->filled; };
+      if ((stop && std::fabs(rest(stop) - qty) > 1e-9) || (take && std::fabs(rest(take) - qty) > 1e-9)) {
+        for (const Ord* o : {stop, take})
+          if (o) ib_.cancel(o->orderId);
+        lines_.push_back(sym + ": its take-profit and stop were for " + g(stop ? rest(stop) : rest(take)) + " of " + g(qty) + " held: placed again");
+        stop = take = nullptr;
+        ib_.sleep(1);
+      }
+      ojson& p = st_["picks"][sym];
+      if (!stop && !(wantStop > 0)) {
+        lines_.push_back(sym + ": NO STOP yet: the 5-minute rescan has not learnt its levels");
+        ++bare;
+        continue;
+      }
+      const Share c = ib_.exitShare(s);
+      if (!c.valid()) {
+        lines_.push_back(sym + ": not found at IBKR, NO STOP placed");
+        ++bare;
+        continue;
+      }
+      const Ticks t = ib_.ticks(c);
+      const double sl = wantStop > 0 ? roundTo(wantStop, t.at(wantStop), "down") : 0.0, tk = wantTake > 0 ? roundTo(wantTake, t.at(wantTake), "up") : 0.0;
+      if (!stop) {
+        const std::string group = exitRef_ + "G-" + sym + "-" + today_;
+        const Fate fs = ib_.fate(ib_.place(c, NewOrder::of("SELL", "STP", qty, 0, sl, stopRef_, "GTC").oca(group)), 5);
+        std::string msg = sym + ": stop " + g(sl) + " placed (learnt by the 5-minute rescan): " + fs.fate + said(fs.messages);
+        if (fs.fate != "dead") p["stop"] = sl;
+        if (tk > 0) {
+          const Fate ft = ib_.fate(ib_.place(c, NewOrder::of("SELL", "LMT", qty, tk, 0, takeRef_, "GTC").oca(group)), 5);
+          msg += "; take-profit " + g(tk) + ": " + ft.fate + said(ft.messages);
+          if (ft.fate != "dead") p["take"] = tk;
+        }
+        lines_.push_back(msg);
+        fs.fate == "dead" ? ++bare : ++placed;
+        continue;
+      }
+      p["stop"] = stop->aux;
+      if (sl > stop->aux + 1e-9 && ib_.modify(*stop, 0, sl)) {
+        lines_.push_back(sym + ": its stop " + g(stop->aux) + " -> " + g(sl) + " (the rescan's)");
+        p["stop"] = sl, ++moved;
+      }
+      if (!(tk > 0)) continue;
+      if (!take) {
+        const Fate ft = ib_.fate(ib_.place(c, NewOrder::of("SELL", "LMT", qty, tk, 0, takeRef_, "GTC").oca(stop->ocaGroup)), 5);
+        lines_.push_back(sym + ": take-profit " + g(tk) + " placed (the rescan's): " + ft.fate + said(ft.messages));
+        if (ft.fate != "dead") p["take"] = tk, ++moved;
+        continue;
+      }
+      p["take"] = take->limit;
+      if (std::fabs(tk - take->limit) > 1e-9 && ib_.modify(*take, tk, 0)) {
+        lines_.push_back(sym + ": its take-profit " + g(take->limit) + " -> " + g(tk) + " (the rescan's)");
+        p["take"] = tk, ++moved;
+      }
+    }
+    return std::to_string(h.size()) + " held: " + std::to_string(placed) + " take-profit and stop placed, " + std::to_string(moved) + " level" + (moved == 1 ? "" : "s") +
+           " moved" + (bare ? ", " + std::to_string(bare) + " with NO STOP" : "");
+  }
+  // The take-profits and stops cancelled (before the week's closing sale: nothing sold twice); how many.
+  int cancelBracket() {
+    int k = 0;
+    for (const auto& o : ib_.openOrders())
+      if ((o.ref == stopRef_ || o.ref == takeRef_) && !o.dead() && o.status != "Filled") ib_.cancel(o.orderId), ++k;
+    if (k) ib_.sleep(2);
+    return k;
+  }
+  // What a stop, a take-profit or a sale of the week's sold today (IBKR gives a day's fills that day only), kept by day
+  // for the week's result.
+  void recordSales() {
+    ojson day = ojson::object();
+    for (const auto& f : ib_.fills()) {
+      if (f.side != "SLD" || f.ref.rfind(exitRef_, 0) != 0) continue;
+      ojson& x = day[f.share.symbol];
+      x["conId"] = f.share.conId, x["qty"] = n(x, "qty") + f.shares, x["value"] = n(x, "value") + f.shares * f.price, x["commission"] = n(x, "commission") + commissionOf(f);
+    }
+    if (!day.empty()) st_["sales"][today_] = day;
+  }
+
   std::string cover() {
+    if (const int k = cancelBracket()) lines_.push_back(std::to_string(k) + " take-profit and stop order" + (k == 1 ? "" : "s") + " cancelled for the closing sale");
     const auto h = held();
     const auto w = working();
     int placed = 0;
@@ -272,6 +393,7 @@ class Momentum {
   }
 
   std::string closeOut() {
+    if (const int k = cancelBracket()) lines_.push_back(std::to_string(k) + " take-profit and stop order" + (k == 1 ? "" : "s") + " still working, cancelled");
     for (const auto& o : ib_.openOrders())
       if (o.ref == ref_ && !o.dead() && o.status != "Filled") {
         ib_.cancel(o.orderId);
@@ -292,11 +414,14 @@ class Momentum {
 
   std::string after() {
     if (st_["picks"].empty()) return "nothing bought this week";
+    // every sale of the week: its stops and take-profits on the days they filled, the closing sale today
+    recordSales();
     std::map<int, double> sq, sv, sc;
-    for (const auto& f : ib_.fills()) {
-      if (f.ref != exitRef_ || f.side != "SLD") continue;
-      sq[f.share.conId] += f.shares, sv[f.share.conId] += f.shares * f.price, sc[f.share.conId] += commissionOf(f);
-    }
+    for (const auto& [day, sales] : st_["sales"].items())
+      for (const auto& [sym, x] : sales.items()) {
+        const int id = int(n(x, "conId"));
+        sq[id] += n(x, "qty"), sv[id] += n(x, "value"), sc[id] += n(x, "commission");
+      }
     const auto h = held();
     double made = 0, fees = 0, traded = 0;
     int sold = 0, bought = 0;
@@ -356,6 +481,9 @@ class Momentum {
         lines_.push_back(sym + ": its sale at market is waiting");
         continue;
       }
+      // its week's take-profit and stop (good till cancelled) cancelled first: nothing sells it twice
+      for (const auto& o : ib_.openOrders())
+        if (o.share.conId == id && o.action == "SELL" && !o.dead() && o.status != "Filled" && o.ref.rfind("ofm-" + market_ + "M-", 0) == 0 && o.ref != exitRef_) ib_.cancel(o.orderId);
       const double qty = std::min(n(v, "qty"), now);
       const Share c = ib_.exitShare(it->second.share);
       if (!c.valid()) {

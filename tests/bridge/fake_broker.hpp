@@ -38,6 +38,7 @@ class FakeBroker : public Broker {
 
   std::vector<std::unique_ptr<T>> trades;
   std::vector<Fill> fillList;
+  std::size_t fillsFrom = 0;  // fills() from here: today's only, as IBKR gives them (positions from every fill)
   std::set<std::string> noOcaJoin;  // an order sent into a one-cancels-the-others group that has orders already: refused
   std::set<std::string> noSales;  // every sale refused but its stop (and no price for a limit)
   int delay = 0;  // the market data's delay (minutes) the stand-in says
@@ -113,7 +114,7 @@ class FakeBroker : public Broker {
       if (t->status == "Filled" || t->status == "Cancelled" || t->status == "Inactive") r.push_back(ord(*t));
     return r;
   }
-  std::vector<Fill> fills() override { return fillList; }
+  std::vector<Fill> fills() override { return {fillList.begin() + long(std::min(fillsFrom, fillList.size())), fillList.end()}; }
   int place(const Share& s, const NewOrder& o) override {
     auto t = std::make_unique<T>();
     t->share = s, t->order = o, t->id = ++nextId_;
