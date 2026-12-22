@@ -44,8 +44,11 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   learner's grid sums are one fused, branch-free sweep. In the 5-minute checks the learners are virtual actors: a
   share's state (its window's sums over the sessions the day so far cannot change) is kept in the session's folder
   under the fingerprint of all it read, so each check after the session's first adds only the last sessions, with the
-  same numbers; a check reads none of the learn cache and the bridge reads the evening's bars once a session (a check:
-  about 114 ms of engine time to 14 ms in the UK; a replayed fortnight 143 s to 40 s, the same days and fills).
+  same numbers (only for the trades learnt in the evening's frame: one learnt from the check's minute differs at every
+  check); a check reads none of the learn cache and the bridge reads the evening's bars once a session (a check:
+  about 114 ms of engine time to 14 ms in the UK; a replayed fortnight 143 s to 40 s, the same days and fills). The
+  scan's replays keep their checks' learning a session a file (`OFM_CHECKS_CACHE`, in GitHub's Actions cache from
+  night to night: derived, the US's about 90 MB a setting), so each night learns only its new session's checks.
   The scan runs its engines (one per book size, then the final sizes) as actors of their own, at once as the memory
   allows, the CPU's threads shared out among them (`OFM_THREADS`).
 - **Back ends (`backends/*.cpp`):** `serial` (one thread) and `threads` (the default) give identical results.
@@ -66,10 +69,11 @@ results; the final orders are sorted by expected return, with their costs, each 
 
 ## Data
 
-Everything is stored and cached in the private repository `svr-net/eod` (`EOD_TOKEN`): IBKR's daily and 5-minute
-bars (fetched by the bridge), the series, the orders, the bridge's state and the scans' learn cache (with each
-market's trades, `behaviour.bin`, which every market's behaviour learns from too). Each run brings its clone up to
-date and pushes what it added through libgit2 (`apps/ofm_eod`: `sync`, `series`, `aim`, `push`).
+Everything is stored and cached in the private repository `svr-net/eod` (`EOD_TOKEN`), but the replays' check learning
+(above): IBKR's daily and 5-minute bars (fetched by the bridge), the series, the orders, the bridge's state and the
+scans' learn cache (with each market's trades, `behaviour.bin`, which every market's behaviour learns from too).
+Each run brings its clone up to date and pushes what it added through libgit2 (`apps/ofm_eod`: `sync`, `series`, `aim`,
+`push`).
 Prices are never published, only results.
 
 ## Schedule
