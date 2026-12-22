@@ -1,7 +1,7 @@
 // The bridge's state kept in the private store too (svr-net/eod: bridge/state.json), so the history folder is
 // disposable. The order history (history.jsonl), each multi-day book's positions and stops
 // (holds-<MARKET>.json), the buying switch (buys-on, buys-off-markets), the model checks (model-*) and the step marks of
-// the last 7 days (state/). Uploaded within a minute of any change; at start an empty history folder is restored from
+// the last 7 days with each market's day log of its steps' lines (state/). Uploaded within a minute of any change; at start an empty history folder is restored from
 // it. A reset archives the state in the store (bridge/archive/<time>.json) and the folder, then writes an empty state:
 // never undone by a restore, nothing lost. A failed restore holds every upload (the state here would be younger than
 // the store's copy and would overwrite it). All data goes to svr-net/eod: the data files that are not the state (the

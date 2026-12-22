@@ -16,6 +16,10 @@ struct Share {
   int conId = 0;
   std::string symbol, exchange, primaryExchange, currency;
   Share routed(const std::string& ex) const { return {conId, symbol, ex, primaryExchange, currency}; }
+  // Its closing-auction order's route: a US share's through IBKR's SMART routing to its listing exchange (21 and 22 Dec:
+  // sent straight to it, the last half-hour's Nasdaq orders filled at once, at the entry, and its NYSE orders were refused,
+  // closed at market after 15:50); elsewhere straight to its exchange, as its auction takes it.
+  Share auctionRoute() const { return currency == "USD" && !primaryExchange.empty() ? routed("SMART") : *this; }
   bool valid() const { return conId != 0 || !symbol.empty(); }
 };
 

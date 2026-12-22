@@ -32,6 +32,11 @@ static ojson signalFile(const std::string& asOf) {
 }
 
 int main() {
+  {  // a closing-auction order's route: a US share's through SMART to its listing exchange, elsewhere straight to it
+    const Share us{1, "MU", "NASDAQ", "NASDAQ", "USD"}, uk{2, "VOD", "LSE", "LSE", "GBP"};
+    expect(us.auctionRoute().exchange == "SMART" && us.auctionRoute().primaryExchange == "NASDAQ" && uk.auctionRoute().exchange == "LSE",
+           "closing-auction route: US through SMART to its listing exchange, the UK straight to LSE");
+  }
   const auto dir = std::filesystem::temp_directory_path() / ("late_check_" + std::to_string(::getpid()));
   std::filesystem::create_directories(dir);
   const auto statePath = dir / "late-US.json";

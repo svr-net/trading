@@ -212,7 +212,7 @@ class Late {
     const Share c = ib_.exitShare(s);
     if (!c.valid()) return s.symbol + ": not found at IBKR, NOT CLOSED";
     const std::string act = open > 0 ? "SELL" : "BUY";
-    const int id = ib_.place(c, NewOrder::of(act, atMarket ? "MKT" : "MOC", std::fabs(open), 0, 0, exitRef_, "DAY"));
+    const int id = ib_.place(atMarket ? c : c.auctionRoute(), NewOrder::of(act, atMarket ? "MKT" : "MOC", std::fabs(open), 0, 0, exitRef_, "DAY"));
     const Fate f = ib_.fate(id, atMarket ? 15 : 5);
     return c.symbol + ": " + (act == "SELL" ? "sell " : "buy back ") + g(std::fabs(open)) + (atMarket ? " at market" : " in the closing auction") + ": " + f.fate + said(f.messages);
   }
