@@ -62,6 +62,7 @@
 #include "strategy/groups.hpp"
 #include "strategy/montecarlo.hpp"
 #include "strategy/neural.hpp"
+#include "strategy/spreads.hpp"
 #include "strategy/strategy.hpp"
 
 using strat::kNaN;
@@ -684,30 +685,11 @@ int main(int argc, char** argv) {
       if (!l.empty() && l[0] != '#') costs.stampFree.insert(l.substr(0, c));
     }
   }
-  if (!o.spreads.empty()) {  // --spreads DIR: the store's spreads/<MARKET>/<yyyy-mm>.csv (date,ticker,open,day,bars)
-    std::map<std::string, std::vector<double>> got;
-    std::error_code ec;
-    for (const auto& e : std::filesystem::directory_iterator(o.spreads, ec)) {
-      std::ifstream f(e.path());
-      std::string l;
-      std::getline(f, l);
-      while (std::getline(f, l)) {
-        const auto c1 = l.find(','), c2 = l.find(',', c1 + 1), c3 = l.find(',', c2 + 1), c4 = l.find(',', c3 + 1);
-        if (c3 == std::string::npos) continue;
-        const double v = std::atof(l.substr(c3 + 1, c4 == std::string::npos ? std::string::npos : c4 - c3 - 1).c_str());
-        if (v > 0) got[l.substr(c1 + 1, c2 - c1 - 1)].push_back(v);
-      }
-    }
-    std::vector<double> all;
-    for (auto& [t, v] : got) {
-      std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
-      costs.spread[t] = v[v.size() / 2], all.push_back(v[v.size() / 2]);
-    }
-    if (!all.empty()) {
-      std::nth_element(all.begin(), all.begin() + long(all.size() / 2), all.end());
-      costs.spreadOther = all[all.size() / 2];
-    }
-    std::printf("strategy: the quoted spreads of %zu shares measured at IBKR (the others at their median, %.3f%%), in every round trip\n", all.size(), 100 * costs.spreadOther);
+  if (!o.spreads.empty()) {  // --spreads DIR: the store's spreads/<MARKET>/<yyyy-mm>.csv
+    const auto sp = spreads::read(o.spreads);
+    for (const auto& [t, v] : sp.of) costs.spread[t] = v;
+    if (sp.other > 0) costs.spreadOther = sp.other;
+    std::printf("strategy: the quoted spreads of %zu shares measured at IBKR (the others at their median, %.3f%%), in every round trip\n", sp.of.size(), 100 * costs.spreadOther);
   }
   if (!o.venues.empty()) {
     std::ifstream f(o.venues);

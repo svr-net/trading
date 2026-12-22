@@ -46,6 +46,7 @@
 #include "strategy/groups.hpp"
 #include "scan/opening.hpp"
 #include "scan/late.hpp"
+#include "strategy/spreads.hpp"
 #include "scan/momentum.hpp"
 
 extern char** environ;
@@ -2517,7 +2518,40 @@ int cmdTest() {
     check(p.size() == 4 && p[0].ticker == "NYSE:S9" && p[0].side == 1 && p[1].ticker == "NYSE:S8" && p[2].ticker == "NYSE:S0" && p[2].side == -1 && p[3].ticker == "NYSE:S1",
           "late: the highest averaged rank bought, the lowest sold short; too cheap or no signal left out");
     check(late::choose(cs, 6, 50).empty(), "late: fewer than both sides' shares: no picks");
-    std::cout << "late: the last half-hour's signal (its window's whole sessions) and the day's picks; OK\n";
+    check(std::fabs(sg.sd - 0.02) < 1e-12, "late: the spread of the share's last half-hour, the root mean square (+2%, -2%: 2%)");
+    // the limits: out at the first one a bar reaches before 15:50, else in the closing auction
+    late::Session s;
+    s.open = 100, s.at = 100, s.close = 101, s.path = {{100, 100.2, 99.8}, {99.9, 100.1, 98.5}, {99, 99.5, 98}, {99, 100, 99}};
+    const late::Costs none{};
+    check(std::fabs(late::tradeNet(s, 1, 0.01, 1.0, NAN, none) - (-0.01)) < 1e-12, "late: a long's stop (1 spread under 100: 99) reached: out there, -1%");
+    check(std::fabs(late::tradeNet(s, 1, 0.01, 4.0, NAN, none) - 0.01) < 1e-12, "late: its stop never reached: out in the closing auction, +1%");
+    check(std::fabs(late::tradeNet(s, 1, 0.01, 4.0, 0.15, none) - 0.0015) < 1e-12, "late: its take-profit (100.15) reached first: out there");
+    check(std::fabs(late::tradeNet(s, -1, 0.01, 4.0, 1.5, none) - 0.015) < 1e-12, "late: a short's take-profit (98.5) reached: bought back there, +1.5%");
+    check(std::fabs(late::tradeNet(s, -1, 0.01, 0.1, NAN, none) - (-0.001)) < 1e-12, "late: a short's stop (100.1) reached: bought back there, -0.1%");
+    s.path[1] = {98.8, 99, 98.5};
+    check(std::fabs(late::tradeNet(s, 1, 0.01, 1.0, NAN, none) - (-0.012)) < 1e-12, "late: a bar opening past the stop: out at its open, -1.2%");
+    {  // the replay: 4 shares alike, each session dipping 1.2 spreads at 15:30 and closing 2 spreads up (its spread 2%):
+       // a long's stop under the dip (1.25 spreads) never reached; the short (the 4th by name) bought back at its
+       // take-profit 1 spread down, before the close goes against it
+      const auto day = [](double r, double dip) {
+        std::vector<opening::Bar> v;
+        for (int m = late::kOpen; m <= late::kLast; m += 5) v.push_back({m, 100, 100, m == late::kAt + 5 ? 100 * (1 - dip) : 100.0, m == late::kLast ? 100 * (1 + r) : 100.0, 1000});
+        return v;
+      };
+      std::map<std::string, opening::Days> all;
+      std::map<std::string, late::Halves> hv;
+      std::set<std::string> ss;
+      for (int k = 1; k <= 8; ++k) ss.insert("2026-02-0" + std::to_string(k));
+      for (const std::string t : {"NYSE:A", "NYSE:B", "NYSE:C", "NYSE:D"}) {
+        for (const auto& dd : ss) all[t][dd] = day(0.02, 1.2 * 0.02);
+        hv[t] = late::halves(all[t]);
+      }
+      const auto lim = late::learnLimits(hv, all, ss, 3, 5, 1, 10000, 50, {});
+      check(lim.sessions == 5 && lim.trades == 10 && lim.stop == 1.25 && lim.take == 1.0 && lim.net > lim.none && std::fabs(lim.net - (0.02 - 2 * 0.000035)) < 1e-9,
+            "late: the limits learnt over the replayed sessions: the stop under the dip (1.25), the take-profit that buys the short back (1): " + std::to_string(lim.stop) +
+                " " + std::to_string(lim.take) + " " + std::to_string(lim.net));
+    }
+    std::cout << "late: the last half-hour's signal (its window's whole sessions), the day's picks, the limits' exits and their learning; OK\n";
   }
   {  // US momentum (scan/momentum.hpp)
     const auto d = momentum::dayOf(50, 1000);
@@ -2548,19 +2582,24 @@ int cmdTest() {
 // The US last half-hour's evening part (scan/late.hpp): each share's mean last half-hour (15:30 to the close) over the
 // market's last `lookback` sessions, from its own 5-minute bars in INTRADAY (NYSE/, NASDAQ/), written to OUT for the
 // bridge, which ranks them with the day's move at 15:30, buys the highest, sells the lowest short and closes all of it
-// in the closing auction. Its settings are the market's "late" in the config (names a side, money a side, the lowest
-// price, the window); none there: nothing written (the bridge then trades no last half-hour).
-//   late --market US --intraday data/intraday --out data/eoddata/orders/US-late.json [--config config/markets.json]
+// in the closing auction. Every pick under a stop and a take-profit until 15:49, distances in the share's own spread of
+// its last half-hour, learnt by replaying the market's last `replay` sessions as the bridge trades them, each pick
+// paying its quoted spread measured at IBKR (SPREADS: the store's spreads/<MARKET>). Its settings are the market's
+// "late" in the config (names a side, money a side, the lowest price, the window, the sessions replayed); none there:
+// nothing written (the bridge then trades no last half-hour).
+//   late --market US --intraday data/intraday --out data/eoddata/orders/US-late.json [--spreads DIR] [--config FILE]
 int cmdLate(const std::vector<std::string>& a) {
   const std::string market = opt(a, "market", "US"), ix = opt(a, "intraday"), out = opt(a, "out"), configPath = opt(a, "config", "config/markets.json");
-  if (ix.empty() || out.empty()) die("late --market US --intraday DIR --out FILE [--config FILE]");
+  if (ix.empty() || out.empty()) die("late --market US --intraday DIR --out FILE [--spreads DIR] [--config FILE]");
   const ojson config = readOJson(configPath);
   if (!config["markets"].contains(market) || !config["markets"][market].contains("late") || !config["markets"][market]["late"].is_object()) {
     std::printf("late %s: no \"late\" settings in %s: nothing written\n", market.c_str(), configPath.c_str());
     return 0;
   }
   const ojson& cfg = config["markets"][market]["late"];
-  const std::size_t lookback = cfg.value("lookback", 40);
+  const std::size_t lookback = cfg.value("lookback", 40), replay = cfg.value("replay", 250);
+  const int names = cfg.value("names", 5);
+  const double side = cfg.value("side", 25000.0), minPrice = cfg.value("minPrice", 50.0);
   std::map<std::string, opening::Days> bars;  // ticker -> its days
   std::set<std::string> sessions;
   for (const std::string ex : {"NYSE", "NASDAQ"}) {
@@ -2578,25 +2617,47 @@ int cmdLate(const std::vector<std::string>& a) {
   if (sessions.empty()) die("late " + market + ": no 5-minute bars under " + ix);
   const std::string asOf = *sessions.rbegin();
   const auto w = late::window(sessions, asOf, lookback);
+  std::map<std::string, late::Halves> halves;
+  for (const auto& [ticker, d] : bars) halves[ticker] = late::halves(d);
   ojson shares = ojson::array();
-  for (const auto& [ticker, d] : bars) {
-    const auto sg = late::signal(d, w);
+  for (const auto& [ticker, h] : halves) {
+    const auto sg = late::signal(h, w);
     if (sg.days == 0) continue;
-    shares.push_back({{"ticker", ticker}, {"hks", sg.hks}, {"days", sg.days}});
+    shares.push_back({{"ticker", ticker}, {"hks", sg.hks}, {"sd", sg.sd}, {"days", sg.days}});
   }
+  // each share's quoted spread (the store's tickers: the symbol, BRK.B), its market's median for one without
+  std::map<std::string, double> spread;
+  if (const std::string sd = opt(a, "spreads"); !sd.empty()) {
+    const auto sp = spreads::read(sd);
+    for (const auto& [ticker, h] : halves) {
+      std::string sym = ticker.substr(ticker.find(':') + 1);
+      std::replace(sym.begin(), sym.end(), ' ', '.');
+      spread[ticker] = sp.at(sym, 0.0);
+    }
+  }
+  const late::Limits lim = late::learnLimits(halves, bars, sessions, lookback, replay, names, side, minPrice, spread);
+  if (!std::isfinite(lim.stop)) die("late " + market + ": no session to learn its limits on (" + std::to_string(sessions.size()) + " sessions, " + std::to_string(lookback) + " for a signal)");
   ojson book = {{"asOf", asOf},
                 {"kind", "late"},
                 {"market", market},
                 {"from", w.front()},
                 {"lookback", lookback},
-                {"names", cfg.value("names", 5)},
-                {"side", cfg.value("side", 25000.0)},
-                {"minPrice", cfg.value("minPrice", 50.0)},
+                {"names", names},
+                {"side", side},
+                {"minPrice", minPrice},
+                {"stopSd", lim.stop},
+                {"takeSd", std::isfinite(lim.take) ? ojson(lim.take) : ojson()},
+                {"limits", {{"sessions", lim.sessions}, {"trades", lim.trades}, {"net", lim.net}, {"none", lim.none}}},
                 {"about", cfg.value("about", std::string())},
                 {"shares", shares}};
   writeFile(out, book.dump());
   std::printf("late %s: %zu of %zu shares with their last half-hour over the %zu sessions %s to %s; %d a side, %.0f a side\n", market.c_str(), shares.size(),
-              bars.size(), w.size(), w.front().c_str(), asOf.c_str(), book["names"].get<int>(), book["side"].get<double>());
+              bars.size(), w.size(), w.front().c_str(), asOf.c_str(), names, side);
+  char take[32] = "none";
+  if (std::isfinite(lim.take)) std::snprintf(take, sizeof take, "%.2f", lim.take);
+  std::printf("late %s: limits learnt over %d sessions (%d picks): stop %.2f, take-profit %s of each share's spread; a pick made %+.3f%% after costs with "
+              "them, %+.3f%% with none\n",
+              market.c_str(), lim.sessions, lim.trades, lim.stop, take, 100 * lim.net, 100 * lim.none);
   return 0;
 }
 

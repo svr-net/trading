@@ -402,13 +402,16 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     const auto inPx = [px](double v) { return px > 0 && v > 0 && std::fabs(std::log(v / (100 * px))) < std::fabs(std::log(v / px)) ? v / 100 : v; };
     const double entry = val(p, "entry") > 0 ? inPx(val(p, "entry")) : h->avgCost, take = inPx(val(p, "bracketTake")), stop = inPx(val(p, "bracketStop"));
     const long long days = std::max(1LL, (long long)val(p, "days")), closes = (long long)val(p, "closes");
-    // its protection as IBKR has it now: a stop and a take-profit working for it (the hold book's, or weekly momentum's
-    // own: ofm-<M>M-<week>-xL and -xT), or being sold
+    // its protection as IBKR has it now: a stop and a take-profit working for it (the hold book's, or the other books'
+    // own: weekly momentum's ofm-<M>M-<week>-xL and -xT, the last half-hour's ofm-<M>L-<day>-xL and -xT; a short
+    // position's buy back), or being sold
     bool stopOn = false, takeOn = false;
+    const std::string closing = h->qty < 0 ? "BUY" : "SELL";
     for (const auto& o : all) {
       std::string s = o.share.symbol;
       std::replace(s.begin(), s.end(), ' ', '.');
-      if (s != t || o.action != "SELL" || o.dead() || o.status == "Filled" || !(ours(o.ref) || o.ref.rfind("ofm-" + market + "M-", 0) == 0)) continue;
+      const bool own = ours(o.ref) || o.ref.rfind("ofm-" + market + "M-", 0) == 0 || o.ref.rfind("ofm-" + market + "L-", 0) == 0;
+      if (s != t || o.action != closing || o.dead() || o.status == "Filled" || !own) continue;
       stopOn = stopOn || o.type == "STP" || o.type == "TRAIL", takeOn = takeOn || o.type == "LMT";
     }
     // another book's share: its book's exit, after its stop and take-profit when its book keeps them (guarded: weekly

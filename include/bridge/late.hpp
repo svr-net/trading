@@ -1,15 +1,21 @@
 // The last half-hour, long and short (scan/late.hpp has the signal and its test): the bridge's part. The evening's scan
 // writes each US share's mean last half-hour over its last 40 sessions (svr-net/eod orders/US-late.json); at 15:30 the
 // bridge reads every one's quote (its open and its price now), ranks today's move from the open (reversed) with that
-// mean, buys the highest and sells the lowest short at market, then closes all of it in the closing auction:
+// mean, buys the highest and sells the lowest short at market, each under its learnt stop and take-profit until 15:49,
+// then closes what is left in the closing auction:
 //   enter   15:30: the picks placed at market (no share the account already holds or the multi-day book has)
-//   cover   15:31 .. 15:48, every 2 minutes: a closing-auction order (MOC, on the share's primary exchange) for whatever
-//           the day's entries hold that no working MOC closes yet (a late fill, a refused MOC: placed again)
+//   cover   15:31 .. 15:48, every 2 minutes: each position's stop and take-profit (one OCA group; the distances in its
+//           own spread of its last half-hour, learnt by the evening's scan: stopSd, takeSd) from what its entry paid;
+//           a closing-auction order (MOC, on the share's primary exchange) for whatever the day's entries still hold
+//           (a late fill, a refused MOC: placed again; one that would close more than a filled limit left: replaced)
+//   final   15:49, before the closing auction takes no cancel (15:50): the stops and take-profits cancelled, the
+//           closing-auction orders matched to what is left
 //   close   15:52 .. 15:58: the entries still working cancelled; anything no working MOC closes closed at market
 //   after   from 16:05: what the day made (each pick's in and out from its fills, the commissions); anything still held
 //           (a MOC that did not fill) recorded and closed at the next open
 //   left    the next session from its open: what the last session left, closed at market
-// Its own references (ofm-USL-<day>, its exits ofm-USL-<day>-x, the next day's ofm-USLL-<day>) and state
+// Its own references (ofm-USL-<day>, its exits ofm-USL-<day>-x, its stops -xL and take-profits -xT, the next day's
+// ofm-USLL-<day>) and state
 // (late-US.json beside the history): no other step's references start with them, and it trades only shares no other
 // step holds, so the multi-day book, the close and the leftovers never touch its positions, nor it theirs.
 #pragma once
@@ -34,6 +40,7 @@ class Late {
       : ib_(ib), market_(std::move(market)), today_(std::move(today)), path_(std::move(statePath)) {
     ref_ = "ofm-" + market_ + "L-" + today_;
     exitRef_ = ref_ + "-x";
+    stopRef_ = exitRef_ + "L", takeRef_ = exitRef_ + "T";
     leftRef_ = "ofm-" + market_ + "LL-" + today_;
     try {
       st_ = ojson::parse(std::ifstream(path_));
@@ -47,12 +54,13 @@ class Late {
     if (st_.value("day", std::string()) != today_) st_["day"] = today_, st_["picks"] = ojson::object(), st_.erase("result");
   }
 
-  // Runs the step (enter, cover, close, after, left); returns its summary. `book`: the evening's file (enter only);
+  // Runs the step (enter, cover, final, close, after, left); returns its summary. `book`: the evening's file (enter only);
   // `avoid`: the symbols the multi-day book holds or plans; `buys`: new positions allowed.
   std::string run(const std::string& action, const ojson& book = ojson(), const std::set<std::string>& avoid = {}, bool buys = true) {
     std::string s;
     if (action == "enter") s = enter(book, avoid, buys);
     else if (action == "cover") s = cover();
+    else if (action == "final") s = finish();
     else if (action == "close") s = closeOut();
     else if (action == "after") s = after();
     else if (action == "left") s = left();
@@ -63,14 +71,17 @@ class Late {
   const std::vector<std::string>& lines() const { return lines_; }
   bool hasLeft() const { return !st_["left"].empty(); }
   const ojson& state() const { return st_; }
-  // The book's shares as the desk shows them (its held rows, beside the multi-day book's): today's, closed in today's
-  // closing auction (a buy sold, a short sale bought back); what an earlier day left, closed at market.
+  // The book's shares as the desk shows them (its held rows, beside the multi-day book's): today's, under their stop
+  // and take-profit until 15:49 (guarded), closed in today's closing auction (a buy sold, a short sale bought back);
+  // what an earlier day left, closed at market.
   static ojson desk(const ojson& st, const std::string& today) {
     ojson out = ojson::object();
     if (!st.is_object()) return out;
+    const bool limitsOn = st.value("final", std::string()) != today;
     if (st.value("day", std::string()) == today && st.contains("picks") && st["picks"].is_object())
       for (const auto& [sym, p] : st["picks"].items())
-        out[sym] = {{"since", today}, {"days", 1}, {"closes", 0},
+        out[sym] = {{"since", today}, {"days", 1}, {"closes", 0}, {"guarded", limitsOn && n(p, "stop") > 0},
+                    {"bracketStop", n(p, "stop") > 0 ? ojson(n(p, "stop")) : ojson()}, {"bracketTake", n(p, "take") > 0 ? ojson(n(p, "take")) : ojson()},
                     {"exit", n(p, "side") < 0 ? "last half-hour, short: bought back in today's closing auction" : "last half-hour: sold in today's closing auction"}};
     if (st.contains("left") && st["left"].is_object())
       for (const auto& [sym, p] : st["left"].items())
@@ -95,7 +106,7 @@ class Late {
 
  private:
   Broker& ib_;
-  std::string market_, today_, ref_, exitRef_, leftRef_;
+  std::string market_, today_, ref_, exitRef_, stopRef_, takeRef_, leftRef_;
   std::filesystem::path path_;
   ojson st_;
   std::vector<std::string> lines_;
@@ -113,6 +124,9 @@ class Late {
     if (!buys) return "no new buys (config/buys.json): nothing placed";
     if (!fresh(book, today_)) return "no fresh signal file (orders/" + market_ + "-late.json from " + (book.is_object() ? book.value("asOf", std::string("?")) : std::string("?")) + "): nothing placed";
     if (!st_["picks"].empty()) return "placed already today";
+    // the limits' distances, in each share's spread of its last half-hour (learnt by the evening's scan)
+    st_["stopSd"] = n(book, "stopSd"), st_["takeSd"] = book.contains("takeSd") && book["takeSd"].is_number() ? book["takeSd"] : ojson();
+    std::map<std::string, double> sdOf;
     const int names = int(n(book, "names"));
     const double side = n(book, "side"), minPrice = book.contains("minPrice") ? n(book, "minPrice") : 50.0;
     if (names <= 0 || side <= 0) return "no names or no money in the signal file: nothing placed";
@@ -127,6 +141,7 @@ class Late {
       for (const auto& x : book["shares"]) {
         if (!x.is_object() || !x.contains("ticker") || !x["ticker"].is_string() || !x.contains("hks") || !x["hks"].is_number()) continue;
         const std::string t = x["ticker"].get<std::string>();
+        if (x.contains("sd") && x["sd"].is_number()) sdOf[t] = x["sd"].get<double>();
         const Share sh = shareOf(t, market_);
         if (!sh.valid() || busy.count(sh.symbol)) continue;
         cands.push_back({t, x["hks"].get<double>(), NAN, NAN});
@@ -160,7 +175,8 @@ class Late {
       const std::string act = p.side > 0 ? "BUY" : "SELL";
       const int id = ib_.place(c, NewOrder::of(act, "MKT", qty, 0, 0, ref_, "DAY"));
       const Fate f = ib_.fate(id, 10);
-      st_["picks"][c.symbol] = {{"ticker", p.ticker}, {"conId", c.conId}, {"side", p.side}, {"qty", qty}, {"last", last}, {"score", p.score}, {"move", p.move}, {"orderId", id}, {"fate", f.fate}};
+      st_["picks"][c.symbol] = {{"ticker", p.ticker}, {"conId", c.conId}, {"side", p.side}, {"qty", qty}, {"last", last}, {"score", p.score}, {"move", p.move},
+                                {"sd", sdOf.count(p.ticker) ? ojson(sdOf[p.ticker]) : ojson()}, {"orderId", id}, {"fate", f.fate}};
       lines_.push_back(c.symbol + ": " + (p.side > 0 ? "buy " : "sell short ") + g(qty) + " at market (today " + g(100 * p.move) + "% from the open): " + f.fate + said(f.messages));
       if (f.fate != "dead") ++placed;
     }
@@ -169,11 +185,13 @@ class Late {
            " shares quoted); " + covered;
   }
 
+  // A fill of the day's entries or of any of their exits (the closing auction's, the stops', the take-profits').
+  bool dayFill(const Fill& f) const { return f.ref == ref_ || f.ref.rfind(exitRef_, 0) == 0; }
   // What the day's entries hold now, by share (bought: more than 0, sold short: less), net of their exits' fills.
   std::map<int, double> held(std::map<int, Share>& shares) {
     std::map<int, double> net;
     for (const auto& f : ib_.fills()) {
-      if (f.ref != ref_ && f.ref != exitRef_) continue;
+      if (!dayFill(f)) continue;
       net[f.share.conId] += f.side == "BOT" ? f.shares : -f.shares;
       shares[f.share.conId] = f.share;
     }
@@ -199,27 +217,113 @@ class Late {
     return c.symbol + ": " + (act == "SELL" ? "sell " : "buy back ") + g(std::fabs(open)) + (atMarket ? " at market" : " in the closing auction") + ": " + f.fate + said(f.messages);
   }
 
-  std::string cover() {
+  // The closing-auction orders matched to what each share holds now: one that would close more than is held (a stop
+  // or a take-profit filled) cancelled; what no working one closes, a closing-auction order placed for. How many placed.
+  int matchAuction() {
     std::map<int, Share> shares;
     const auto net = held(shares);
-    const auto w = working();
-    int n1 = 0, open = 0;
+    auto w = working();
+    bool cancelled = false;
+    for (const auto& [id, cov] : w) {
+      const double q = net.count(id) ? net.at(id) : 0.0;
+      if (cov == 0 || (q != 0 && (q > 0) == (cov < 0) && std::fabs(cov) <= std::fabs(q) + 1e-9)) continue;
+      for (const auto& o : ib_.openOrders())
+        if (o.ref == exitRef_ && o.share.conId == id && !o.dead()) ib_.cancel(o.orderId);
+      lines_.push_back(shares[id].symbol + ": its closing-auction order would close " + g(std::fabs(cov)) + " of " + g(std::fabs(q)) + " held: cancelled");
+      cancelled = true;
+    }
+    if (cancelled) ib_.sleep(2), w = working();
+    int placed = 0;
     for (const auto& [id, q] : net) {
       if (q == 0) continue;
-      ++open;
       const double rest = q + (w.count(id) ? w.at(id) : 0.0);
       if (rest == 0 || (q > 0) != (rest > 0)) continue;  // closed by working exits (never more than it holds)
       lines_.push_back(exitOne(shares[id], rest, false));
-      ++n1;
+      ++placed;
     }
-    return std::to_string(open) + " held, " + std::to_string(n1) + " closing-auction order" + (n1 == 1 ? "" : "s") + " placed";
+    return placed;
+  }
+  // Each position's stop and take-profit at IBKR: from what its entry paid, at its learnt distances in its own spread,
+  // one OCA group for the day; one for another quantity than held placed again. How many placed.
+  int limits() {
+    if (!(n(st_, "stopSd") > 0)) {
+      lines_.push_back("NO STOP: the signal file has no learnt stop distance");
+      return 0;
+    }
+    std::map<int, Share> shares;
+    const auto net = held(shares);
+    std::map<int, double> paid, bought;  // the entries' fills: value and shares, by share
+    for (const auto& f : ib_.fills())
+      if (f.ref == ref_) paid[f.share.conId] += f.shares * f.price, bought[f.share.conId] += f.shares;
+    const auto open = ib_.openOrders();
+    int placed = 0;
+    for (const auto& [id, q] : net) {
+      const std::string sym = shares[id].symbol;
+      std::vector<const Ord*> lim;
+      for (const auto& o : open)
+        if ((o.ref == stopRef_ || o.ref == takeRef_) && o.share.conId == id && !o.dead() && o.status != "Filled") lim.push_back(&o);
+      const auto rest = [](const Ord* o) { return o->remaining > 0 ? o->remaining : o->qty - o->filled; };
+      bool fits = !lim.empty();
+      for (const Ord* o : lim) fits = fits && std::fabs(rest(o) - std::fabs(q)) < 1e-9;
+      if (fits || q == 0) {
+        if (q == 0)
+          for (const Ord* o : lim) ib_.cancel(o->orderId);
+        continue;
+      }
+      for (const Ord* o : lim) ib_.cancel(o->orderId);
+      if (!lim.empty()) ib_.sleep(1);
+      ojson& p = st_["picks"][sym];
+      const double sd = n(p, "sd"), entry = bought[id] > 0 ? paid[id] / bought[id] : 0.0, side = q > 0 ? 1.0 : -1.0;
+      const Share c = ib_.exitShare(shares[id]);
+      if (!(sd > 0) || !(entry > 0) || !c.valid()) {
+        lines_.push_back(sym + ": NO STOP placed (" + (!(sd > 0) ? "no spread of its last half-hour" : !(entry > 0) ? "no entry price" : "not found at IBKR") + ")");
+        continue;
+      }
+      const Ticks t = ib_.ticks(c);
+      const double stop0 = entry * (1 - side * n(st_, "stopSd") * sd), stop = roundTo(stop0, t.at(stop0), side > 0 ? "down" : "up");
+      const double take0 = st_["takeSd"].is_number() ? entry * (1 + side * st_["takeSd"].get<double>() * sd) : 0.0;
+      const double take = take0 > 0 ? roundTo(take0, t.at(take0), side > 0 ? "up" : "down") : 0.0;
+      const std::string act = side > 0 ? "SELL" : "BUY", group = stopRef_ + "-" + sym;
+      const Fate fs = ib_.fate(ib_.place(c, NewOrder::of(act, "STP", std::fabs(q), 0, stop, stopRef_, "DAY").oca(group)), 5);
+      std::string msg = sym + ": stop " + g(stop) + said(fs.messages) + " (" + fs.fate + ")";
+      if (fs.fate != "dead") p["stop"] = stop, ++placed;
+      if (take > 0) {
+        const Fate ft = ib_.fate(ib_.place(c, NewOrder::of(act, "LMT", std::fabs(q), take, 0, takeRef_, "DAY").oca(group)), 5);
+        msg += ", take-profit " + g(take) + said(ft.messages) + " (" + ft.fate + ")";
+        if (ft.fate != "dead") p["take"] = take;
+      }
+      lines_.push_back(msg + ", from " + g(entry) + " paid");
+    }
+    return placed;
+  }
+
+  std::string cover() {
+    std::map<int, Share> shares;
+    int open = 0;
+    for (const auto& [id, q] : held(shares)) open += q != 0;
+    const int lim = st_.value("final", std::string()) == today_ ? 0 : limits();
+    const int n1 = matchAuction();
+    return std::to_string(open) + " held, " + std::to_string(lim) + " stop" + (lim == 1 ? "" : "s") + " placed, " + std::to_string(n1) + " closing-auction order" +
+           (n1 == 1 ? "" : "s") + " placed";
+  }
+
+  // 15:49: the stops and take-profits cancelled (the closing auction takes no cancel after 15:50: nothing may sell
+  // twice), the closing-auction orders matched to what is left.
+  std::string finish() {
+    int k = 0;
+    for (const auto& o : ib_.openOrders())
+      if ((o.ref == stopRef_ || o.ref == takeRef_) && !o.dead() && o.status != "Filled") ib_.cancel(o.orderId), ++k;
+    if (k) ib_.sleep(2);
+    st_["final"] = today_;
+    const int n1 = matchAuction();
+    return std::to_string(k) + " stop and take-profit order" + (k == 1 ? "" : "s") + " cancelled, " + std::to_string(n1) + " closing-auction order" + (n1 == 1 ? "" : "s") + " placed";
   }
 
   std::string closeOut() {
     for (const auto& o : ib_.openOrders())
-      if (o.ref == ref_ && !o.dead()) {
+      if ((o.ref == ref_ || o.ref == stopRef_ || o.ref == takeRef_) && !o.dead() && o.status != "Filled") {
         ib_.cancel(o.orderId);
-        lines_.push_back(o.share.symbol + ": the entry still working, cancelled");
+        lines_.push_back(o.share.symbol + (o.ref == ref_ ? ": the entry still working, cancelled" : ": its stop or take-profit still working, cancelled"));
       }
     ib_.sleep(2);
     std::map<int, Share> shares;
@@ -239,7 +343,7 @@ class Late {
     std::map<int, Share> shares;
     std::map<int, double> net, in, out, comm;
     for (const auto& f : ib_.fills()) {
-      if (f.ref != ref_ && f.ref != exitRef_) continue;
+      if (!dayFill(f)) continue;
       net[f.share.conId] += f.side == "BOT" ? f.shares : -f.shares;
       shares[f.share.conId] = f.share;
       (f.side == "BOT" ? in : out)[f.share.conId] += f.shares * f.price;
