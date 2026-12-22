@@ -18,7 +18,10 @@
 //   intraday    the day's 5-minute bars, 30 minutes to 6 hours after the report
 // The last half-hour (bridge/late.hpp; a market with "late" on, US at 15:30, AUTO_US_LATE):
 //   late-enter  its time to 10 minutes after (up to 3 tries, 2 minutes apart): the day's picks placed at market
-//   late-cover  1 to 18 minutes after it, every 2 minutes: the closing-auction orders (NYSE takes them until 15:50)
+//   late-cover  1 to 18 minutes after it, every 2 minutes: the stops and take-profits, the closing-auction orders (NYSE
+//               takes them until 15:50)
+//   late-final  19 minutes after it (15:49): the stops and take-profits cancelled, the closing-auction orders matched
+//               to what is left, before the auction takes no cancel
 //   late-close  22 to 28 minutes after it: anything no closing-auction order closes, closed at market
 //   late-after  35 minutes to 4.5 hours after it: the day's result; anything still held noted for the next open
 //   late-left   from the next session's open to 5 minutes before its time: the last session's leftovers closed
@@ -184,7 +187,7 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
   if (!L.empty() && up && w.session) {
     const auto& o = marketOpen().at(m);
     const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute);
-    const auto lateRunning = [&] { return running("late-enter") || running("late-cover") || running("late-close") || running("late-left"); };
+    const auto lateRunning = [&] { return running("late-enter") || running("late-cover") || running("late-final") || running("late-close") || running("late-left"); };
     // tried at all (done, or a try that failed after placing some): its positions always covered and closed
     const auto le = w.attempts.find("late-enter");
     const bool entered = isDone("late-enter") || (le != w.attempts.end() && le->second.count > 0);
@@ -193,6 +196,8 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
     if (w.lateLeft && between(at(m, opens, w.now, 1), leftEnd) && !isDone("late-left") && !lateRunning() && mayTry(w, "late-left", 10, 0)) out.push_back("late-left");
     if (full && between(at(m, L, w.now), at(m, L, w.now, 10)) && !isDone("late-enter") && !lateRunning() && w.buysOn && mayTry(w, "late-enter", 2, 3)) out.push_back("late-enter");
     if (full && entered && between(at(m, L, w.now, 1), at(m, L, w.now, 18)) && !lateRunning() && mayTry(w, "late-cover", 2, 0)) out.push_back("late-cover");
+    if (full && entered && between(at(m, L, w.now, 19), at(m, L, w.now, 20)) && !isDone("late-final") && !lateRunning() && mayTry(w, "late-final", 1, 3))
+      out.push_back("late-final");
     if (full && entered && between(at(m, L, w.now, 22), at(m, L, w.now, 28)) && !isDone("late-close") && !lateRunning() && mayTry(w, "late-close", 1, 3))
       out.push_back("late-close");
     if (full && between(at(m, L, w.now, 35), at(m, L, w.now, 270)) && !isDone("late-after") && !lateRunning() && mayTry(w, "late-after", 10, 0))

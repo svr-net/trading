@@ -142,6 +142,64 @@ int main() {
     l2.run("left");
     expect(!l2.hasLeft(), "bought back: nothing left");
   }
+  {  // every position under its learnt stop and take-profit until 15:49 (distances in its own spread, from what it paid)
+    test::FakeBroker ib4;
+    ib4.shorts = true;
+    ib4.quoteOf = ib.quoteOf;
+    const auto p4 = dir / "late4.json";
+    ojson f = signalFile("2026-12-18");
+    f["stopSd"] = 2, f["takeSd"] = 3;
+    for (auto& x : f["shares"]) x["sd"] = 0.01;
+    Late(ib4, "US", day, p4).run("enter", f, {}, true);
+    for (auto& t : ib4.trades)
+      if (t->order.ref == "ofm-USL-" + day) ib4.fill(t.get(), t->order.qty, ib4.quoteOf[t->share.symbol]["last"]);
+    Late l(ib4, "US", day, p4);
+    const std::string s = l.run("cover");
+    std::map<std::string, std::string> lim;
+    std::map<std::string, std::set<std::string>> groups;
+    for (const auto& t : ib4.trades)
+      if (t->order.ref == "ofm-USL-" + day + "-xL" || t->order.ref == "ofm-USL-" + day + "-xT") {
+        lim[t->share.symbol] += t->order.action + " " + std::to_string(int(t->order.qty)) + " " + t->order.type + " " + g(t->order.type == "STP" ? t->order.aux : t->order.limit) + " " + t->order.tif + ";";
+        groups[t->share.symbol].insert(t->order.ocaGroup);
+      }
+    // AAA bought at 95: stop 95 x (1 - 2 x 1%) = 93.1 down to 93, take-profit 95 x 1.03 = 97.85 up to 98; BBB sold short at
+    // 105: stop 107.1 up to 107.5 (a buy back), take-profit 101.85 down to 101.5
+    expect(lim["AAA"] == "SELL 52 STP 93 DAY;SELL 52 LMT 98 DAY;" && lim["BBB"] == "BUY 47 STP 107.5 DAY;BUY 47 LMT 101.5 DAY;" && lim["DDD"] == "SELL 55 STP 88 DAY;SELL 55 LMT 93 DAY;" &&
+               lim["EEE"] == "BUY 45 STP 112.5 DAY;BUY 45 LMT 106.5 DAY;" && groups["AAA"].size() == 1 && groups["BBB"].size() == 1 && *groups["AAA"].begin() != *groups["BBB"].begin() &&
+               s.find("4 stops placed, 4 closing-auction orders placed") != std::string::npos,
+           "each position's stop and take-profit from what it paid, one OCA group each, a short's bought back; and its closing-auction order (" + s + ")");
+    const ojson dk = Late::desk(l.state(), day);
+    expect(dk["AAA"]["guarded"] == true && dk["AAA"]["bracketStop"] == 93 && dk["BBB"]["bracketTake"] == 101.5, "the limits on the desk's rows: " + dk["AAA"].dump());
+    const ojson rows = steps::state(ib4, "US", "", 10000, day, ojson::object(), dk);
+    ojson by = ojson::object();
+    for (const auto& r : rows["held"]) by[r["ticker"].get<std::string>()] = r;
+    expect(by["BBB"]["status"] == "stop and take-profit working; last half-hour, short: bought back in today's closing auction" && by["BBB"]["protected"] == true,
+           "a short position's buy-back stop and take-profit seen working on the desk: " + by["BBB"].dump());
+    // AAA's stop fills (its take-profit cancelled with it): its closing-auction order would sell what is no longer held
+    for (auto& t : ib4.trades)
+      if (t->share.symbol == "AAA" && t->order.ref == "ofm-USL-" + day + "-xL") ib4.fill(t.get(), 52, 93);
+      else if (t->share.symbol == "AAA" && t->order.ref == "ofm-USL-" + day + "-xT") t->status = "Cancelled";
+    const std::string s2 = Late(ib4, "US", day, p4).run("cover");
+    const auto liveMoc = [&](const std::string& sym) {
+      return ib4.where([&](const test::FakeBroker::T& t) { return t.share.symbol == sym && t.order.ref == "ofm-USL-" + day + "-x" && t.status != "Cancelled"; }).size();
+    };
+    expect(liveMoc("AAA") == 0 && liveMoc("BBB") == 1 && s2.find("0 stops placed, 0 closing-auction orders placed") != std::string::npos,
+           "stopped out: its closing-auction order cancelled (nothing sold twice), the others untouched (" + s2 + ")");
+    // 15:49: the limits cancelled before the auction takes no cancel; the auction closes what is left
+    Late l3(ib4, "US", day, p4);
+    const std::string s3 = l3.run("final");
+    const auto working = ib4.where([&](const test::FakeBroker::T& t) {
+      return (t.order.ref == "ofm-USL-" + day + "-xL" || t.order.ref == "ofm-USL-" + day + "-xT") && t.status != "Cancelled" && t.status != "Filled";
+    });
+    expect(working.empty() && s3.find("6 stop and take-profit orders cancelled, 0 closing-auction orders placed") != std::string::npos && Late::desk(l3.state(), day)["BBB"]["guarded"] == false,
+           "15:49: the stops and take-profits cancelled, the closing auction left to close the rest (" + s3 + ")");
+    for (auto& t : ib4.trades)
+      if (t->order.ref == "ofm-USL-" + day + "-x" && t->status != "Cancelled") ib4.fill(t.get(), t->order.qty, ib4.quoteOf[t->share.symbol]["last"]);
+    Late l5(ib4, "US", day, p4);
+    const std::string s5 = l5.run("after");
+    expect(std::fabs(l5.state()["result"]["made"].get<double>() - 52 * (93.0 - 95)) < 1e-9 && l5.state()["result"]["closed"] == 4,
+           "the day's result counts the stop-out (AAA 52 x -2), the rest flat at their prices: " + s5);
+  }
   {  // no fresh file, no buys, too few quotes: nothing placed
     test::FakeBroker ib2;
     ib2.quoteOf = ib.quoteOf;
@@ -176,6 +234,8 @@ int main() {
     expect(first("late-enter") == "15:30" && starts["late-enter"].size() == 1, "15:30: the picks placed, once (" + first("late-enter") + ")");
     expect(first("late-cover") == "15:31" && starts["late-cover"].size() >= 8 && starts["late-cover"].back() <= "15:48",
            "15:31 to 15:48: the closing-auction orders every 2 minutes (" + std::to_string(starts["late-cover"].size()) + ", the last " + starts["late-cover"].back() + ")");
+    expect(first("late-final") == "15:49" && starts["late-final"].size() == 1 && starts["late-cover"].back() < "15:49",
+           "15:49, after the last cover: the stops and take-profits cancelled, once, before the closing auction takes no cancel");
     expect(first("late-close") == "15:52" && first("late-after") == "16:05" && starts["late-left"].empty(), "15:52 at market what is left open; 16:05 the result; no leftover: no next-open step");
     sch::World w2 = w;
     w2.done.clear(), w2.attempts.clear(), w2.lateLeft = true;

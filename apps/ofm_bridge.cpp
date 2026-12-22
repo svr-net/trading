@@ -897,7 +897,7 @@ class Bridge {
     sch::World w;
     w.now = floor<seconds>(clockNow());
     const std::string d = today(m);
-    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "late-enter", "late-close", "late-after", "late-left",
+    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "late-enter", "late-final", "late-close", "late-after", "late-left",
                           "mom-enter", "mom-close", "mom-after", "mom-left"})
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
@@ -965,7 +965,7 @@ class Bridge {
       else if (s == "hold-protect") job(m, s, [this, m] { return protectHolds(m); }, false);
       else if (s == "flat") job(m, s, [this, m] { return flatCheck(m); }, false);
       else if (s == "report") job(m, s, [this, m] { return report(m); }, true);
-      else if (s == "late-enter" || s == "late-close" || s == "late-after" || s == "late-left") job(m, s, [this, m, s] { return lateAction(m, s.substr(5)); }, true);
+      else if (s == "late-enter" || s == "late-final" || s == "late-close" || s == "late-after" || s == "late-left") job(m, s, [this, m, s] { return lateAction(m, s.substr(5)); }, true);
       else if (s == "late-cover") job(m, s, [this, m] { return lateAction(m, "cover"); }, false);
       else if (s == "mom-enter" || s == "mom-close" || s == "mom-after" || s == "mom-left") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, true);
       else if (s == "mom-cover" || s == "mom-fills" || s == "mom-guard") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, false);

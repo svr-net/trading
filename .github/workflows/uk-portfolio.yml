@@ -142,7 +142,7 @@ jobs:
       # last 40 sessions from its 5-minute bars, the bridge's input at 15:30 (orders/US-late.json in the store; main only).
       - name: The last half-hour's signal (US)
         if: ${{ matrix.market == 'US' && github.ref == 'refs/heads/main' }}
-        run: ofm ofm_scan late --market US --intraday data/intraday --out data/eoddata/orders/US-late.json | tee -a "$GITHUB_STEP_SUMMARY"
+        run: ofm ofm_scan late --market US --intraday data/intraday --out data/eoddata/orders/US-late.json --spreads data/eoddata/spreads/US | tee -a "$GITHUB_STEP_SUMMARY"
       # Weekly momentum (include/scan/momentum.hpp, include/bridge/momentum.hpp): every US share ranked by its gain from
       # 126 to 21 sessions back on the daily bars, the bridge's input on the week's first session at 10:00
       # (orders/US-momentum.json in the store; main only).
