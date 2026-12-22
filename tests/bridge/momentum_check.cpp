@@ -266,6 +266,31 @@ int main() {
     expect(std::fabs(mo.state()["result"]["made"].get<double>() - (-1000.0 + 160 + 1000)) < 1e-9 && mo.state()["result"]["closed"] == 3,
            "the week's result counts the midweek stop-out with the closing sales: " + s);
   }
+  {  // the learnt stop measured from the price paid too (it is learnt from the price now): a pick already further under the
+     // price paid than its learnt stop distance sold at market; one less far has its stop raised to that distance
+    test::FakeBroker ibP;
+    ibP.quoteOf = ib.quoteOf;
+    const auto pP = dir / "mP.json";
+    const std::string refP = "ofm-USM-2027-01-04";
+    Momentum(ibP, "US", "2027-01-04", pP).run("enter", ranking("2026-12-31"), {}, true);
+    for (auto& t : ibP.trades) ibP.fill(t.get(), t->order.qty, ibP.quoteOf[t->share.symbol]["last"]);
+    Momentum(ibP, "US", "2027-01-04", pP).run("fills");
+    // paid: AAA 100, BBB 50, SPY 600; AAA now 90 with a stop learnt 2.2% under it (97.78 from 100: past it), BBB now 49
+    // with a stop 6.1% under it (46.94 from 50), SPY's stop under the price now nearer than from the price paid
+    const ojson lv = {{"AAA", {{"take", 120}, {"stop", 88}, {"close", 90}}}, {"BBB", {{"take", 60}, {"stop", 46}, {"close", 49}}}, {"SPY", {{"take", 640}, {"stop", 590}, {"close", 610}}}};
+    Momentum mo(ibP, "US", "2027-01-05", pP);
+    const std::string s = mo.run("guard", lv);
+    std::map<std::string, std::string> got;
+    for (const auto* t : ibP.where([](const test::FakeBroker::T& t) { return t.order.action == "SELL" && t.status != "Cancelled"; }))
+      got[t->share.symbol] += t->order.type + " " + g(t->order.type == "STP" ? t->order.aux : t->order.limit) + " " + t->order.ref.substr(refP.size()) + ";";
+    expect(got["AAA"] == "MKT 0 -x;" && got["BBB"] == "STP 46.5 -xL;LMT 60 -xT;" && got["SPY"] == "STP 590 -xL;LMT 640 -xT;" &&
+               s.find("1 sold past its stop from the price paid") != std::string::npos,
+           "AAA, 10% under the price paid with its stop learnt 2.2% under the price now, sold at market; BBB's stop at 6.1% under the price paid (46.94), not "
+           "8% (rounded down to its tick: 46.5); SPY's learnt stop kept, above that distance from the price paid (" + s + ")");
+    Momentum(ibP, "US", "2027-01-05", pP).run("guard", lv);
+    expect(ibP.where([](const test::FakeBroker::T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.status != "Cancelled"; }).size() == 1,
+           "the next check: AAA's sale at market still working, nothing more placed for it");
+  }
   {  // no fresh ranking, buys off, the multi-day book's shares
     test::FakeBroker ib3;
     ib3.quoteOf = ib.quoteOf;

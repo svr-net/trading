@@ -280,20 +280,40 @@ class Momentum {
   }
 
   // Each held pick's take-profit and stop at IBKR at its levels learnt by the 5-minute rescan (`levels`: symbol -> take,
-  // stop, in IBKR's prices): placed once learnt, as one OCA group good till cancelled (a held position's protection
-  // works overnight too); the take-profit at each newly learnt level, the stop only ever up (never loosened); a bracket
-  // for another quantity than held placed again whole.
+  // stop and the price they were learnt from, in IBKR's prices): placed once learnt, as one OCA group good till
+  // cancelled (a held position's protection works overnight too); the take-profit at each newly learnt level, the stop
+  // only ever up (never loosened); a bracket for another quantity than held placed again whole. The stop is learnt from
+  // the price now, so it is measured from the price paid too: never further under it than the learnt distance, and a
+  // pick already that far under (a loss taken before its limits were learnt, or a gap) sold at market now.
   std::string guard(const ojson& levels) {
     recordSales();
     const auto h = held();
     const auto open = ib_.openOrders();
-    int placed = 0, moved = 0, bare = 0;
+    const auto selling = working();
+    int placed = 0, moved = 0, bare = 0, sold = 0;
     for (const auto& [id, sq] : h) {
       const Share& s = sq.first;
       const double qty = sq.second;
       const std::string sym = s.symbol;
+      if (selling.count(id) && selling.at(id) >= qty - 1e-9) continue;  // being sold already, at market
       const ojson lv = levels.is_object() && levels.contains(sym) ? levels[sym] : ojson();
-      const double wantStop = n(lv, "stop"), wantTake = n(lv, "take");
+      double wantStop = n(lv, "stop");
+      const double wantTake = n(lv, "take"), at = n(lv, "close");
+      ojson& p = st_["picks"][sym];
+      const double paid = n(p, "filled") > 0 ? n(p, "value") / n(p, "filled") : 0.0;
+      if (wantStop > 0 && at > 0 && paid > 0) {
+        const double fromPaid = paid * wantStop / at;
+        if (at <= fromPaid) {
+          for (const auto& o : open)
+            if (o.share.conId == id && (o.ref == stopRef_ || o.ref == takeRef_) && !o.dead() && o.status != "Filled") ib_.cancel(o.orderId);
+          ib_.sleep(1);
+          lines_.push_back(sym + ": " + g(100 * (at / paid - 1)) + "% from the price paid, past its learnt stop measured from there (" + g(fromPaid) +
+                           "): " + sellOne(s, qty, true));
+          ++sold;
+          continue;
+        }
+        wantStop = std::max(wantStop, fromPaid);
+      }
       const Ord* stop = nullptr;
       const Ord* take = nullptr;
       for (const auto& o : open)
@@ -309,7 +329,6 @@ class Momentum {
         stop = take = nullptr;
         ib_.sleep(1);
       }
-      ojson& p = st_["picks"][sym];
       if (!stop && !(wantStop > 0)) {
         lines_.push_back(sym + ": NO STOP yet: the 5-minute rescan has not learnt its levels");
         ++bare;
@@ -356,7 +375,7 @@ class Momentum {
       }
     }
     return std::to_string(h.size()) + " held: " + std::to_string(placed) + " take-profit and stop placed, " + std::to_string(moved) + " level" + (moved == 1 ? "" : "s") +
-           " moved" + (bare ? ", " + std::to_string(bare) + " with NO STOP" : "");
+           " moved" + (sold ? ", " + std::to_string(sold) + " sold past its stop from the price paid" : "") + (bare ? ", " + std::to_string(bare) + " with NO STOP" : "");
   }
   // The take-profits and stops cancelled (before the week's closing sale: nothing sold twice); how many.
   int cancelBracket() {
