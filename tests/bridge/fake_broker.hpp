@@ -160,6 +160,7 @@ class FakeBroker : public Broker {
   double openToday(const Share& s) override { return opens.count(s.symbol) ? opens[s.symbol] : NAN; }
   std::vector<int> barsAsked;
   std::vector<std::array<double, 3>> modified;
+  bool modifyRefused = false;  // an order this connection cannot change (IBKR: placed under another client id)
   std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes) override {
     barsAsked.push_back(minutes);
     const auto& m = minutes == 1 ? bars1 : bars5;
@@ -167,6 +168,7 @@ class FakeBroker : public Broker {
     return it == m.end() ? std::vector<std::array<double, 4>>{} : it->second;
   }
   bool modify(const Ord& w, double limit, double aux) override {
+    if (modifyRefused) return false;
     for (auto& t : trades)
       if (t->id == w.orderId) {
         if (limit != 0) t->order.limit = limit;

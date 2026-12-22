@@ -119,7 +119,10 @@ struct Ib::Impl : public DefaultEWrapper {
   std::map<int, std::map<int, double>> quotes;  // a stream's fields by IBKR's tick type
   std::map<int, int> dataTypes;
   std::map<int, std::pair<::Contract, ::Order>> sent;  // a top-level order's contract and order, for a re-place on 103
-  std::map<int, std::pair<::Contract, ::Order>> placed;  // every order this connection placed, to change it in place
+  // every order this connection placed, and every one of its client id IBKR lists open (placed by an earlier run of
+  // the same step: each step connects anew), to change it in place
+  std::map<int, std::pair<::Contract, ::Order>> placed;
+  int clientId = -1;
   std::map<std::string, std::string> acct;
   std::vector<std::string> notesList;
   std::vector<std::string> accountList;
@@ -289,6 +292,10 @@ struct Ib::Impl : public DefaultEWrapper {
       std::lock_guard<std::mutex> g(l->m);
       if (l->permId == 0) l->permId = o.permId;
     }
+    if (o.clientId == clientId) {  // this client id's own: changeable in place (only these: another's id is not ours)
+      std::lock_guard<std::mutex> g(mapsM);
+      placed.try_emplace(int(orderId), c, o);
+    }
     if (auto r = current(openReq)) {
       std::lock_guard<std::mutex> l(r->m);
       r->ords.push_back(ordOf(c, o, &st));
@@ -395,6 +402,7 @@ std::unique_ptr<Ib> Ib::connect(int clientId) {
 void Ib::open(const std::string& host, int port, int clientId) {
   auto& m = *impl_;
   if (!m.client.eConnect(host.c_str(), port, clientId)) throw std::runtime_error("IB Gateway did not accept the API connection at " + host + ":" + std::to_string(port));
+  m.clientId = clientId;
   m.reader = std::make_unique<EReader>(&m.client, &m.signal);
   m.reader->start();
   m.pump = std::thread([&m] {

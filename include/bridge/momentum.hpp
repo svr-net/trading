@@ -290,7 +290,7 @@ class Momentum {
     const auto h = held();
     const auto open = ib_.openOrders();
     const auto selling = working();
-    int placed = 0, moved = 0, bare = 0, sold = 0;
+    int placed = 0, moved = 0, stuck = 0, bare = 0, sold = 0;
     for (const auto& [id, sq] : h) {
       const Share& s = sq.first;
       const double qty = sq.second;
@@ -357,10 +357,14 @@ class Momentum {
         continue;
       }
       p["stop"] = stop->aux;
-      if (sl > stop->aux + 1e-9 && ib_.modify(*stop, 0, sl)) {
-        lines_.push_back(sym + ": its stop " + g(stop->aux) + " -> " + g(sl) + " (the rescan's)");
-        p["stop"] = sl, ++moved;
-      }
+      const auto moveTo = [&](const Ord& o, double limit, double aux, const char* what) {
+        const bool ok = ib_.modify(o, limit, aux);
+        lines_.push_back(sym + ": its " + what + " " + g(aux > 0 ? o.aux : o.limit) + " -> " + g(aux > 0 ? aux : limit) +
+                         (ok ? " (the rescan's)" : " NOT moved: IBKR's order not changeable from this connection"));
+        ok ? ++moved : ++stuck;
+        return ok;
+      };
+      if (sl > stop->aux + 1e-9 && moveTo(*stop, 0, sl, "stop")) p["stop"] = sl;
       if (!(tk > 0)) continue;
       if (!take) {
         const Fate ft = ib_.fate(ib_.place(c, NewOrder::of("SELL", "LMT", qty, tk, 0, takeRef_, "GTC").oca(stop->ocaGroup)), 5);
@@ -369,13 +373,11 @@ class Momentum {
         continue;
       }
       p["take"] = take->limit;
-      if (std::fabs(tk - take->limit) > 1e-9 && ib_.modify(*take, tk, 0)) {
-        lines_.push_back(sym + ": its take-profit " + g(take->limit) + " -> " + g(tk) + " (the rescan's)");
-        p["take"] = tk, ++moved;
-      }
+      if (std::fabs(tk - take->limit) > 1e-9 && moveTo(*take, tk, 0, "take-profit")) p["take"] = tk;
     }
     return std::to_string(h.size()) + " held: " + std::to_string(placed) + " take-profit and stop placed, " + std::to_string(moved) + " level" + (moved == 1 ? "" : "s") +
-           " moved" + (sold ? ", " + std::to_string(sold) + " sold past its stop from the price paid" : "") + (bare ? ", " + std::to_string(bare) + " with NO STOP" : "");
+           " moved" + (stuck ? ", " + std::to_string(stuck) + " NOT moved" : "") + (sold ? ", " + std::to_string(sold) + " sold past its stop from the price paid" : "") +
+           (bare ? ", " + std::to_string(bare) + " with NO STOP" : "");
   }
   // The take-profits and stops cancelled (before the week's closing sale: nothing sold twice); how many.
   int cancelBracket() {
