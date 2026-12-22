@@ -92,6 +92,7 @@ struct Done {
   bool ok;
   std::string summary;
   bool active = true;  // an outcome (orders placed, a trade, a stop set) or a failure; false: nothing to do this time
+  std::vector<std::string> lines = {};  // what it did, share by share (IBKR's answers): the market's day log
 };
 
 // --- the bridge's state ------------------------------------------------------------------------------------------
@@ -123,6 +124,20 @@ class Bridge {
   // the day's done marks: files (history/state/<day>/<MARKET>-<step>), kept with the state in the store
   fs::path mark(const std::string& m, const std::string& step) const { return history / "state" / sch::day(m, floor<seconds>(clockNow())) / (m + "-" + step); }
   bool isDone(const std::string& m, const std::string& step) const { return fs::exists(mark(m, step)); }
+  // A step's lines (each order and IBKR's answer) appended to the market's day log, state/<day>/<MARKET>-log: kept in the
+  // store with the day's marks, 7 days (22 Dec: the last half-hour's and momentum's lines were dropped, only their
+  // summaries kept, and a day's closing-auction orders that never worked could not be traced).
+  void dayLog(const std::string& m, const std::string& step, const std::vector<std::string>& lines) {
+    if (lines.empty()) return;
+    const fs::path f = mark(m, "log");
+    std::error_code ec;
+    fs::create_directories(f.parent_path(), ec);
+    std::ofstream o(f, std::ios::app);
+    const std::string at = std::format("{:%T}", floor<seconds>(clockNow()));
+    for (const auto& l : lines) o << at << " " << step << ": " << l << "\n";
+    o.flush();
+    mirror.changed();
+  }
   void markDone(const std::string& m, const std::string& step) {
     std::error_code ec;
     fs::create_directories(mark(m, step).parent_path(), ec);
@@ -471,7 +486,7 @@ class Bridge {
       }
       mirror.changed();
       const auto lines = r.value("lines", std::vector<std::string>{});
-      return {true, r.value("last", std::string()), !lines.empty()};
+      return {true, r.value("last", std::string()), !lines.empty(), lines};
     });
   }
   // --- weekly momentum (bridge/momentum.hpp): its own references, state (momentum-<MARKET>.json) and IBKR connection
@@ -508,13 +523,13 @@ class Bridge {
       }
       mirror.changed();
       const auto lines = r.value("lines", std::vector<std::string>{});
-      return {true, r.value("last", std::string()), !lines.empty()};
+      return {true, r.value("last", std::string()), !lines.empty(), lines};
     });
   }
   Done holdsAction(const std::string& m, const std::string& action) {
     return step([&]() -> Done {
       const auto r = holds(m, action, ojson());
-      return {r.code == 0, r.last, !r.lines.empty()};
+      return {r.code == 0, r.last, !r.lines.empty(), r.lines};
     });
   }
   steps::Result leftovers(const std::string& m, const std::vector<std::string>& tickers, bool check) {
@@ -884,6 +899,7 @@ class Bridge {
       } catch (const std::exception& e) {
         d = {false, e.what()};
       }
+      dayLog(m, stepName, d.lines);
       if (d.ok && doneOnOk) markDone(m, stepName);
       // a step that gave way to another market's fetch (tried again later) is not an outcome: not on the desk
       // the data's steps (bars, 5-minute bars, spreads) are no trading outcome: on the desk's Activity only when failed

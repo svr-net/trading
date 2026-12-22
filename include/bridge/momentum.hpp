@@ -274,7 +274,7 @@ class Momentum {
   std::string sellOne(const Share& s, double qty, bool atMarket) {
     const Share c = ib_.exitShare(s);
     if (!c.valid()) return s.symbol + ": not found at IBKR, NOT SOLD";
-    const int id = ib_.place(c, NewOrder::of("SELL", atMarket ? "MKT" : "MOC", qty, 0, 0, exitRef_, "DAY"));
+    const int id = ib_.place(atMarket ? c : c.auctionRoute(), NewOrder::of("SELL", atMarket ? "MKT" : "MOC", qty, 0, 0, exitRef_, "DAY"));
     const Fate f = ib_.fate(id, atMarket ? 15 : 5);
     return c.symbol + ": sell " + g(qty) + (atMarket ? " at market" : " in the closing auction") + ": " + f.fate + said(f.messages);
   }
