@@ -53,7 +53,8 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
       # The store: everything the scans read and keep (IBKR's daily and 5-minute bars, the series, the learn cache),
       # in the private repository svr-net/eod, at data/eoddata, read and written through libgit2 (ofm_eod sync and
-      # push). Nothing is cached anywhere else. EOD_TOKEN: a token with read and write access to svr-net/eod.
+      # push). Only the replays' check learning is kept elsewhere (below: derived, made again when lost). EOD_TOKEN: a
+      # token with read and write access to svr-net/eod.
       - name: Bring the store up to date (svr-net/eod, libgit2)
         env:
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
@@ -109,11 +110,21 @@ jobs:
       # The engine (apps/ofm_strategy): each market's model (no strategy, no filter; config/markets.json's parameters),
       # backtested after the broker's costs; the scan (apps/ofm_scan) runs it for the budget, splits the account's money and
       # replays the trades on their real 5-minute bars. Results only.
+      # The replays' 5-minute checks each learn their trades from their own minute, a session a file: kept from night to
+      # night in the Actions cache (derived, made again when lost; the US's about 90 MB a setting, too big for the store),
+      # so each night's replays learn only the new session's checks, not their whole year's again.
+      - name: The replays' check learning from the nights before
+        uses: actions/cache/restore@v4
+        with:
+          path: checks-cache
+          key: checks-${{ matrix.market }}-${{ github.run_id }}
+          restore-keys: checks-${{ matrix.market }}-
       - name: The model and the daily trades (results only)
         env:
           # The learn cache: each trade's learnt buy and bracket from the evenings before, under the fingerprint of all it
           # is learnt from, so a scan learns only its new day; kept in the store (learn-cache/<MARKET>, pushed below).
           OFM_LEARN_CACHE: data/eoddata/learn-cache/${{ matrix.market }}
+          OFM_CHECKS_CACHE: checks-cache
         run: |
           set -o pipefail
           mkdir -p report "$OFM_LEARN_CACHE"
@@ -138,6 +149,12 @@ jobs:
           find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; rm -f "$OFM_LEARN_CACHE/.run-start"  # configurations no longer run
           echo "learn cache: $(ls "$OFM_LEARN_CACHE" | grep -c '\.bin$') files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
           { echo '```'; cat report/ofm.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: The replays' check learning kept for the next night
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@v4
+        with:
+          path: checks-cache
+          key: checks-${{ matrix.market }}-${{ github.run_id }}
       # The US last half-hour (include/scan/late.hpp, include/bridge/late.hpp): each share's mean last half-hour over its
       # last 40 sessions from its 5-minute bars, the bridge's input at 15:30 (orders/US-late.json in the store; main only).
       - name: The last half-hour's signal (US)

@@ -61,4 +61,11 @@ jq -e --arg h "$(echo $held)" '($h | split(" ")) as $held
        | all(.orders[]; (.ticker as $t | $held | index($t)) as $i | if $i then .held == true and .bracketStop == null and .bracketTake == null and .expected > 0 and .days <= 2 and .limit == null else .held != true end)
        and ([.orders[] | select(.held == true)] | length) > 0' "$W/rescan.json" > /dev/null \
   || { echo "FAIL: the rescan's held shares: one bought, kept with a new bracket or without a gain, or none kept"; jq -c '.orders[] | {ticker, held, limit, bracketStop, expected, days}' "$W/rescan.json"; exit 1; }
+# the checks' learning kept a session a file (OFM_CHECKS_CACHE, the scan's replays from night to night): the same check
+# run again reads every trade back and makes the same orders
+for r in 1 2; do
+  OFM_LEARN_CACHE="$W/lc" OFM_CHECKS_CACHE="$W/cc" "$BIN" --csv "$W/full.csv" --costs US $LIVE --rescan "$W/rescan.txt" --orders "$W/cc$r.json" > "$W/cc$r.out" || { echo "FAIL: the rescan with its learning kept did not run"; exit 1; }
+done
+{ grep -q "learning: [1-9][0-9]* read back from the learn cache, 0 learnt" "$W/cc2.out" && cmp -s "$W/cc1.json" "$W/cc2.json" && cmp -s "$W/rescan.json" "$W/cc1.json"; } \
+  || { echo "FAIL: the checks' learning kept: not read back, or other orders"; grep -h "learning" "$W/cc1.out" "$W/cc2.out"; exit 1; }
 echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop; the watchlist ($(jq '.watch | length' "$W/$first.orders") shares) each with a stop and a gain after costs, none of the orders; the rescan holds $(jq '[.orders[] | select(.held == true)] | length' "$W/rescan.json") of 3 held shares on from now"

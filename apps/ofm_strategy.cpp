@@ -811,7 +811,7 @@ int main(int argc, char** argv) {
   // the day before only by what that day added (and the days that left the window): the store keeps only what is new,
   // not the whole file again in another order (the map's, before: 5.5 MB in the UK, 44 MB in the US, every scan)
   std::vector<std::uint64_t> lcOrder;
-  std::string lcPath;
+  std::string lcPath, checksPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
     const std::string ver = "tradelv-17";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs; 16: at the order size's power of two; 17: a buy during the day fills only on the value traded under its limit
@@ -824,8 +824,12 @@ int main(int argc, char** argv) {
     std::snprintf(hx, sizeof hx, "%016llx", static_cast<unsigned long long>(lcGlobal));
     lcPath = std::string(lcDir) + "/tradelv-" + hx + ".bin";
     // a 5-minute check reads none of it: it learns only the session so far, a day the cache cannot hold (the UK's
-    // check: its 7 trades learnt, 0 read back), and loading the cache's 68,000 entries took most of the check's time
-    if (std::FILE* f = rescan ? nullptr : std::fopen(lcPath.c_str(), "rb")) {
+    // check: its 7 trades learnt, 0 read back), and loading the cache's 68,000 entries took most of the check's time.
+    // Its own learning is kept a session a file instead (OFM_CHECKS_CACHE, a folder: the scan's replays keep it from
+    // night to night): the next night's replays of the session learn the same trades again, each from its minute, so
+    // with it a night learns only its new session's checks (the scan's replays: their whole year's, every night, before)
+    if (const char* cc = std::getenv("OFM_CHECKS_CACHE"); rescan && cc && *cc) checksPath = std::string(cc) + "/" + hx + "/" + d.days[T - 1] + ".bin";
+    if (std::FILE* f = std::fopen((rescan ? checksPath : lcPath).c_str(), "rb")) {
       std::uint64_t ck;
       std::array<double, 9> cv;
       while (std::fread(&ck, sizeof ck, 1, f) == 1 && std::fread(cv.data(), sizeof(double), 9, f) == 9)
@@ -940,6 +944,7 @@ int main(int argc, char** argv) {
     // or at a limit from it), its rest of the session the trade's first; today's rest unknown, the last session known
     // is yesterday's
     const bool splitOn = !splitV.empty() && t + 1 == T && splitHas[i];  // a share without 5-minute history: the evening's
+    if (splitOn && !dayEntryOk && !holdFrom) return out;  // dayentry 0: a check buys nothing (below), so learns no buy
     const std::size_t tEnd = splitOn ? t - 1 : t;
     // the grid's sums, one per (mode, limit, holding period, take, stop), each over the replayed days in turn; the days
     // filled, one per (mode, limit, holding period): the same for every bracket. y: a day's results, q: their squares.
@@ -2126,14 +2131,16 @@ int main(int argc, char** argv) {
   }
   // the learn cache: every trade learnt or read this run, for the next (a rescan leaves it as the evening wrote it; a
   // run that learnt and read nothing leaves it too: its empty file over the budget run's wiped the UK's, 18 Dec) (a
-  // temporary file renamed: whole or not at all)
-  if (lcOn && !rescan && lcHits + lcMiss > 0) {
-    std::filesystem::create_directories(lcDir);
-    const std::string tmp = lcPath + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  // temporary file renamed: whole or not at all). A check's: its session's file with what it learnt added, the session's
+  // other checks' entries all kept (each check learns its own minute's trades).
+  const std::string& lcOut = rescan ? checksPath : lcPath;
+  if (lcOn && !lcOut.empty() && (rescan ? lcMiss > 0 : lcHits + lcMiss > 0)) {
+    std::filesystem::create_directories(std::filesystem::path(lcOut).parent_path());
+    const std::string tmp = lcOut + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     if (std::FILE* f = std::fopen(tmp.c_str(), "wb")) {
       bool ok = true;
       const auto put = [&](std::uint64_t ck) {
-        const auto& cv = lcNew.at(ck);
+        const auto& cv = lcNew.count(ck) ? lcNew.at(ck) : lcOld.at(ck);
         ok = ok && std::fwrite(&ck, sizeof ck, 1, f) == 1 && std::fwrite(cv.data(), sizeof(double), 9, f) == 9;
       };
       // the entries kept, in the file's order; then the ones this run added, in the keys' order (the same file for the
@@ -2143,13 +2150,13 @@ int main(int argc, char** argv) {
         if (!lcOld.count(kv.first)) added.push_back(kv.first);
       std::sort(added.begin(), added.end());
       for (const std::uint64_t ck : lcOrder)
-        if (lcNew.count(ck)) put(ck);
+        if (rescan || lcNew.count(ck)) put(ck);
       for (const std::uint64_t ck : added) put(ck);
       ok = std::fclose(f) == 0 && ok;
-      if (ok) std::filesystem::rename(tmp, lcPath);
+      if (ok) std::filesystem::rename(tmp, lcOut);
       else std::filesystem::remove(tmp);
     }
-    std::printf("strategy: the per-trade learning: %zu read back from the learn cache, %zu learnt (%s)\n", lcHits, lcMiss, lcPath.c_str());
+    std::printf("strategy: the per-trade learning: %zu read back from the learn cache, %zu learnt (%s)\n", lcHits, lcMiss, lcOut.c_str());
   }
   if (lcOn && !rescan) {  // this market's trades for the other markets' behaviour (a temporary file renamed: whole or not at all)
     std::filesystem::create_directories(lcDir);

@@ -907,6 +907,20 @@ std::vector<std::string> checksArgs(const std::vector<std::string>& engine, cons
   return a;
 }
 
+// The replays' check learning kept between nights (OFM_CHECKS_CACHE: <fingerprint>/<session>.bin, one file a session):
+// the sessions before `first`, which no replay reaches now, let go. The bytes kept and the files let go.
+std::pair<std::uintmax_t, std::size_t> pruneChecks(const fs::path& dir, const std::string& first) {
+  std::vector<fs::path> gone;
+  std::uintmax_t kept = 0;
+  for (const auto& e : fs::recursive_directory_iterator(dir)) {
+    if (!e.is_regular_file()) continue;
+    if (e.path().extension() == ".bin" && e.path().stem().string() < first) gone.push_back(e.path());
+    else kept += e.file_size();
+  }
+  for (const auto& p : gone) fs::remove(p);
+  return {kept, gone.size()};
+}
+
 // A market's learnt settings (its live.learn: {"dayentry": [0, 1], "learnsize": [1024, 2048, 4096]}): every combination of
 // their values, each its label ("dayentry=0,learnsize=2048") and its --param overrides (after the live params, so
 // they win); no learn: one, the live params alone. Not auctionpart (the fills every combination is judged by), at
@@ -1138,6 +1152,10 @@ int cmdRun(const std::vector<std::string>& args) {
       return engineBin;
     }();
     const char* lcDir = std::getenv("OFM_LEARN_CACHE");
+    // the checks' learning kept between nights (OFM_CHECKS_CACHE, a session a file): its path whole, as each check runs
+    // in its own folder
+    const char* checksDir = std::getenv("OFM_CHECKS_CACHE");
+    if (checksDir && *checksDir) setenv("OFM_CHECKS_CACHE", fs::absolute(checksDir).c_str(), 1), checksDir = std::getenv("OFM_CHECKS_CACHE");
     const std::size_t blocks = std::max(1u, std::thread::hardware_concurrency());
     // every combination's blocks queued, at most one a CPU thread at once (each replay holds the market's 5-minute bars:
     // the UK's about 0.5 GB; all six combinations' 24 blocks at once ran the US's 16 GB runner out of memory, 18 Dec)
@@ -1209,6 +1227,13 @@ int cmdRun(const std::vector<std::string>& args) {
       series[k] = withReplay(series[k], "data/budget/replay-" + K + ".csv", replayed[k]);
       std::cout << "budget:   " << cands[ci].label << (variants.size() > 1 ? "" : " trades") << ": the replay with the 5-minute checks (the bridge's own code, the engine's rescan every 5 minutes), "
                 << replayed[k] << " sessions, in " << blocks << " blocks (at most " << blocks << " replays at once)" << (lcDir ? "" : " (no learn cache: without the checks)") << "\n";
+    }
+    if (checksDir && *checksDir && fs::is_directory(checksDir)) {
+      std::string first = "9999";
+      for (std::size_t ci = 0; ci < cands.size(); ++ci)
+        if (!series[int(ci)].empty()) first = std::min(first, series[int(ci)].begin()->first);
+      const auto [kept, gone] = pruneChecks(checksDir, first);
+      std::cout << "budget:   the checks' learning kept for the next night: " << g(double(kept) / 1048576.0) << " MB (" << gone << " sessions before " << first << " let go)\n";
     }
   }
   // before a record (the first 60 days), the most trades with the market's first listed combination (each market's
@@ -2156,6 +2181,15 @@ int cmdTest() {
     const auto a = checksArgs({"ofm_strategy", "--backend", "threads", "--param", "hold=2", "--param", "groups=4"}, {"--costs", "UK", "--capital", "2683"});
     const std::vector<std::string> want{"--backend", "threads", "--param", "hold=2", "--param", "groups=4", "--costs", "UK", "--capital", "2683"};
     check(a == want, "the checks' arguments are not the evening's model");
+  }
+  {  // the replays' check learning: the sessions no replay reaches let go, every other file kept
+    const fs::path dir = fs::temp_directory_path() / ("ofm-checks-test-" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    for (const char* f : {"a/2026-01-30.bin", "a/2026-02-02.bin", "b/2026-03-02.bin"}) fs::create_directories((dir / f).parent_path()), writeFile((dir / f).string(), "12345678");
+    const auto [kept, gone] = pruneChecks(dir, "2026-02-02");
+    check(gone == 1 && kept == 16 && !fs::exists(dir / "a/2026-01-30.bin") && fs::exists(dir / "a/2026-02-02.bin") && fs::exists(dir / "b/2026-03-02.bin"),
+          "the checks' learning: a session before the replays not let go, or one they reach let go");
+    fs::remove_all(dir);
   }
   auto w = allocate(rec, 0.5, 0, 60, 250);
   double sum = 0, mx = 0;
