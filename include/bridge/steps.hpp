@@ -230,8 +230,9 @@ inline std::string isoNow() {
 
 // The state: the live state of the day's trades and the model's holdings (the desk's "Today at IBKR").
 // holdBook: the market's hold book (holds-<M>.json: its positions held under their bracket), for the desk's held rows;
-// otherBooks: the other books' shares by ticker (weekly momentum's, the last half-hour's: since, days, closes, qty, entry
-// and "exit", how each leaves), held rows beside the hold book's.
+// otherBooks: the other books' shares by ticker (weekly momentum's, the last half-hour's: since, days, closes, qty, entry,
+// "exit", how each leaves; "guarded" with bracketTake and bracketStop when its book keeps them working: weekly
+// momentum's), held rows beside the hold book's.
 inline ojson state(Broker& ib, const std::string& market, const std::string& tickers, double capital, const std::string& today,
                    const ojson& holdBook = ojson::object(), const ojson& otherBooks = ojson::object()) {
   // sref: the hold book's protective orders (any day's: a position's stop and take-profit, the safety net's stops)
@@ -401,23 +402,27 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     const auto inPx = [px](double v) { return px > 0 && v > 0 && std::fabs(std::log(v / (100 * px))) < std::fabs(std::log(v / px)) ? v / 100 : v; };
     const double entry = val(p, "entry") > 0 ? inPx(val(p, "entry")) : h->avgCost, take = inPx(val(p, "bracketTake")), stop = inPx(val(p, "bracketStop"));
     const long long days = std::max(1LL, (long long)val(p, "days")), closes = (long long)val(p, "closes");
-    // its protection as IBKR has it now: a stop and a take-profit working for it, or being sold
+    // its protection as IBKR has it now: a stop and a take-profit working for it (the hold book's, or weekly momentum's
+    // own: ofm-<M>M-<week>-xL and -xT), or being sold
     bool stopOn = false, takeOn = false;
-    for (const auto& [id, o] : orders) {
+    for (const auto& o : all) {
       std::string s = o.share.symbol;
       std::replace(s.begin(), s.end(), ' ', '.');
-      if (s != t || o.action != "SELL" || o.dead() || o.status == "Filled") continue;
+      if (s != t || o.action != "SELL" || o.dead() || o.status == "Filled" || !(ours(o.ref) || o.ref.rfind("ofm-" + market + "M-", 0) == 0)) continue;
       stopOn = stopOn || o.type == "STP" || o.type == "TRAIL", takeOn = takeOn || o.type == "LMT";
     }
-    // another book's share: protected by how its book sells it (no bracket); its sessions only when it counts them
-    const bool exiting = p.value("exiting", std::string()) == today, other = p.contains("exit") && p["exit"].is_string();
-    const std::string status = other ? p["exit"].get<std::string>() : exiting ? "being sold" : stopOn && takeOn ? "stop and take-profit working" : stopOn ? "stop working" : "NO STOP WORKING";
+    // another book's share: its book's exit, after its stop and take-profit when its book keeps them (guarded: weekly
+    // momentum's); one that keeps none (the last half-hour's, out by the close) protected by its exit; its sessions only
+    // when it counts them
+    const bool exiting = p.value("exiting", std::string()) == today, other = p.contains("exit") && p["exit"].is_string(), guarded = other && p.value("guarded", false);
+    const std::string protection = exiting ? "being sold" : stopOn && takeOn ? "stop and take-profit working" : stopOn ? "stop working" : "NO STOP WORKING";
+    const std::string status = guarded ? protection + "; " + p["exit"].get<std::string>() : other ? p["exit"].get<std::string>() : protection;
     held.push_back({{"ticker", t}, {"qty", val(p, "qty") > 0 ? std::min(val(p, "qty"), h->qty) : h->qty}, {"since", p.value("since", "")}, {"entry", fin(entry)}, {"price", px > 0 ? fin(px) : ojson()},
                     {"take", take > 0 ? fin(take) : ojson()}, {"stop", stop > 0 ? fin(stop) : ojson()},
                     {"takeRel", px > 0 && take > 0 ? fin(take / px - 1) : ojson()}, {"stopRel", px > 0 && stop > 0 ? fin(stop / px - 1) : ojson()},
                     {"session", other && !(val(p, "days") > 0) ? ojson() : ojson(std::to_string(std::min(closes + 1, days)) + " of " + std::to_string(days))},
                     {"open", h ? fin(h->unrealizedPnl) : ojson()}, {"ret", px > 0 && entry > 0 ? fin(h->qty < 0 ? 1 - px / entry : px / entry - 1) : ojson()},
-                    {"status", status}, {"protected", other || exiting || stopOn}, {"value", px > 0 ? fin(px * h->qty) : ojson()},
+                    {"status", status}, {"protected", (other && !guarded) || exiting || stopOn}, {"value", px > 0 ? fin(px * h->qty) : ojson()},
                     {"p", pNow.count(h->share.symbol) ? ojson(pNow.at(h->share.symbol)) : ojson()},
                     {"pb", pbNow.count(h->share.symbol) ? ojson(pbNow.at(h->share.symbol)) : ojson()}});
   }

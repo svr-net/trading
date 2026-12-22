@@ -879,7 +879,34 @@ static std::string otherBooks() {
   std::string placed = h2.run(ojson::parse(bk.dump()));
   for (const auto& l : h2.lines()) placed += "\n  " + l;
   check(b2.where([](const T& t) { return t.share.symbol == "AAA"; }).empty() && contains(placed, "AAA: another of the bridge's books holds it, not bought"), "never bought: " + placed);
-  return out + "\n" + placed + "\n";
+  // weekly momentum's positions (setGuarded): the 5-minute rescan asks about them as held from now, with the sessions
+  // they have left; their learnt take-profit and stop kept for momentum's own step; never bought, sold or stopped here
+  at("Europe/London", 9, 0);
+  b.bars5["AAA"] = {{350.0, 352, 348, 351}}, b.bars5["BBB"] = {{120.0, 121, 119, 120.5}}, b.bars5["CCC"] = {{80.0, 80.5, 79.5, 80}};
+  std::map<std::string, long long> told;
+  std::set<std::string> barsFor;
+  bridge::Holds h3(b, "UK", "protect", st, 5000, TODAY);
+  h3.setOthers({"AAA", "CCC"});
+  h3.setGuarded({{"AAA", 3}, {"CCC", 3}, {"ZZZ", 2}});
+  h3.setRescan([&](const auto& bars, const auto& held) {
+    told = held;
+    for (const auto& [k, v] : bars) barsFor.insert(k);
+    return ojson{{"orders", ojson::array()},
+                 {"levels", ojson::array({{{"ticker", "AAA"}, {"close", 351}, {"take", 372.4}, {"stop", 331.5}, {"stopLearnt", true}, {"days", 3}},
+                                          {{"ticker", "CCC"}, {"close", 80}, {"take", nullptr}, {"stop", 74.2}, {"stopLearnt", false}, {"days", 3}}})}};
+  });
+  std::string guarded = h3.run(ojson());
+  for (const auto& l : h3.lines()) guarded += "\n  " + l;
+  const ojson lv = state(st)["levels"];
+  check(told.count("AAA") && told.at("AAA") == 3 && told.count("CCC") && told.at("CCC") == 3 && !told.count("ZZZ") && barsFor.count("AAA") && barsFor.count("CCC"),
+        "momentum's held shares asked about, each with its sessions left (ZZZ, not held, not): " + ojson(told).dump() + " " + guarded);
+  check(lv["AAA"]["stop"] == 331.5 && lv["AAA"]["take"] == 372.4 && lv["AAA"]["stopLearnt"] == true && lv["CCC"]["stop"] == 74.2 && lv["CCC"]["take"].is_null() &&
+            !lv.contains("ZZZ"),
+        "their learnt levels kept for momentum's step: " + lv.dump());
+  check(b.where([](const T& t) { return (t.share.symbol == "AAA" || t.share.symbol == "CCC") && t.order.ref.rfind("ofm-UKS", 0) == 0 && t.status != "Cancelled"; }).empty() &&
+            !state(st)["positions"].contains("AAA") && !contains(guarded, "dropped"),
+        "never sold, stopped or recorded here although the rescan lists no order for them: " + guarded);
+  return out + "\n" + placed + "\n" + guarded + "\n";
 }
 
 int main() {

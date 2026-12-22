@@ -176,6 +176,22 @@ static std::string state() {
               ho["CCC"]["session"] == "2 of 4" && ho["CCC"]["entry"] == 79 && ho["CCC"]["qty"] == 6 && ho["CCC"]["stop"].is_null() && ho["DDD"]["session"].is_null() &&
               ho["DDD"]["status"] == "weekly momentum, left from 2026-11-09: sold at market" && ho["DDD"]["since"] == "2026-11-09",
           "the other books' shares held beside the hold book's (no more than IBKR holds, a short sale too), each said how it leaves: " + ho.dump());
+    // weekly momentum's positions keep their learnt take-profit and stop (guarded): protected only while a stop works
+    ojson g = others;
+    g["CCC"]["guarded"] = true, g["CCC"]["bracketStop"] = 74, g["CCC"]["bracketTake"] = 88;
+    const ojson bare = bridge::steps::state(bt, "UK", "EEE", 1000, TODAY, today, g);
+    ojson hb = ojson::object();
+    for (const auto& r : bare["held"]) hb[r["ticker"].get<std::string>()] = r;
+    check(hb["CCC"]["status"] == "NO STOP WORKING; weekly momentum: sold at the close of 2026-12-24" && hb["CCC"]["protected"] == false && hb["CCC"]["stop"] == 74 &&
+              hb["CCC"]["take"] == 88,
+          "weekly momentum's position without its stop working: not protected, said so: " + hb["CCC"].dump());
+    bt.place(share("CCC"), NewOrder::of("SELL", "STP", 6, 0, 74, "ofm-UKM-" + TODAY + "-xL", "GTC").oca("g"));
+    bt.place(share("CCC"), NewOrder::of("SELL", "LMT", 6, 88, 0, "ofm-UKM-" + TODAY + "-xT", "GTC").oca("g"));
+    const ojson guarded = bridge::steps::state(bt, "UK", "EEE", 1000, TODAY, today, g);
+    ojson hg = ojson::object();
+    for (const auto& r : guarded["held"]) hg[r["ticker"].get<std::string>()] = r;
+    check(hg["CCC"]["status"] == "stop and take-profit working; weekly momentum: sold at the close of 2026-12-24" && hg["CCC"]["protected"] == true,
+          "with its stop and take-profit working at IBKR: protected, both said, then how it leaves: " + hg["CCC"].dump());
   }
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19" && x.status != "Cancelled"; })[0]->id);
   const ojson s2 = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);

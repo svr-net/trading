@@ -1598,6 +1598,7 @@ int main(int argc, char** argv) {
     // from the price now, over the sessions it has left); one that is not is left out, and the bridge sells it. A share
     // kept keeps the bracket it was bought with (none written): the bracket re-learnt from the price now sat closer to
     // it, twice the stop-outs in the UK's year replayed (161 against 120) for the same return within noise.
+    std::vector<std::pair<std::size_t, std::array<double, 9>>> heldLv;  // each position's bracket learnt from now
     if (rescan) {
       std::size_t q = bk.final.size();
       LvScratch hw;
@@ -1605,6 +1606,7 @@ int main(int argc, char** argv) {
         const auto h = heldLeft.find(d.tickers[i]);
         if (h == heldLeft.end()) continue;
         const auto lv = learnLv(L, i, hw, h->second);
+        heldLv.push_back({i, lv});
         if (!(lv[5] >= 0 && lv[2] > 0 && lv[1] > 0)) continue;
         f << (q++ ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"held\":true,\"close\":" << jnum(d.Cf[L * N + i]) << ",\"bracketTake\":null,\"bracketStop\":null"
           << ",\"days\":" << std::size_t(lv[8]) << ",\"expected\":" << jnum(lv[2]) << ",\"sigma\":" << jnum(d.sigma[L * N + i]) << "}";
@@ -1617,7 +1619,31 @@ int main(int argc, char** argv) {
     {
       for (std::size_t q = 0; q < bk.watch.size(); ++q) writeOrder(q, bk.watch[q]);
     }
-    f << "],\"technical\":null";
+    f << "]";
+    // The rescan's levels: every position's take-profit and stop learnt from the price now over the sessions it has left,
+    // held on or not (the bridge's other books keep their positions' limits at them: weekly momentum's). A position
+    // whose best bracket has no stop gets the median learnt stop distance of the others (in its own sigmas), or with
+    // none the widest of the grid: every position has a stop.
+    if (rescan) {
+      std::vector<double> sds;
+      for (const auto& [i, lv] : heldLv)
+        if (lv[5] >= 0 && lv[1] > 0) sds.push_back((1 - lv[1] / d.Cf[L * N + i]) / d.sigma[L * N + i]);
+      std::sort(sds.begin(), sds.end());
+      const double sdStop = sds.empty() ? tB.back() : sds[sds.size() / 2];
+      f << ",\"levels\":[";
+      std::size_t q = 0;
+      for (const auto& [i, lv] : heldLv) {
+        const double c0 = d.Cf[L * N + i], s0 = d.sigma[L * N + i];
+        if (!(c0 > 0 && std::isfinite(s0) && s0 > 0)) continue;
+        const bool has = lv[5] >= 0, stopLearnt = has && lv[1] > 0;
+        const double stop = stopLearnt ? lv[1] : sdStop * s0 < 1 ? c0 * (1 - sdStop * s0) : 0.0;
+        f << (q++ ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"close\":" << jnum(c0) << ",\"take\":" << (has && lv[0] > 0 ? jnum(lv[0]) : "null")
+          << ",\"stop\":" << (stop > 0 ? jnum(stop) : "null") << ",\"stopLearnt\":" << (stopLearnt ? "true" : "false")
+          << ",\"days\":" << (has ? std::size_t(lv[8]) : heldLeft.at(d.tickers[i])) << ",\"expected\":" << (has ? jnum(lv[2]) : "null") << "}";
+      }
+      f << "]";
+    }
+    f << ",\"technical\":null";
     // The day's top-ranked shares (the bridge's 5-minute bars and recordings follow them): the orders' rivals by score.
     f << ",\"candidates\":[";
     {

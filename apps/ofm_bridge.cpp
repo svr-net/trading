@@ -354,6 +354,7 @@ class Bridge {
         auto ib = Ib::connect(rec::clientId(m) + 7);
         Holds h(*ib, m, action, statePath, 1000.0, day);
         h.setOthers(others);
+        h.setGuarded(Momentum::guarded(stateOf(momentumState(m)), m, day));
         h.setRescan([&](const rescan::Bars& bars, const std::map<std::string, long long>& held) { return rescan::run(m, day, bars, held); });
         const std::string summary = h.run(bk);
         ib->close();
@@ -488,6 +489,7 @@ class Bridge {
           return {true, m + " weekly momentum (enter): no ranking (orders/" + m + "-momentum.json: " + e.what() + "): nothing placed", false};
         }
       }
+      if (action == "guard") bk = stateOf(holdState(m)).value("levels", ojson::object());  // learnt by the hold book's rescan
       const auto avoid = holdSymbols(m);
       const bool buysOn = marketBuys(m) && [this] { std::lock_guard<std::mutex> l(m_); return buys; }();
       ojson r;
@@ -884,7 +886,7 @@ class Bridge {
       if (d.ok && doneOnOk) markDone(m, stepName);
       // a step that gave way to another market's fetch (tried again later) is not an outcome: not on the desk
       // the data's steps (bars, 5-minute bars, spreads) are no trading outcome: on the desk's Activity only when failed
-      if (stepName != "hold-protect" && !((stepName == "late-cover" || stepName == "mom-cover" || stepName == "mom-fills") && d.ok && !d.active) && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
+      if (stepName != "hold-protect" && !((stepName == "late-cover" || stepName == "mom-cover" || stepName == "mom-fills" || stepName == "mom-guard") && d.ok && !d.active) && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
       err(m + " " + stepName + ": " + (d.ok ? "" : "FAILED ") + d.summary);
       std::lock_guard<std::mutex> l(m_);
       running.erase(k);
@@ -906,6 +908,7 @@ class Bridge {
     w.momentum = w.automatic && momentumOn(m);
     w.weekFirst = bridge::calendar::weekFirst(m, d) == d, w.weekLast = bridge::calendar::weekLast(m, d) == d;
     w.momLeft = w.momentum && momentumLeft(m);
+    w.momHeld = w.momentum && !Momentum::guarded(stateOf(momentumState(m)), m, d).empty();
     {
       std::lock_guard<std::mutex> l(m_);
     }
@@ -965,7 +968,7 @@ class Bridge {
       else if (s == "late-enter" || s == "late-close" || s == "late-after" || s == "late-left") job(m, s, [this, m, s] { return lateAction(m, s.substr(5)); }, true);
       else if (s == "late-cover") job(m, s, [this, m] { return lateAction(m, "cover"); }, false);
       else if (s == "mom-enter" || s == "mom-close" || s == "mom-after" || s == "mom-left") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, true);
-      else if (s == "mom-cover" || s == "mom-fills") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, false);
+      else if (s == "mom-cover" || s == "mom-fills" || s == "mom-guard") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, false);
     }
   }
 

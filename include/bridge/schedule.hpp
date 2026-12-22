@@ -29,7 +29,11 @@
 //               bought at market
 //   mom-fills   the same day, 35 minutes after its time to C+240, every 15 minutes: the buys' fills kept, those of a buy
 //               still working at the close too (21 Dec: MANH's), and the week's picks rebuilt from IBKR if the state lost them
-//   mom-cover   the week's last session, C-29 to C-12, every 2 minutes: the closing-auction sales
+//   mom-guard   every session the week's picks are held, from 7 minutes after the open (the session's first rescan) to
+//               C-1 (C-30 on the week's last session), every 5 minutes: each held pick's learnt take-profit and stop
+//               kept working at IBKR
+//   mom-cover   the week's last session, C-29 to C-12, every 2 minutes: the take-profits and stops cancelled, the
+//               closing-auction sales
 //   mom-close   C-8 to C-2: what no closing-auction order sells, sold at market
 //   mom-after   C+5 to C+270: the week's result; anything still held noted for the next open
 //   mom-left    from a session's open to 30 minutes before its close: what an earlier week left, sold at market
@@ -109,6 +113,7 @@ struct World {
   bool momentum = false;                      // the market trades weekly momentum (MOMENTUM_MARKETS)
   bool weekFirst = false, weekLast = false;   // today is the week's first / last session
   bool momLeft = false;                       // weekly momentum left a position from an earlier week
+  bool momHeld = false;                       // weekly momentum holds this week's picks
 };
 // The market's usual close (hh:mm): the US 16:00; elsewhere its close step's time.
 inline std::string usualClose(const std::string& m) { return m == "US" ? std::string("16:00") : times().at(m).close; }
@@ -198,7 +203,7 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
     const auto& o = marketOpen().at(m);
     const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute), C = w.closesAt.empty() ? usualClose(m) : w.closesAt;
     const auto momRunning = [&] {
-      for (const char* s : {"mom-enter", "mom-fills", "mom-cover", "mom-close", "mom-after", "mom-left"})
+      for (const char* s : {"mom-enter", "mom-fills", "mom-guard", "mom-cover", "mom-close", "mom-after", "mom-left"})
         if (running(s)) return true;
       return false;
     };
@@ -209,6 +214,8 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
     if (w.weekFirst && between(at(m, M, w.now), at(m, M, w.now, 30)) && !isDone("mom-enter") && !momRunning() && w.buysOn && mayTry(w, "mom-enter", 5, 3))
       out.push_back("mom-enter");
     if (w.weekFirst && entered && between(at(m, M, w.now, 35), at(m, C, w.now, 240)) && !momRunning() && mayTry(w, "mom-fills", 15, 0)) out.push_back("mom-fills");
+    if (w.momHeld && between(at(m, opens, w.now, 7), at(m, C, w.now, w.weekLast ? -30 : -1)) && !momRunning() && mayTry(w, "mom-guard", 5, 0))
+      out.push_back("mom-guard");
     if (w.weekLast && between(at(m, C, w.now, -29), at(m, C, w.now, -12)) && !momRunning() && mayTry(w, "mom-cover", 2, 0)) out.push_back("mom-cover");
     if (w.weekLast && between(at(m, C, w.now, -8), at(m, C, w.now, -2)) && !isDone("mom-close") && !momRunning() && mayTry(w, "mom-close", 1, 3))
       out.push_back("mom-close");

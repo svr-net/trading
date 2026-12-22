@@ -46,14 +46,14 @@ static std::map<std::string, std::vector<std::string>> walk(const std::string& d
       starts[s].push_back(std::format("{:%H:%M}", floor<minutes>(zoned_time(z, t).get_local_time())));
       auto& a = w.attempts[s];
       a.count++, a.last = t;
-      if (s != "mom-cover" && s != "mom-fills" && s != "late-cover") w.done.insert(s);
+      if (s != "mom-cover" && s != "mom-fills" && s != "mom-guard" && s != "late-cover") w.done.insert(s);
     }
   }
   return starts;
 }
-static sch::World worldOf(const std::string& day, bool momLeft = false) {
+static sch::World worldOf(const std::string& day, bool momLeft = false, bool momHeld = false) {
   sch::World w;
-  w.momentum = true, w.late = true, w.momLeft = momLeft;
+  w.momentum = true, w.late = true, w.momLeft = momLeft, w.momHeld = momHeld;
   w.session = cal::session("US", day), w.closesAt = cal::earlyClose("US", day);
   w.weekFirst = cal::weekFirst("US", day) == day, w.weekLast = cal::weekLast("US", day) == day;
   return w;
@@ -128,10 +128,39 @@ int main() {
            "the state lost on the week's first session: its picks rebuilt from IBKR, nothing bought again (" + again + ")");
     ib.cancel(entries().back()->id);
   }
-  {  // midweek: the day orders' close and the multi-day book's references never touch its positions
-    (void)steps::close(ib, "US", "2026-12-22");
-    expect(ib.where([&](const test::FakeBroker::T& t) { return t.order.action == "SELL"; }).empty(), "midweek: nothing sold (no stop, no other step's sale)");
-    expect(Momentum(ib, "US", "2026-12-23", statePath).entered(), "the week's picks kept through the week");
+  const auto bracket = [&] {
+    return ib.where([&](const test::FakeBroker::T& t) { return (t.order.ref == ref + "-xL" || t.order.ref == ref + "-xT") && t.status != "Cancelled"; });
+  };
+  {  // midweek: each held pick's learnt take-profit and stop kept working at IBKR (the 5-minute rescan's levels)
+    const std::string tue = "2026-12-22", wed = "2026-12-23";
+    const auto gd = Momentum::guarded(Momentum(ib, "US", tue, statePath).state(), "US", tue);
+    expect(gd == std::map<std::string, long long>{{"AAA", 3}, {"BBB", 3}, {"DDD", 3}}, "Tuesday: its 3 picks held, each with 3 sessions to the week's close (Tue, Wed, Thu)");
+    Momentum mo(ib, "US", tue, statePath);
+    const std::string s = mo.run("guard", {{"AAA", {{"take", 115.2}, {"stop", 95.3}}}, {"BBB", {{"take", nullptr}, {"stop", 46.2}}}});
+    std::map<std::string, std::string> got;
+    std::set<std::string> groups;
+    for (const auto* t : bracket()) {
+      got[t->share.symbol] += t->order.type + " " + std::to_string(int(t->order.qty)) + " " + g(t->order.type == "STP" ? t->order.aux : t->order.limit) + " " + t->order.tif + ";";
+      if (t->share.symbol == "AAA") groups.insert(t->order.ocaGroup);
+    }
+    expect(got["AAA"] == "STP 100 95 GTC;LMT 100 115.5 GTC;" && got["BBB"] == "STP 200 46 GTC;" && !got.count("DDD") && groups.size() == 1 && !groups.begin()->empty() &&
+               s.find("2 take-profit and stop placed") != std::string::npos && s.find("1 with NO STOP") != std::string::npos,
+           "the learnt levels placed for what each holds (the stop rounded down, the take-profit up; one OCA group, good till cancelled); DDD, not learnt yet, "
+           "says NO STOP (" + s + ")");
+    const ojson dk = Momentum::desk(mo.state(), "US", tue);
+    expect(dk["AAA"]["bracketStop"] == 95 && dk["AAA"]["bracketTake"] == 115.5 && dk["BBB"]["bracketTake"].is_null() && dk["AAA"]["guarded"] == true,
+           "its levels on the desk's rows: " + dk["AAA"].dump());
+    Momentum m2(ib, "US", wed, statePath);
+    const std::string s2 = m2.run("guard", {{"AAA", {{"take", 118}, {"stop", 93}}}, {"BBB", {{"take", 55}, {"stop", 47}}}, {"DDD", {{"take", 230}, {"stop", 190}}}});
+    got.clear();
+    for (const auto* t : bracket()) got[t->share.symbol] += t->order.type + " " + g(t->order.type == "STP" ? t->order.aux : t->order.limit) + ";";
+    expect(got["AAA"] == "STP 95;LMT 118;" && got["BBB"] == "STP 47;LMT 55;" && got["DDD"] == "STP 190;LMT 230;" && bracket().size() == 6,
+           "Wednesday: the take-profit at each newly learnt level, the stop only ever up (AAA's kept at 95, not lowered to 93; BBB's raised to 47), DDD's "
+           "placed once learnt (" + s2 + ")");
+    (void)steps::close(ib, "US", wed);
+    expect(ib.where([&](const test::FakeBroker::T& t) { return t.order.action == "SELL" && t.order.ref.rfind(ref + "-x", 0) != 0; }).empty() && bracket().size() == 6,
+           "midweek: the day orders' close and the other books' references never touch its positions or its limits");
+    expect(Momentum(ib, "US", wed, statePath).entered(), "the week's picks kept through the week");
   }
   {  // Thursday 24 Dec, the week's last session (13:00 close): the closing-auction sales
     Momentum mo(ib, "US", thu, statePath);
@@ -140,6 +169,9 @@ int main() {
     for (const auto* t : exits()) act[t->share.symbol] += t->order.action + " " + std::to_string(int(t->order.qty)) + " " + t->order.type + ";";
     expect(exits().size() == 3 && act["AAA"] == "SELL 100 MOC;" && act["BBB"] == "SELL 200 MOC;" && act["DDD"] == "SELL 50 MOC;" && exits()[0]->share.exchange == "LSE",
            "the week's last session: a closing-auction sale for what each holds, on its primary exchange (" + s + ")");
+    expect(bracket().empty() && s.find("6 take-profit and stop orders cancelled") == std::string::npos && !mo.lines().empty() &&
+               mo.lines().front() == "6 take-profit and stop orders cancelled for the closing sale",
+           "its take-profits and stops cancelled first: nothing sold twice (" + (mo.lines().empty() ? std::string("-") : mo.lines().front()) + ")");
     for (auto* t : exits())
       if (t->share.symbol == "BBB") t->status = "Cancelled";
     mo.run("cover");
@@ -197,8 +229,42 @@ int main() {
     mo.run("enter", ranking("2026-12-31"), {}, true);
     for (auto& t : ib2.trades) ib2.fill(t.get(), t->order.qty, ib2.quoteOf[t->share.symbol]["last"]);
     mo.run("fills");
+    Momentum(ib2, "US", "2027-01-05", p2).run("guard", {{"AAA", {{"take", 120}, {"stop", 90}}}, {"SPY", {{"take", 640}, {"stop", 580}}}, {"BBB", {{"take", 60}, {"stop", 45}}}});
     Momentum later(ib2, "US", "2027-01-11", p2);
     expect(later.hasLeft() && later.state()["left"].size() == 3 && !later.entered(), "the next week: an unsettled week's shares noted as left, to be sold");
+    later.run("left");
+    const auto live = ib2.where([](const test::FakeBroker::T& t) { return t.order.action == "SELL" && t.status != "Cancelled" && t.status != "Filled"; });
+    std::string sells;
+    for (const auto* t : live) sells += t->share.symbol + " " + t->order.type + " " + t->order.ref + ";";
+    expect(live.size() == 3 && sells.find("STP") == std::string::npos && sells.find("LMT") == std::string::npos,
+           "its leftovers sold at market, their week's take-profits and stops (good till cancelled) cancelled first: " + sells);
+  }
+  {  // a stop that fills midweek: its sale kept that day (IBKR gives a day's fills that day only) and counted in the week's result
+    test::FakeBroker ibS;
+    ibS.quoteOf = ib.quoteOf;
+    const auto pS = dir / "mS.json";
+    const std::string w1 = "2027-01-04", refS = "ofm-USM-2027-01-04";
+    const ojson lv = {{"AAA", {{"take", 120}, {"stop", 90}}}, {"SPY", {{"take", 640}, {"stop", 580}}}, {"BBB", {{"take", 60}, {"stop", 45}}}};
+    Momentum(ibS, "US", w1, pS).run("enter", ranking("2026-12-31"), {}, true);
+    for (auto& t : ibS.trades) ibS.fill(t.get(), t->order.qty, ibS.quoteOf[t->share.symbol]["last"]);
+    Momentum(ibS, "US", w1, pS).run("fills");
+    ibS.fillsFrom = ibS.fillList.size();  // Tuesday
+    Momentum(ibS, "US", "2027-01-05", pS).run("guard", lv);
+    for (auto& t : ibS.trades)
+      if (t->share.symbol == "AAA" && t->order.ref == refS + "-xL") ibS.fill(t.get(), t->order.qty, 90);
+      else if (t->share.symbol == "AAA" && t->order.ref == refS + "-xT") t->status = "Cancelled";  // its OCA partner
+    Momentum m2(ibS, "US", "2027-01-05", pS);
+    m2.run("guard", lv);
+    expect(m2.state()["sales"]["2027-01-05"]["AAA"]["qty"] == 100, "Tuesday: AAA's stop filled at 90: its sale kept for the week");
+    ibS.fillsFrom = ibS.fillList.size();  // Friday 8 Jan, the week's last session
+    Momentum mo(ibS, "US", "2027-01-08", pS);
+    mo.run("cover");
+    for (auto& t : ibS.trades)
+      if (t->order.ref == refS + "-x" && t->status != "Cancelled") ibS.fill(t.get(), t->order.qty, t->share.symbol == "SPY" ? 610 : 55);
+    const std::string s = mo.run("after");
+    // AAA 100 x (90 - 100) + SPY 16 x (610 - 600) + BBB 200 x (55 - 50)
+    expect(std::fabs(mo.state()["result"]["made"].get<double>() - (-1000.0 + 160 + 1000)) < 1e-9 && mo.state()["result"]["closed"] == 3,
+           "the week's result counts the midweek stop-out with the closing sales: " + s);
   }
   {  // no fresh ranking, buys off, the multi-day book's shares
     test::FakeBroker ib3;
@@ -218,7 +284,14 @@ int main() {
            "Monday: bought at 10:00, once; the fills kept from 10:35 every 15 minutes, past the close to 20:00 (" + std::to_string(s["mom-fills"].size()) + ")");
     expect(s["mom-cover"].empty() && s["mom-close"].empty() && s["mom-after"].empty() && first("late-enter") == "15:30", "Monday: no sale; the last half-hour as usual");
     s = walk("2026-12-23", worldOf("2026-12-23"));
-    expect(s["mom-enter"].empty() && s["mom-cover"].empty() && s["mom-after"].empty(), "Wednesday: nothing");
+    expect(s["mom-enter"].empty() && s["mom-cover"].empty() && s["mom-after"].empty() && s["mom-guard"].empty(), "Wednesday, nothing held: nothing");
+    s = walk("2026-12-23", worldOf("2026-12-23", false, true));
+    expect(first("mom-guard") == "09:37" && s["mom-guard"].back() >= "15:54" && s["mom-guard"].back() <= "15:59" && s["mom-guard"].size() >= 70,
+           "Wednesday, the picks held: their take-profits and stops kept every 5 minutes from 09:37 to the minute before the close (" +
+               std::to_string(s["mom-guard"].size()) + ")");
+    s = walk(thu, worldOf(thu, false, true));
+    expect(!s["mom-guard"].empty() && s["mom-guard"].back() <= "12:30" && first("mom-cover") == "12:31",
+           "Thursday, the week's last session: kept to 12:30, then cancelled for the closing sale from 12:31");
     s = walk(thu, worldOf(thu));
     expect(first("mom-cover") == "12:31" && s["mom-cover"].back() <= "12:48" && first("mom-close") == "12:52" && first("mom-after") == "13:05",
            "Thursday 24 Dec (13:00 close, the week's last session): the closing-auction sales 12:31 to 12:48, at market 12:52, the result 13:05");
