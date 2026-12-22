@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <array>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -151,6 +152,11 @@ class Broker {
   virtual bool modify(const Ord&, double /*limit*/, double /*aux*/) { return false; }
   // Where the order stands after up to `seconds` (order_fate).
   virtual Fate fate(int orderId, int seconds) = 0;
+  // work(0) .. work(n - 1), each asking the broker for one share (its contract, its bars): one after another by default,
+  // several at once at IBKR (its requests answered side by side; the checks' many shares in seconds, not minutes).
+  virtual void each(std::size_t n, const std::function<void(std::size_t)>& work) {
+    for (std::size_t k = 0; k < n; ++k) work(k);
+  }
   virtual void sleep(double seconds) = 0;
 };
 

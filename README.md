@@ -27,10 +27,17 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   close of its last session.
 - **The 5-minute rescan:** every 5 minutes through the session the bridge runs the same engine again
   (`ofm_strategy --rescan`, `include/bridge/rescan.hpp`) on the evening's data and network, its last day the session so
-  far (each candidate's 5-minute bars made one daily bar), its candidates the book's shares: its positions, today's
-  orders not bought and its watchlist. Its answer is the book now: a position it keeps gets its newly learnt bracket,
-  one it drops is sold, a share it holds that is not bought yet is bought at its new limit with its bracket while a
-  slot is free. The evening scan leaves everything it needs in the store (`learn-cache/<MARKET>/rescan`).
+  far (each candidate's 5-minute bars made one daily bar), its candidates the book's shares (its positions, today's
+  orders not bought and its watchlist) and about 40 more of the market's shares in turn (the evening's candidates
+  first, then the rest: the US's 618 every hour or so), their bars asked side by side. Each trade is learnt from the
+  check's time of day: every candidate's past sessions split after as many 5-minute bars as today has (the price then,
+  the rest of the session its first held one; `--split`, from the 5-minute store), so a buy is learnt as bought now
+  and works during the session (fills as IBKR and the replay give them: whole when the next bar opens at or under
+  its limit). A market whose learnt setting buys in the opening auction only (`dayentry` 0: the UK's, its checks' buys
+  about nothing after costs in the replayed year) buys nothing at its checks and discovers nothing; its checks still
+  learn every position's bracket from their minute. Its answer is the book now: a position it keeps gets its newly
+  learnt bracket, one it drops is sold, a share it holds that is not bought yet is bought at its new limit with its
+  bracket while a slot is free. The evening scan leaves everything it needs in the store (`learn-cache/<MARKET>/rescan`).
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the
