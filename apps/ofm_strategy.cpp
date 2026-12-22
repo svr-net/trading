@@ -784,6 +784,9 @@ int main(int argc, char** argv) {
   const std::array<double, 10> tE{-1.5, -1.0, -0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 1.0, 3.0};
   const std::array<double, 8> tA{0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
   const std::array<double, 11> tB{0.0, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0};
+  // a position held already: its stop at most 5 daily volatilities under the price now (the user's choice, 22 Dec: the
+  // grid's widest, 8, put GMAB's stop 23% under its price, protection only from a crash)
+  constexpr double kHeldStopMax = 5.0;
   const std::size_t tradeW = std::max<std::size_t>(20, std::size_t(P["tradewindow"]));
   // hold: the sessions a trade may be held at most; each trade learns its own holding period, 1 to hold sessions (1:
   // sold at the close of the day it is bought), with its buy and bracket
@@ -1088,7 +1091,7 @@ int main(int argc, char** argv) {
       // lost up to 27% overnight in the UK's backtest, and on 8 Dec MOON, bought for the day without one, fell 17% in
       // its first hour), and at most stopmax daily volatilities under the buy's limit
       if (!(tB[bq] > 0 && tB[bq] * s0 < 1)) return -1e300;
-      if (stopMax > 0 && tB[bq] > stopMax) return -1e300;
+      if ((stopMax > 0 && tB[bq] > stopMax) || (holdFrom && tB[bq] > kHeldStopMax)) return -1e300;
       if (atH(nh, hq, f) < (f < 2 ? 10 : 20)) return -1e300;
       // the weighted days: their mean over the weights, its error over the effective number of days (equal weights:
       // the plain mean and the days' count)
@@ -1679,13 +1682,13 @@ int main(int argc, char** argv) {
     // The rescan's levels: every position's take-profit and stop learnt from the price now over the sessions it has left,
     // held on or not (the bridge's other books keep their positions' limits at them: weekly momentum's). A position
     // whose best bracket has no stop gets the median learnt stop distance of the others (in its own sigmas), or with
-    // none the widest of the grid: every position has a stop.
+    // none the widest a position may have (kHeldStopMax): every position has a stop.
     if (rescan) {
       std::vector<double> sds;
       for (const auto& [i, lv] : heldLv)
         if (lv[5] >= 0 && lv[1] > 0) sds.push_back((1 - lv[1] / d.Cf[L * N + i]) / d.sigma[L * N + i]);
       std::sort(sds.begin(), sds.end());
-      const double sdStop = sds.empty() ? tB.back() : sds[sds.size() / 2];
+      const double sdStop = sds.empty() ? kHeldStopMax : sds[sds.size() / 2];
       f << ",\"levels\":[";
       std::size_t q = 0;
       for (const auto& [i, lv] : heldLv) {
@@ -1693,7 +1696,7 @@ int main(int argc, char** argv) {
         if (!(c0 > 0 && std::isfinite(s0) && s0 > 0)) continue;
         const bool has = lv[5] >= 0, stopLearnt = has && lv[1] > 0;
         const double stop = stopLearnt ? lv[1] : sdStop * s0 < 1 ? c0 * (1 - sdStop * s0) : 0.0;
-        f << (q++ ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"close\":" << jnum(c0) << ",\"take\":" << (has && lv[0] > 0 ? jnum(lv[0]) : "null")
+        f << (q++ ? "," : "") << "{\"ticker\":" << jstr(d.tickers[i]) << ",\"close\":" << jnum(c0) << ",\"sigma\":" << jnum(s0) << ",\"take\":" << (has && lv[0] > 0 ? jnum(lv[0]) : "null")
           << ",\"stop\":" << (stop > 0 ? jnum(stop) : "null") << ",\"stopLearnt\":" << (stopLearnt ? "true" : "false")
           << ",\"days\":" << (has ? std::size_t(lv[8]) : heldLeft.at(d.tickers[i])) << ",\"expected\":" << (has ? jnum(lv[2]) : "null") << "}";
       }

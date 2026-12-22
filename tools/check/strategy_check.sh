@@ -68,4 +68,8 @@ for r in 1 2; do
 done
 { grep -q "learning: [1-9][0-9]* read back from the learn cache, 0 learnt" "$W/cc2.out" && cmp -s "$W/cc1.json" "$W/cc2.json" && cmp -s "$W/rescan.json" "$W/cc1.json"; } \
   || { echo "FAIL: the checks' learning kept: not read back, or other orders"; grep -h "learning" "$W/cc1.out" "$W/cc2.out"; exit 1; }
+# every held share's level (the other books' positions keep their limits at them) has a stop, at most 5 daily
+# volatilities under the price now
+jq -e '(.levels | length) > 0 and all(.levels[]; .stop > 0 and (1 - .stop / .close) / .sigma <= 5 + 1e-9)' "$W/rescan.json" > /dev/null \
+  || { echo "FAIL: a held share's level without a stop, or one over 5 daily volatilities under its price"; jq -c '.levels[] | {ticker, close, sigma, stop}' "$W/rescan.json"; exit 1; }
 echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop; the watchlist ($(jq '.watch | length' "$W/$first.orders") shares) each with a stop and a gain after costs, none of the orders; the rescan holds $(jq '[.orders[] | select(.held == true)] | length' "$W/rescan.json") of 3 held shares on from now"
