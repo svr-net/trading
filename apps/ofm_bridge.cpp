@@ -416,7 +416,7 @@ class Bridge {
       const std::string scaled = f == 1.0 ? ""
                                  : !split.empty() ? "this book's money scaled by " + g(f) + " to the newest split's share (" + g(100 * (split.count(m) ? split.at(m) : 0.0)) + "%, every market on one split; no margin); "
                                                   : "the markets' shares add up to " + g(100 * shares) + "% of the account's money: this book's scaled to " + g(100 / shares) + "% of it (no margin); ";
-      return {r.code == 0, scaled + (old.empty() ? r.last : old + ": no new buys; " + r.last), !r.lines.empty()};
+      return {r.code == 0, scaled + (old.empty() ? r.last : old + ": no new buys; " + r.last), !r.lines.empty(), r.lines};
     });
   }
   Done protectHolds(const std::string& m) {
@@ -434,9 +434,11 @@ class Bridge {
             x.find("the rescan") != std::string::npos || x.find("in the auction") != std::string::npos ||
             x.find("without a stop") != std::string::npos || x.find("with a stop") != std::string::npos || x.find("bought later") != std::string::npos ||
             x.find("(learnt for now)") != std::string::npos || x.find("no dip pays") != std::string::npos || x.find("its opening") != std::string::npos ||
-            x.find("tables refreshed") != std::string::npos || x.find("the market's money from") != std::string::npos || x.find("more share") != std::string::npos)
+            x.find("tables refreshed") != std::string::npos || x.find("the market's money from") != std::string::npos || x.find("more share") != std::string::npos ||
+            x.find("NOT moved") != std::string::npos)
           acted += (acted.empty() ? "" : "; ") + x;
-      return {r.code == 0, acted.empty() ? "" : acted};
+      // its lines in the day log when it acted or failed (a quiet check every 5 minutes would fill it with nothing)
+      return {r.code == 0, acted, true, acted.empty() && r.code == 0 ? std::vector<std::string>{} : r.lines};
     });
     bool failedBefore = false;  // the market's last check logged failed (kept across restarts): its recovery logged too
     {
