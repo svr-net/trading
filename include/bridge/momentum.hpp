@@ -65,7 +65,7 @@ class Momentum {
       if (!st_.value("settled", false))
         for (const auto& [sym, p] : st_["picks"].items())
           if (n(p, "filled") > 0) st_["left"][sym] = {{"conId", n(p, "conId")}, {"qty", n(p, "filled")}, {"day", st_.value("week", std::string("?"))}};
-      st_["week"] = week_, st_["picks"] = ojson::object(), st_["sales"] = ojson::object(), st_["settled"] = false;
+      st_["week"] = week_, st_["picks"] = ojson::object(), st_["sales"] = ojson::object(), st_["seen"] = ojson::array(), st_["settled"] = false;
       st_.erase("result");
     }
   }
@@ -236,8 +236,10 @@ class Momentum {
     lines_.push_back("the week's picks rebuilt from IBKR (the state had lost them): " + list);
   }
 
-  // The entries' fills today (by share): filled, value, commission into the picks.
+  // The entries' fills today (by share): filled, value, commission into the picks; the day's sales kept (after the close
+  // too: a stop or a take-profit that fills after the session's last check).
   std::string fills() {
+    recordSales();
     std::map<int, double> qty, val, com;
     for (const auto& f : ib_.fills()) {
       if (f.ref != ref_ || f.side != "BOT") continue;
@@ -387,16 +389,33 @@ class Momentum {
     if (k) ib_.sleep(2);
     return k;
   }
-  // What a stop, a take-profit or a sale of the week's sold today (IBKR gives a day's fills that day only), kept by day
-  // for the week's result.
+  // What a stop, a take-profit or a sale of the week's sold, kept by the day it is first listed for the week's result:
+  // each of IBKR's fills once, by its execution id (IBKR lists a day's fills that day only, and a fill after the close on
+  // the next day too: 22 Dec, the day's list put in its day's place missed BRZE's sale at the close and CRL's after it).
   void recordSales() {
-    ojson day = ojson::object();
-    for (const auto& f : ib_.fills()) {
-      if (f.side != "SLD" || f.ref.rfind(exitRef_, 0) != 0) continue;
-      ojson& x = day[f.share.symbol];
-      x["conId"] = f.share.conId, x["qty"] = n(x, "qty") + f.shares, x["value"] = n(x, "value") + f.shares * f.price, x["commission"] = n(x, "commission") + commissionOf(f);
+    const auto all = ib_.fills();
+    if (!st_.contains("seen") || !st_["seen"].is_array()) {
+      // a state from before the ids (23 Dec): the fills listed now that the day's sales hold already, up to their quantity
+      st_["seen"] = ojson::array();
+      std::map<std::string, double> kept;
+      if (st_["sales"].contains(today_))
+        for (const auto& [sym, x] : st_["sales"][today_].items()) kept[sym] = n(x, "qty");
+      for (const auto& f : all)
+        if (f.side == "SLD" && f.ref.rfind(exitRef_, 0) == 0 && kept[f.share.symbol] >= f.shares - 1e-9)
+          kept[f.share.symbol] -= f.shares, st_["seen"].push_back(f.execId);
     }
-    if (!day.empty()) st_["sales"][today_] = day;
+    std::set<std::string> seen;
+    for (const auto& id : st_["seen"])
+      if (id.is_string()) seen.insert(id.get<std::string>());
+    for (const auto& f : all) {
+      if (f.side != "SLD" || f.ref.rfind(exitRef_, 0) != 0 || f.execId.empty() || !seen.insert(f.execId).second) continue;
+      ojson& x = st_["sales"][today_][f.share.symbol];
+      x["conId"] = f.share.conId, x["qty"] = n(x, "qty") + f.shares, x["value"] = n(x, "value") + f.shares * f.price, x["commission"] = n(x, "commission") + commissionOf(f);
+      st_["seen"].push_back(f.execId);
+      // when and by which order: the evidence for a fill outside the session's hours
+      lines_.push_back(f.share.symbol + ": sold " + g(f.shares) + " at " + g(f.price) + (f.time.empty() ? "" : ", " + f.time + " UTC") + " (" +
+                       (f.ref == stopRef_ ? "its stop" : f.ref == takeRef_ ? "its take-profit" : "its sale") + ")");
+    }
   }
 
   std::string cover() {
@@ -445,7 +464,7 @@ class Momentum {
       }
     const auto h = held();
     double made = 0, fees = 0, traded = 0;
-    int sold = 0, bought = 0;
+    int sold = 0, bought = 0, unknown = 0;
     ojson res = ojson::array();
     for (const auto& [sym, p] : st_["picks"].items()) {
       const double filled = n(p, "filled");
@@ -459,9 +478,14 @@ class Momentum {
         made += m, fees += c, traded += q * avg, ++sold;
         res.push_back({{"symbol", sym}, {"made", m}, {"commission", c}, {"in", q * avg}, {"bought", avg}, {"sold", sv[id] / q}});
       }
-      if (h.count(id) && h.at(id).second > 0) {
-        st_["left"][sym] = {{"conId", id}, {"qty", h.at(id).second}, {"day", today_}};
-        lines_.push_back(sym + ": NOT SOLD at the week's close, " + g(h.at(id).second) + " held: sold at the next open");
+      const double still = h.count(id) ? h.at(id).second : 0.0;
+      if (q + still < filled - 1e-9) {  // sold, but no fill kept: said, never dropped from the result unseen (22 Dec: BRZE, CRL)
+        ++unknown;
+        lines_.push_back(sym + ": " + g(filled - q - still) + " sold without a fill the bridge kept (IBKR lists a day's fills that day only): NOT IN THE RESULT");
+      }
+      if (still > 0) {
+        st_["left"][sym] = {{"conId", id}, {"qty", still}, {"day", today_}};
+        lines_.push_back(sym + ": NOT SOLD at the week's close, " + g(still) + " held: sold at the next open");
       }
     }
     st_["settled"] = true;
@@ -474,7 +498,8 @@ class Momentum {
     weeks.push_back(wk);
     while (weeks.size() > 104) weeks.erase(weeks.begin());
     return std::to_string(sold) + " of " + std::to_string(bought) + " sold at the week's close, made " + g(made) + " after " + g(fees) + " commission (" +
-           g(traded > 0 ? 100 * made / traded : 0.0) + "%)" + (hasLeft() ? "; " + std::to_string(st_["left"].size()) + " NOT SOLD" : "");
+           g(traded > 0 ? 100 * made / traded : 0.0) + "%)" + (unknown ? "; " + std::to_string(unknown) + " NOT IN THE RESULT (their sales not kept)" : "") +
+           (hasLeft() ? "; " + std::to_string(st_["left"].size()) + " NOT SOLD" : "");
   }
 
   std::string left() {
