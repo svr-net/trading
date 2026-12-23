@@ -31,7 +31,9 @@
 //   mom-enter   the week's first session, its time to 30 minutes after (up to 3 tries, 5 minutes apart): the top names
 //               bought at market
 //   mom-fills   the same day, 35 minutes after its time to C+240, every 15 minutes: the buys' fills kept, those of a buy
-//               still working at the close too (21 Dec: MANH's), and the week's picks rebuilt from IBKR if the state lost them
+//               still working at the close too (21 Dec: MANH's), and the week's picks rebuilt from IBKR if the state lost them;
+//               on every other session the week's picks are held, C+5 to C+240 too: the day's sales kept (a stop or take-profit
+//               that fills after the session's last check: 22 Dec, BRZE's at the close and CRL's after it)
 //   mom-guard   every session the week's picks are held, from 7 minutes after the open (the session's first rescan) to
 //               C-1 (C-30 on the week's last session), every 5 minutes: each held pick's learnt take-profit and stop
 //               kept working at IBKR
@@ -218,7 +220,8 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
       out.push_back("mom-left");
     if (w.weekFirst && between(at(m, M, w.now), at(m, M, w.now, 30)) && !isDone("mom-enter") && !momRunning() && w.buysOn && mayTry(w, "mom-enter", 5, 3))
       out.push_back("mom-enter");
-    if (w.weekFirst && entered && between(at(m, M, w.now, 35), at(m, C, w.now, 240)) && !momRunning() && mayTry(w, "mom-fills", 15, 0)) out.push_back("mom-fills");
+    const bool fillsTime = (w.weekFirst && entered && between(at(m, M, w.now, 35), at(m, C, w.now, 240))) || (w.momHeld && !w.weekLast && between(at(m, C, w.now, 5), at(m, C, w.now, 240)));
+    if (fillsTime && !momRunning() && mayTry(w, "mom-fills", 15, 0)) out.push_back("mom-fills");
     if (w.momHeld && between(at(m, opens, w.now, 7), at(m, C, w.now, w.weekLast ? -30 : -1)) && !momRunning() && mayTry(w, "mom-guard", 5, 0))
       out.push_back("mom-guard");
     if (w.weekLast && between(at(m, C, w.now, -29), at(m, C, w.now, -12)) && !momRunning() && mayTry(w, "mom-cover", 2, 0)) out.push_back("mom-cover");

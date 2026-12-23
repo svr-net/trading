@@ -266,6 +266,86 @@ int main() {
     expect(std::fabs(mo.state()["result"]["made"].get<double>() - (-1000.0 + 160 + 1000)) < 1e-9 && mo.state()["result"]["closed"] == 3,
            "the week's result counts the midweek stop-out with the closing sales: " + s);
   }
+  {  // a stop that fills after the session's last check: IBKR lists it on the next day too (22 Dec: BRZE at the close, CRL
+     // after it); kept once, by its execution id, on the day it is first listed
+    for (const bool afterClose : {true, false}) {
+      test::FakeBroker ibA;
+      ibA.quoteOf = ib.quoteOf;
+      const auto pA = dir / (afterClose ? "mA1.json" : "mA2.json");
+      const std::string refA = "ofm-USM-2027-01-04";
+      const ojson lv = {{"AAA", {{"take", 120}, {"stop", 90}}}, {"SPY", {{"take", 640}, {"stop", 580}}}, {"BBB", {{"take", 60}, {"stop", 45}}}};
+      Momentum(ibA, "US", "2027-01-04", pA).run("enter", ranking("2026-12-31"), {}, true);
+      for (auto& t : ibA.trades) ibA.fill(t.get(), t->order.qty, ibA.quoteOf[t->share.symbol]["last"]);
+      Momentum(ibA, "US", "2027-01-04", pA).run("fills");
+      ibA.fillsFrom = ibA.fillList.size();  // Tuesday
+      Momentum(ibA, "US", "2027-01-05", pA).run("guard", lv);
+      for (auto& t : ibA.trades)  // AAA's stop at the check, BBB's after the day's last check
+        if (t->order.ref == refA + "-xL" && (t->share.symbol == "AAA" || t->share.symbol == "BBB")) ibA.fill(t.get(), t->order.qty, t->share.symbol == "AAA" ? 90 : 45);
+        else if (t->order.ref == refA + "-xT" && (t->share.symbol == "AAA" || t->share.symbol == "BBB")) t->status = "Cancelled";
+      if (afterClose) Momentum(ibA, "US", "2027-01-05", pA).run("fills");  // after the close
+      Momentum(ibA, "US", "2027-01-06", pA).run("fills");                  // Wednesday: IBKR lists both again
+      Momentum mW(ibA, "US", "2027-01-06", pA);
+      mW.run("fills");
+      const ojson& sales = mW.state()["sales"];
+      double aaa = 0, bbb = 0;
+      for (const auto& [day, x] : sales.items()) aaa += x.contains("AAA") ? x["AAA"]["qty"].get<double>() : 0, bbb += x.contains("BBB") ? x["BBB"]["qty"].get<double>() : 0;
+      const std::string bDay = afterClose ? "2027-01-05" : "2027-01-06";
+      expect(aaa == 100 && bbb == 200 && sales.contains(bDay) && sales[bDay].contains("BBB"),
+             std::string(afterClose ? "kept after the close" : "the after-close step missed") + ": AAA's stop and BBB's each kept once, BBB's on " + bDay +
+                 " (" + sales.dump() + ")");
+    }
+    {  // a state from before the ids: what the day's sales hold kept as it is, a sale since then added once
+      test::FakeBroker ibT;
+      ibT.quoteOf = ib.quoteOf;
+      const auto pT = dir / "mT.json";
+      const std::string refT = "ofm-USM-2027-01-04";
+      const ojson lv = {{"AAA", {{"take", 120}, {"stop", 90}}}, {"SPY", {{"take", 640}, {"stop", 580}}}, {"BBB", {{"take", 60}, {"stop", 45}}}};
+      Momentum(ibT, "US", "2027-01-04", pT).run("enter", ranking("2026-12-31"), {}, true);
+      for (auto& t : ibT.trades) ibT.fill(t.get(), t->order.qty, ibT.quoteOf[t->share.symbol]["last"]);
+      Momentum(ibT, "US", "2027-01-04", pT).run("fills");
+      ibT.fillsFrom = ibT.fillList.size();
+      Momentum(ibT, "US", "2027-01-05", pT).run("guard", lv);
+      for (auto& t : ibT.trades)
+        if (t->order.ref == refT + "-xL" && t->share.symbol == "AAA") ibT.fill(t.get(), t->order.qty, 90);
+      ojson old = ojson::parse(std::ifstream(pT));  // as the bridge before the ids kept it: AAA's sale, no ids
+      old["sales"] = {{"2027-01-05", {{"AAA", {{"conId", 1}, {"qty", 100}, {"value", 9000}, {"commission", 0}}}}}};
+      old.erase("seen");
+      std::ofstream(pT) << old.dump();
+      for (auto& t : ibT.trades)
+        if (t->order.ref == refT + "-xL" && t->share.symbol == "BBB") ibT.fill(t.get(), t->order.qty, 45);
+      Momentum mT(ibT, "US", "2027-01-05", pT);
+      mT.run("fills");
+      const ojson& d = mT.state()["sales"]["2027-01-05"];
+      expect(d["AAA"]["qty"] == 100 && d["BBB"]["qty"] == 200, "a state from before the ids: AAA's sale kept once, BBB's since then added (" + d.dump() + ")");
+    }
+    {  // a sale IBKR no longer lists (no step saw it): said in the week's result, never dropped from it unseen
+      test::FakeBroker ibU;
+      ibU.quoteOf = ib.quoteOf;
+      const auto pU = dir / "mU.json";
+      const std::string refU = "ofm-USM-2027-01-04";
+      const ojson lv = {{"AAA", {{"take", 120}, {"stop", 90}}}, {"SPY", {{"take", 640}, {"stop", 580}}}, {"BBB", {{"take", 60}, {"stop", 45}}}};
+      Momentum(ibU, "US", "2027-01-04", pU).run("enter", ranking("2026-12-31"), {}, true);
+      for (auto& t : ibU.trades) ibU.fill(t.get(), t->order.qty, ibU.quoteOf[t->share.symbol]["last"]);
+      Momentum(ibU, "US", "2027-01-04", pU).run("fills");
+      ibU.fillsFrom = ibU.fillList.size();
+      Momentum(ibU, "US", "2027-01-05", pU).run("guard", lv);
+      for (auto& t : ibU.trades)
+        if (t->order.ref == refU + "-xL" && t->share.symbol == "BBB") ibU.fill(t.get(), t->order.qty, 45);
+        else if (t->order.ref == refU + "-xT" && t->share.symbol == "BBB") t->status = "Cancelled";
+      ibU.fillsFrom = ibU.fillList.size();  // Friday: IBKR lists none of it
+      Momentum mo(ibU, "US", "2027-01-08", pU);
+      mo.run("cover");
+      for (auto& t : ibU.trades)
+        if (t->order.ref == refU + "-x" && t->status != "Cancelled") ibU.fill(t.get(), t->order.qty, t->share.symbol == "SPY" ? 610 : 110);
+      const std::string s = mo.run("after");
+      bool said = false, timed = false;
+      for (const auto& l : mo.lines())
+        said = said || l == "BBB: 200 sold without a fill the bridge kept (IBKR lists a day's fills that day only): NOT IN THE RESULT",
+        timed = timed || (l.rfind("SPY: sold 16 at 610", 0) == 0 && l.find("(its sale)") != std::string::npos);
+      expect(said && timed && s.find("2 of 3 sold") != std::string::npos && s.find("1 NOT IN THE RESULT") != std::string::npos,
+             "a sale no step saw said in the week's result, each kept sale said with its order: " + s);
+    }
+  }
   {  // the learnt stop measured from the price paid too (it is learnt from the price now): a pick already further under the
      // price paid than its learnt stop distance sold at market; one less far has its stop raised to that distance
     test::FakeBroker ibP;
@@ -319,12 +399,15 @@ int main() {
            "Monday: bought at 10:00, once; the fills kept from 10:35 every 15 minutes, past the close to 20:00 (" + std::to_string(s["mom-fills"].size()) + ")");
     expect(s["mom-cover"].empty() && s["mom-close"].empty() && s["mom-after"].empty() && first("late-enter") == "15:30", "Monday: no sale; the last half-hour as usual");
     s = walk("2026-12-23", worldOf("2026-12-23"));
-    expect(s["mom-enter"].empty() && s["mom-cover"].empty() && s["mom-after"].empty() && s["mom-guard"].empty(), "Wednesday, nothing held: nothing");
+    expect(s["mom-enter"].empty() && s["mom-cover"].empty() && s["mom-after"].empty() && s["mom-guard"].empty() && s["mom-fills"].empty(), "Wednesday, nothing held: nothing");
     s = walk("2026-12-23", worldOf("2026-12-23", false, true));
     expect(first("mom-guard") == "09:37" && s["mom-guard"].back() >= "15:54" && s["mom-guard"].back() <= "15:59" && s["mom-guard"].size() >= 70,
            "Wednesday, the picks held: their take-profits and stops kept every 5 minutes from 09:37 to the minute before the close (" +
                std::to_string(s["mom-guard"].size()) + ")");
+    expect(first("mom-fills") == "16:05" && s["mom-fills"].back() >= "19:50" && s["mom-fills"].back() <= "20:00",
+           "Wednesday, the picks held: the day's sales kept after the close, from 16:05 every 15 minutes to 20:00 (a stop that fills after the last check)");
     s = walk(thu, worldOf(thu, false, true));
+    expect(s["mom-fills"].empty(), "Thursday, the week's last session: its sales kept by the result step, not after it");
     expect(!s["mom-guard"].empty() && s["mom-guard"].back() <= "12:30" && first("mom-cover") == "12:31",
            "Thursday, the week's last session: kept to 12:30, then cancelled for the closing sale from 12:31");
     s = walk(thu, worldOf(thu));
