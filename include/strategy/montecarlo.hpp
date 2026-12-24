@@ -42,6 +42,7 @@ struct McOrder {
   // the order's size (the market's currency; 0: any) and the prices' unit (100: pence): a limit during the day, the buy's
   // or the take-profit's, fills only on the value the day traded beyond it, as in the learner and the backtest
   double amount = 0, unit = 1;
+  double cost = 0;  // its round trip at the broker, a fraction of the order: charged once it is bought
 };
 
 // A share's drift adjustment for a reset (a factor on each simulated day's bar): exp(market's mean daily log move
@@ -93,7 +94,8 @@ inline void mcDays(std::size_t t0, std::size_t T, const McSpec& s, std::uint64_t
 // when the day closed over it); a day that reached both: the stop. The next days: an open through either level sells
 // there, else the stop, then the take-profit; the close of its holding period's last session (or the horizon's)
 // otherwise.
-// Its return before the round trip (not bought: 0; bought: whether it was).
+// Its return after its round trip (not bought: 0; bought: whether it was): the simulation chooses on what the trades
+// keep, so a volatile share that costs more to trade is not taken for its wider futures alone.
 inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::vector<std::size_t>& days, const McOrder& ord, double adj = 1.0,
                      double scale = 1.0, const double* pre = nullptr, bool* bought = nullptr) {
   const std::size_t N = d.N;
@@ -144,7 +146,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     else mark = c;
     if (!open || kq >= ord.hold) break;
   }
-  return in ? (open ? mark : X) / E - 1 : 0.0;  // before costs: they come only at the last step
+  return in ? (open ? mark : X) / E - 1 - ord.cost : 0.0;
 }
 
 // Real day q's bar of share i as ratios to its previous close raised to scale (4: open, high, low, close); zeros
@@ -290,12 +292,11 @@ inline std::vector<std::size_t> mcChoose(const McReset& r, std::size_t candidate
 }
 
 // The book and its number of orders learnt together (no count given): the market's money split evenly over m orders,
-// each candidate's slot on a path its simulated return before costs (the costs come only at the last step, the orders
-// final) times the part of the slot its amount fills (sizeOf: the order's amount at m orders, at most what the share
-// trades, and that part). Greedy: at each m the candidate that raises the
-// value most (one per group), the book's value at m its log growth with the tail priced (mcBookValue, m slots); the
-// count the m of the highest value (the fewest on a tie). An unfilled order's slot is cash (exactly 0 on its paths).
-// Returns the candidates in the order taken, the first count of them the book.
+// each candidate's slot on a path its simulated return after its round trip times the part of the slot its amount
+// fills (sizeOf: the order's amount at m orders, at most what the share trades, and that part). Greedy: at each m the
+// candidate that raises the value most (one per group), the book's value at m its log growth with the tail priced
+// (mcBookValue, m slots); the count the m of the highest value (the fewest on a tie). An unfilled order's slot is cash
+// (exactly 0 on its paths). Returns the candidates in the order taken, the first count of them the book.
 struct McCount {
   std::vector<std::size_t> order;  // the candidates in the order the greedy took them
   std::size_t count = 0;           // the book: the first count of them

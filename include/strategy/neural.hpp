@@ -57,11 +57,11 @@ constexpr std::size_t kNF = 15, kNR = 12, kNP = 32;  // features (the first kNR 
 // traits, with the ranks.
 constexpr std::size_t kNT = 4;
 
-// A candidate's trade at a reset: its learnt order, its features (above), its round trip (a fraction of the order) and
-// its share's daily volatility.
+// A candidate's trade at a reset: its learnt order (its round trip in it), its features (above) and its share's daily
+// volatility.
 struct NnTrade {
   McOrder ord;
-  double tf[kNT] = {}, cost = 0, vol = 0;
+  double tf[kNT] = {}, vol = 0;
 };
 
 struct NnSample {
@@ -672,7 +672,7 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
   if (out.trade) {
     mcDays(t, d.T, s, 0, true, days);
     bool bought = false;
-    const double r = mcSlot(d, t, i, days, tr->ord, 1.0, 1.0, nullptr, &bought), net = bought ? r - tr->cost : 0.0;
+    const double r = mcSlot(d, t, i, days, tr->ord, 1.0, 1.0, nullptr, &bought), net = bought ? r : 0.0;
     out.net = float(net), out.nv = float(net / tr->vol);
     for (std::size_t k = 0; k < kNT; ++k) out.tf[k] = float(tr->tf[k]);
   }
