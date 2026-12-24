@@ -193,13 +193,22 @@ struct McReset {
   std::vector<double> book, share;
 };
 
-// scale: each listed share's spread from the network (empty: the plain Monte Carlo): the drawn days' scale.
+// A share's futures as the encoder shapes them (include/strategy/ecga.hpp): each drawn day's move times scale, and
+// drift (a log return over the horizon) spread evenly over its days.
+struct McShape {
+  double scale = 1, drift = 0;
+};
+
+// shape: each listed share's from the encoder (empty: the plain Monte Carlo).
 inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>& list, const std::vector<McOrder>& orders, std::size_t k, const McSpec& s,
-                  std::uint64_t resetKey, const Backend& b, McReset& r, const std::vector<double>& scale = {}) {
+                  std::uint64_t resetKey, const Backend& b, McReset& r, const std::vector<McShape>& shape = {}) {
   const std::size_t P = s.paths, S = list.size();
   r.book.assign(P, 0.0), r.share.assign(S * P, 0.0);
   std::vector<double> adj(S), sc(S, 1.0);
-  for (std::size_t j = 0; j < S; ++j) adj[j] = mcAdjust(d, t0, list[j], s), sc[j] = j < scale.size() ? scale[j] : 1.0;
+  for (std::size_t j = 0; j < S; ++j) {
+    const McShape sh = j < shape.size() ? shape[j] : McShape{};
+    adj[j] = mcAdjust(d, t0, list[j], s) * (sh.drift != 0 ? std::exp(sh.drift / double(s.horizon)) : 1.0), sc[j] = sh.scale;
+  }
   std::vector<McTable> tab(S);  // the fused kernel: each share's scaled bars once for the reset
   b.parallelFor(S, [&](std::size_t a, std::size_t e) {
     for (std::size_t j = a; j < e; ++j) mcTable(d, t0, list[j], sc[j], s, tab[j]);
