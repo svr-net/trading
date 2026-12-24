@@ -26,8 +26,9 @@
 //   backtest  walk-forward, day by day, on the days known then only, AFTER THE BROKER'S COSTS (netrec, default on):
 //             each filled trade pays its round trip (IBKR's tiered commission both ways, scaled to the order with its
 //             minimum, the US sale fees, stamp duty or the exchange's tax), so the record, the scan's choice of the
-//             number of trades and its split of the money are after costs; mccost (default on) learns the stops
-//             net of them. The scan replays the trades on their real 5-minute bars (include/scan/intraday.hpp).
+//             number of trades and its split of the money are after costs; the simulation charges each order's
+//             round trip too (mccost: the part of it, default all; each market learns its own). The scan replays
+//             the trades on their real 5-minute bars (include/scan/intraday.hpp).
 //   orders    the next session's, in order of expected return after their own costs; one its costs make a loss is
 //             not placed.
 // Outputs: --json the page's report (no prices: the data licence), --orders the bridge's book (with prices; the
@@ -558,11 +559,12 @@ int main(int argc, char** argv) {
   // its drawn days) by what the encoder learnt walk-forward. The book: the k candidates with the most expected log
   // growth together less mcesl times their expected shortfall (the mean of their worst 2.5% of futures): the tail
   // priced (mcChoose). Each candidate's slot is the trade that would be placed: its learnt buy limit, take-profit and
-  // stop, held up to `hold` sessions, before costs; only the candidates whose learnt trade gains are simulated. The
-  // costs come only at the last step, once the orders are final: an order they make a loss is dropped (the final
+  // stop, held up to `hold` sessions, after mccost times its round trip (1: all of it, so a share that costs more to
+  // trade is not chosen for its wider futures alone; 0: none, the futures alone); only the candidates whose learnt
+  // trade gains are simulated. The final orders pay their whole costs: an order they make a loss is dropped (the final
   // list's, the backtest's).
   P.emplace("mcpaths", 500.0), P.emplace("mcblock", 5.0), P.emplace("mcwindow", 750.0), P.emplace("mcseed", 1.0);
-  P.emplace("mcesl", 0.0);
+  P.emplace("mcesl", 0.0), P.emplace("mccost", 1.0);
   // mcnnstep: the network learns every that many sessions (0: at the resets only): each day's realised bars become
   // known after its close, and with 1 the network takes them in the same evening (new samples every session, a pass
   // over the newest), not up to a month later at the next reset.
@@ -821,7 +823,8 @@ int main(int argc, char** argv) {
     const std::string ver = "tradelv-17";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs; 16: at the order size's power of two; 17: a buy during the day fills only on the value traded under its limit
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P)
-      if (!((pk == "dayentry" || pk == "auctionpart") && pv == 1) && pk != "learnsize")  // learnsize: in learnCap, below
+      // learnsize: in learnCap, below; mccost: the simulation's books only, not the trades learnt here
+      if (!((pk == "dayentry" || pk == "auctionpart") && pv == 1) && pk != "learnsize" && pk != "mccost")
         lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);  // at their defaults: the caches before them
     lcGlobal = fnv(fnv(lcGlobal, &learnCap, sizeof learnCap), &unit, sizeof unit);
     char hx[32];
@@ -1284,22 +1287,6 @@ int main(int argc, char** argv) {
   };
   const bool staleOpen = P["staleopen"] > 0;
   std::size_t nStale = 0;
-  // The trade a candidate would be placed with after t's close (its learnt buy, take-profit, stop), as the simulation
-  // trades it: its levels as fractions of t's close, the stop's slip, its round trip at the broker.
-  const auto orderOf = [&](std::size_t t, std::size_t i) {
-    strat::McOrder od;
-    const auto lv = tradeLv(t, i);
-    const double c0 = d.Cf[t * N + i];
-    if (!(c0 > 0)) return od;
-    od.lim = lv[3] / c0, od.take = lv[0] / c0, od.stop = lv[1] / c0, od.slip = slipAt(t + 1, i), od.allDay = lv[4] > 0;
-    od.hold = lv[5] >= 0 ? std::size_t(lv[8]) : 1;
-    od.amount = learnCap, od.unit = unit;  // its limits fill only on the value traded beyond them, at the learnt order size
-    return od;
-  };
-  strat::McSpec mc;
-  mc.paths = std::max<std::size_t>(20, std::size_t(P["mcpaths"])), mc.horizon = holdN;
-  mc.block = std::max<std::size_t>(1, std::size_t(P["mcblock"])), mc.window = std::max<std::size_t>(60, std::size_t(P["mcwindow"]));
-  mc.seed = std::uint64_t(P["mcseed"]);
   // --money: the book's number of orders learnt each evening, so an order's amount: the money over it (else --capital)
   std::vector<std::size_t> countAt(T, 0);
   const auto amountAt = [&](std::size_t t) { return o.money > 0 && countAt[t] ? o.money / double(countAt[t]) : o.capital; };
@@ -1309,6 +1296,25 @@ int main(int argc, char** argv) {
     const double amount = !(std::isfinite(v) && v > 0) ? each : std::min(each, o.advShare * v);
     return c > 0 ? costs.roundTrip(amount, d.tickers[i], c / unit) : 0.0;
   };
+  // The trade a candidate would be placed with after t's close (its learnt buy, take-profit, stop), as the simulation
+  // trades it: its levels as fractions of t's close, the stop's slip, its round trip at the broker (the simulation's
+  // books: mccost of it; the behaviour's trades: all of it).
+  const double mcCost = std::max(0.0, P["mccost"]);
+  const auto orderOf = [&](std::size_t t, std::size_t i, double costPart) {
+    strat::McOrder od;
+    const auto lv = tradeLv(t, i);
+    const double c0 = d.Cf[t * N + i];
+    if (!(c0 > 0)) return od;
+    od.lim = lv[3] / c0, od.take = lv[0] / c0, od.stop = lv[1] / c0, od.slip = slipAt(t + 1, i), od.allDay = lv[4] > 0;
+    od.hold = lv[5] >= 0 ? std::size_t(lv[8]) : 1;
+    od.amount = learnCap, od.unit = unit;  // its limits fill only on the value traded beyond them, at the learnt order size
+    od.cost = costPart * tripOf(t, i);
+    return od;
+  };
+  strat::McSpec mc;
+  mc.paths = std::max<std::size_t>(20, std::size_t(P["mcpaths"])), mc.horizon = holdN;
+  mc.block = std::max<std::size_t>(1, std::size_t(P["mcblock"])), mc.window = std::max<std::size_t>(60, std::size_t(P["mcwindow"]));
+  mc.seed = std::uint64_t(P["mcseed"]);
   // A candidate's trade at day t (the learner's samples and the behaviour's forecasts): its order, its round trip, its
   // share's daily volatility, and its features in those volatilities (bounded): its learnt edge before costs, how far
   // under the close its buy limit is, its bracket's width (0 without both levels), its round trip.
@@ -1316,11 +1322,11 @@ int main(int argc, char** argv) {
     strat::NnTrade x;
     const auto lv = tradeLv(t, i);
     const double s = d.sigma[t * N + i];
-    x.ord = orderOf(t, i), x.cost = tripOf(t, i), x.vol = std::isfinite(s) && s > 0 ? s : 0.02;
+    x.ord = orderOf(t, i, 1.0), x.vol = std::isfinite(s) && s > 0 ? s : 0.02;
     x.tf[0] = std::clamp(lv[2] / x.vol, -2.0, 2.0);
     x.tf[1] = std::clamp((1 - x.ord.lim) / x.vol, -2.0, 4.0);
     x.tf[2] = x.ord.take > 0 && x.ord.stop > 0 ? std::clamp((x.ord.take - x.ord.stop) / x.vol, 0.0, 8.0) : 0.0;
-    x.tf[3] = std::clamp(x.cost / x.vol, 0.0, 2.0);
+    x.tf[3] = std::clamp(x.ord.cost / x.vol, 0.0, 2.0);
     return x;
   };
   // The part of a slot a trade really fills: its order is at most advShare of the share's traded value (a share that
@@ -1492,7 +1498,7 @@ int main(int argc, char** argv) {
     gateResets += net.gated(), gateOn += gated;
     if (gated) features(t);
     for (const auto& [sc_, i] : c)
-      if (tradeLv(t, i)[2] > 0 && (!gated || (nnOk[i] && net.gateOf(&nnF[i * strat::kNF], tradeOf(t, i).tf) > 0))) cand.push_back(i), ords.push_back(orderOf(t, i));
+      if (tradeLv(t, i)[2] > 0 && (!gated || (nnOk[i] && net.gateOf(&nnF[i * strat::kNF], tradeOf(t, i).tf) > 0))) cand.push_back(i), ords.push_back(orderOf(t, i, mcCost));
     if (!cand.empty()) {  // the simulation chooses: every candidate's trade on the same futures
       strat::McReset rr;
       scalesFor(t, cand, sc);
@@ -1519,8 +1525,8 @@ int main(int argc, char** argv) {
             return amount >= price && amount >= o.minOrder ? amount / each : 0.0;
           };
           const auto mcc = strat::mcChooseCount(rr, cand.size(), mc.paths, P["mcesl"], group, sizeOf);
-          // the list in the simulation's order, every group's representative: the final step keeps the first count of
-          // them that pay after their costs (the costs only there)
+          // the list in the simulation's order (its futures after each order's round trip), every group's representative:
+          // the final step keeps the first count of them that pay after their costs
           for (std::size_t q : mcc.order) simBook.push_back(cand[q]);
           countAt[t] = mcc.count;
         } else {  // greedy: the first k are the book (mcgrow: as many as raise its value)
@@ -1601,7 +1607,7 @@ int main(int argc, char** argv) {
     // book's.
     if (!target.empty()) {
       std::vector<strat::McOrder> ords;
-      for (std::size_t i : target) ords.push_back(orderOf(L, i));
+      for (std::size_t i : target) ords.push_back(orderOf(L, i, mcCost));
       strat::McReset rr;
       std::vector<strat::McShape> sc;
       scalesFor(L, target, sc);
@@ -1965,7 +1971,7 @@ int main(int argc, char** argv) {
       const auto& list = resets[x].second;
       if (t0 + mc.horizon >= T || list.empty()) continue;
       std::vector<strat::McOrder> ords;
-      for (std::size_t i : list) ords.push_back(orderOf(t0, i));
+      for (std::size_t i : list) ords.push_back(orderOf(t0, i, mcCost));
       strat::mcRun(d, t0, list, ords, k, mc, t0, *backend, rr, resetSc[x]);
       const double real = strat::mcReal(d, t0, list, ords, k, mc);
       double below = 0, m = 0;

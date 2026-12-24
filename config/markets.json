@@ -18,7 +18,8 @@
         "args": ["--adv-share", "0.02"],
         "learn": {
           "dayentry": [0],
-          "learnsize": [2048, 1024, 4096]
+          "learnsize": [1024, 2048, 4096],
+          "mccost": [1, 0]
         }
       },
       "shadows": [],
@@ -43,8 +44,9 @@
           "auctionpart": 0.2
         },
         "learn": {
-          "dayentry": [1, 0],
-          "learnsize": [8192, 4096, 2048]
+          "dayentry": [0],
+          "learnsize": [2048, 4096, 8192],
+          "mccost": [1, 0]
         }
       },
       "shadows": [],
@@ -69,7 +71,8 @@
         },
         "learn": {
           "dayentry": [1, 0],
-          "learnsize": [8192, 4096, 2048]
+          "learnsize": [8192, 4096],
+          "mccost": [1, 0]
         }
       },
       "shadows": [],
@@ -109,8 +112,9 @@
           "auctionpart": 0.2
         },
         "learn": {
-          "dayentry": [1, 0],
-          "learnsize": [8192, 4096, 2048]
+          "dayentry": [0],
+          "learnsize": [2048, 4096, 8192],
+          "mccost": [1, 0]
         }
       },
       "shadows": [],
@@ -134,8 +138,9 @@
           "auctionpart": 0.2
         },
         "learn": {
-          "dayentry": [1, 0],
-          "learnsize": [8192, 4096, 2048]
+          "dayentry": [0],
+          "learnsize": [8192, 4096, 2048],
+          "mccost": [1, 0]
         }
       },
       "shadows": [],

@@ -17,9 +17,11 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   on its own share's last 250 sessions, replayed after the trade's round-trip costs; an order is placed only when that
   pays; the all-day order is the engine's choice per share where its own history pays.
 - **Each market's own settings (`live.learn` in `config/markets.json`):** the settings a market lists (buying during the
-  day or only in the opening auction, `dayentry`; the order size its trades are learnt at, `learnsize`) are learnt per
-  market: every combination is run and replayed at each scan and chosen walk-forward on the market's own replayed record,
-  each day the one whose year before was best, so they move with its results. Every market's auction fills are judged at
+  day or only in the opening auction, `dayentry`; the order size its trades are learnt at, `learnsize`; how much of each
+  order's round trip the simulation charges, `mccost`) are learnt per market: every combination is run and replayed at
+  each scan and chosen walk-forward on the market's own replayed record, each day the one whose year before was best,
+  so they move with its results. The chosen record starts at its first choice (60 days in), with no stand-in setting's
+  days before it. Every market's auction fills are judged at
   most 20% of the opening 5-minute bar (`auctionpart`, not learnt: the yardstick every combination is judged by).
 - **Held up to 2 sessions (`hold`), each trade its own period:** learnt with its buy and bracket (1 or 2 sessions,
   scored per session held); the bracket is fixed at the buy and, held overnight, always has a stop; it works at IBKR from the
