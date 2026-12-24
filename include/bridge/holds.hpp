@@ -50,21 +50,6 @@ inline const std::map<std::string, Venue>& exchangeVenue() {
       {"FRA", {"IBIS", "EUR"}},   {"OSL", {"OSE", "NOK"}},    {"ASX", {"ASX", "AUD"}},      {"SGX", {"SGX", "SGD"}}};
   return v;
 }
-struct OpenAt {
-  std::string zone;
-  int hour, minute;
-};
-inline const std::map<std::string, OpenAt>& marketOpen() {
-  static const std::map<std::string, OpenAt> v{{"UK", {"Europe/London", 8, 0}}, {"EU", {"Europe/Paris", 9, 0}}, {"US", {"America/New_York", 9, 30}},
-                                               {"APAC", {"Australia/Sydney", 10, 0}}, {"INDEX", {"Europe/Berlin", 9, 0}}};
-  return v;
-}
-// Each market's regular session in minutes (its daily volatility spread over them: a bar's normal volatility).
-inline int sessionMinutes(const std::string& market) {
-  static const std::map<std::string, int> v{{"UK", 510}, {"EU", 510}, {"US", 390}, {"APAC", 360}, {"INDEX", 510}};
-  const auto it = v.find(market);
-  return it == v.end() ? 390 : it->second;
-}
 inline const std::map<std::string, OpenAt>& auctionEnd() {
   static const std::map<std::string, OpenAt> v{{"ASX", {"Australia/Sydney", 10, 12}}, {"SGX", {"Asia/Singapore", 9, 2}}};
   return v;

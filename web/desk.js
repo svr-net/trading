@@ -6,18 +6,19 @@ import { eodJson, runs, ago, pill, stepText } from './eod.js?v=7';
 const $ = (id) => document.getElementById(id);
 const MARKETS = ['UK', 'EU', 'US', 'APAC', 'INDEX'];
 // Each market's regular session in its own time zone (the bridge trades the opening and the closing auction).
+// each market's clock and its exchanges (its sessions, holidays and early closes: the bridge's calendar, below)
 const SESSIONS = {
-  UK: ['Europe/London', '08:00', '16:30', 'London'],
-  EU: ['Europe/Paris', '09:00', '17:30', 'Amsterdam · Xetra'],
-  US: ['America/New_York', '09:30', '16:00', 'New York'],
-  APAC: ['Australia/Sydney', '10:00', '16:00', 'Sydney · Singapore'],
-  INDEX: ['Europe/Berlin', '09:00', '17:30', 'Xetra ETFs'],
+  UK: ['Europe/London', 'London'],
+  EU: ['Europe/Paris', 'Amsterdam · Xetra'],
+  US: ['America/New_York', 'New York'],
+  APAC: ['Australia/Sydney', 'Sydney · Singapore'],
+  INDEX: ['Europe/Berlin', 'Xetra ETFs'],
 };
 const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
 const marketDay = (m) => new Intl.DateTimeFormat('en-CA', { timeZone: SESSIONS[m][0] }).format(new Date());
 
-const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, next: {}, charts: {}, chart: null };
+const state = { market: stored('deskMarket', 'UK'), runs: null, portfolio: null, watch: null, trades: {}, sessions: {}, next: {}, charts: {}, chart: null };
 if (!MARKETS.includes(state.market)) state.market = 'UK';
 
 // ---- small helpers
@@ -48,19 +49,18 @@ function log(text, ok) {
   $('log').prepend(li);
 }
 
-// ---- the markets' clocks
+// ---- the markets' clocks: the market's own time, and its session from the bridge's calendar (bridge/calendar.hpp; its
+// /trades sessions, each its open and its close in UTC, an early close's): open now, or when it opens next
 function session(m, now = new Date()) {
-  const [zone, open, close] = SESSIONS[m];
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
-    .formatToParts(now).map((p) => [p.type, p.value]));
-  const mins = (+parts.hour) * 60 + (+parts.minute);
-  const at = (s) => { const [h, mi] = s.split(':').map(Number); return h * 60 + mi; };
-  const weekday = !['Sat', 'Sun'].includes(parts.weekday);
-  const o = at(open), c = at(close);
-  const isOpen = weekday && mins >= o && mins < c;
-  const span = (x) => (x >= 60 ? `${Math.floor(x / 60)} h ${x % 60} min` : `${x} min`);
-  const note = isOpen ? `closes in ${span(c - mins)}` : weekday && mins < o ? `opens in ${span(o - mins)}` : 'opens next trading day';
-  return { time: `${parts.hour}:${parts.minute}`, isOpen, note };
+  const zone = SESSIONS[m][0];
+  const time = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
+  const s = (state.sessions[m] || []).find((x) => new Date(x.closes) > now);
+  if (!s) return { time, isOpen: false, note: 'its sessions not read yet' };
+  const opens = new Date(s.opens), closes = new Date(s.closes);
+  const span = (ms) => { const x = Math.ceil(ms / 60000); return x >= 60 ? `${Math.floor(x / 60)} h ${x % 60} min` : `${x} min`; };
+  if (now >= opens) return { time, isOpen: true, note: `closes in ${span(closes - now)}` };
+  const day = new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short' }).format(opens);
+  return { time, isOpen: false, note: opens - now < 864e5 ? `opens in ${span(opens - now)}` : `opens ${day}` };
 }
 // The next session's orders as the bridge has them: none when the market has no money; each placed at the open while
 // the market's money lasts (in rank order, no margin) or waiting for money to free up (the scan marks which).
@@ -111,7 +111,7 @@ function renderMarkets() {
     b.setAttribute('aria-pressed', String(m === state.market));
     b.replaceChildren(
       Object.assign(el('div', null, 'row'), {}),
-      el('div', SESSIONS[m][3], 'clock'),
+      el('div', SESSIONS[m][1], 'clock'),
       Object.assign(el('div', null, 'row'), {}),
       el('div', `${d.known ? `${d.bought} bought today · ${d.held} held · ` : ''}${d.n} next${d.w ? ` · ${d.w} waiting` : ''}`, 'day'),
     );
@@ -179,7 +179,7 @@ function renderConn() {
 // ---- the selected market: today and the next session
 function renderMarket() {
   const m = state.market;
-  $('mkt-title').textContent = `${m} · ${SESSIONS[m][3]}`;
+  $('mkt-title').textContent = `${m} · ${SESSIONS[m][1]}`;
   // the market's last run
   const lastRun = (state.runs || []).find((r) => r.market === m);
   const t = state.trades[m];
@@ -523,6 +523,7 @@ async function refreshTrades(m) {
     const s = await eodJson(`bridge/cloud/${m}/state.json`);
     if (!changed(`trades-${m}`, s)) { renderConn(); return; }
     const was = state.trades[m]?.checks?.last;
+    if (s?.sessions) state.sessions[m] = s.sessions;  // the calendar's, fresh whatever day the read is
     state.trades[m] = s && s.date === marketDay(m) ? s : { shares: [], error: s ? `Nothing read for today yet (last: ${s.date}).` : 'Nothing read for this market yet.' };
     const ck = state.trades[m].checks;
     if (was && ck?.last && ck.last > was && (ck.acted || ck.ok === false)) log(`${new Date(ck.last).toLocaleString('en-GB')} · 5-minute check ${m}: ${ck.ok === false ? 'FAILED' : ck.acted || 'OK'} (${ck.count} today)`, ck.ok !== false);

@@ -34,6 +34,7 @@ const files = {
       { label: 'Open profit', value: 15.25, currency: 'GBP', profit: true }],
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, checks: { day: today, count: 42, last: now, ok: true, every: 5 },
+    sessions: [{ day: today, opens: new Date(Date.now() - 3600e3).toISOString(), closes: new Date(Date.now() + 7200e3).toISOString() }],
     shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }],
     day: { pnl: 15, currency: 'GBP', bought: 1, held: 1 },
     held: [{ ticker: 'AAA', qty: 10, since: '2026-12-02', entry: 349.5, price: 351, take: 372.1, stop: 302.4, takeRel: 0.0601, stopRel: -0.1385, session: '2 of 2', open: 15, ret: 0.0043 }] }),
@@ -122,6 +123,10 @@ await step('the account and positions from bridge/cloud/account.json', async () 
 });
 await step('Today from bridge/cloud/UK/state.json', async () => {
   await page.waitForFunction(() => /bought, held/.test(document.getElementById('today').textContent), null, { timeout: 15000 });
+});
+await step("the markets' clocks from the bridge's calendar (its sessions): the UK open, closing in 2 hours", async () => {
+  await page.waitForFunction(() => { const b = document.querySelector('#markets button[data-m="UK"]');
+    return b && /^closes in (1 h 59 min|2 h 0 min)$/.test(b.title) && b.querySelector('.sess')?.textContent === 'open'; }, null, { timeout: 15000 });
 });
 await step('Today: a share bought today and held under its bracket in one row: the take-profit and stop working, its second session', async () => {
   await page.waitForFunction(() => { const t = document.getElementById('today'), r = [...t.querySelectorAll('tbody tr')].filter((x) => /AAA/.test(x.textContent));
@@ -233,12 +238,16 @@ await step('the old address desk.html leads to the desk', async () => {
   await p2.close();
 });
 await step("a market whose day is an old one: Today says so, not the old day's trades", async () => {
-  files['bridge/cloud/EU/state.json'] = JSON.stringify({ market: 'EU', date: '2026-11-20', shares: [{ ticker: 'OLD', state: 'bought, held', bought: 1, buy: 1, held: 1 }] });
+  files['bridge/cloud/EU/state.json'] = JSON.stringify({ market: 'EU', date: '2026-11-20', shares: [{ ticker: 'OLD', state: 'bought, held', bought: 1, buy: 1, held: 1 }],
+    sessions: [{ day: 'next', opens: new Date(Date.now() + 3 * 864e5).toISOString(), closes: new Date(Date.now() + 3 * 864e5 + 30600e3).toISOString() }] });
   const p3 = await ctx.newPage();
   p3.on('pageerror', (e) => errors.push(e.message));
   await p3.goto(`${base}/#today`);
   await p3.click('#markets button[data-m="EU"]');
   await p3.waitForFunction(() => /Nothing read for today yet \(last: 2026-11-20\)/.test(document.getElementById('today').textContent) && !/OLD/.test(document.getElementById('today').textContent), null, { timeout: 15000 });
+  // the calendar's sessions kept from the old day's read (a holiday's): closed, opening in 3 days
+  await p3.waitForFunction(() => { const b = document.querySelector('#markets button[data-m="EU"]');
+    return b && /^opens [A-Z][a-z]{2},? \d{1,2} [A-Z][a-z]{2}$/.test(b.title) && b.querySelector('.sess')?.textContent === 'closed'; }, null, { timeout: 15000 });
   await p3.close();
 });
 await step("the desk's data not reachable: the pill says so", async () => {
