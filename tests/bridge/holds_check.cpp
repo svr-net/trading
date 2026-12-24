@@ -141,6 +141,13 @@ static std::string euBook() {
   T* buy3 = b3.find("MC", "BUY");
   check(buy3->order.tif == "DAY" && buy3->order.limit == 503 && contains(day, "then all day"), day);
   for (const auto& x : {placed, late, day}) check(!contains(x, "503") && !contains(x, "500"), x);  // the summaries name no price
+  {  // 31 Dec: Frankfurt shut while Euronext trades its half day (bridge/calendar.hpp): Paris's share bought, not Frankfurt's
+    at("Europe/Paris", 8, 50);
+    FakeBroker bf;
+    const ojson two = book("uk", 5, 5, ojson::array({order("PAR:MC", 500, 503, 0.01, 5, 6000, 8000), order("FRA:SAP", 200, 201, 0.01, 5, 6000, 8000)}));
+    const std::string nye = run(bf, "EU", "place", dir / "holds-EU-nye.json", two, "2026-12-31");
+    check(bf.find("MC", "BUY") && !bf.find("SAP", "BUY") && contains(nye, "SAP: its exchange does not trade through today's close, not bought"), nye);
+  }
   // another market's position takes none of this market's money (21 Dec: the UK's DOCS counted in every market's, Europe
   // and INDEX left no money for their books)
   FakeBroker b4;

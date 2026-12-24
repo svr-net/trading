@@ -30,6 +30,7 @@
 #include <nlohmann/json.hpp>
 
 #include "bridge/broker.hpp"
+#include "bridge/calendar.hpp"
 
 namespace bridge {
 
@@ -250,12 +251,6 @@ inline std::pair<bool, std::string> sellOut(Broker& ib, const Share& share, doub
   return {true, c.symbol + ": sell " + kind + " did not survive" + s1 + "; limit at the 20-day low instead: " + f2.fate + s2};
 }
 
-// A yyyy-mm-dd day (std::chrono::parse is not in every compiler yet).
-inline std::chrono::sys_days parseDay(const std::string& day) {
-  int y = 1970, m = 1, d = 1;
-  std::sscanf(day.c_str(), "%d-%d-%d", &y, &m, &d);
-  return std::chrono::sys_days{std::chrono::year{y} / m / d};
-}
 // IBKR's yyyymmdd-hh:mm:ss (UTC).
 inline std::chrono::sys_seconds parseStamp(const std::string& t) {
   int y = 1970, mo = 1, d = 1, h = 0, mi = 0, se = 0;
@@ -492,6 +487,10 @@ class Holds {
         lines_.push_back(sym + ": already being sold today");
         continue;
       }
+      if (!tradesToday(str(pos, "ticker"))) {
+        lines_.push_back(sym + ": its exchange does not trade through today's close: sold on its next session");
+        continue;
+      }
       const Position& h = held_[sym];
       const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : h.qty, h.qty);
       cancelStops(sym);
@@ -703,6 +702,9 @@ class Holds {
     return mo.hour * 60 + mo.minute + 5 * int(n > 0 ? n - 1 : 0);
   }
   // Its opening's noise not over yet (the market's time now before its openUntil, today).
+  // A share of the book trades today (bridge/calendar.hpp): one listed on another exchange than its market's, closed
+  // today or closing before the market does, is left alone (not bought, not adjusted, not sold, its session not counted).
+  bool tradesToday(const std::string& ticker) const { return calendar::shareOpen(market_, ticker, today_); }
   bool inOpening(const ojson& pos) const {
     if (!pos.is_object() || !pos.contains("openUntil") || !pos.at("openUntil").is_string() || !has(pos, "openDrop")) return false;
     const std::string u = pos.at("openUntil").get<std::string>();
@@ -809,6 +811,7 @@ class Holds {
       guard[tk] = {sym, std::max(1LL, guarded_.at(sym))};
       cands[tk] = {sym, p.share, 1.0, true, "guarded"};
     }
+    std::erase_if(cands, [&](const auto& kv) { return !tradesToday(kv.first); });
     // the shares discovered beyond the day's plans (the market's universe in turn): bought by the rescan as any other
     // when it learns a buy from the price now; none late in the session or without the market's money
     const bool late = now >= open + std::chrono::minutes(sessionMinutes(market_) - kLateCutoffMinutes);
@@ -817,6 +820,7 @@ class Holds {
       std::set<std::string> known;
       for (const auto& [tk, cd] : cands) known.insert(tk);
       found = discoverNext(known);
+      std::erase_if(found, [&](const auto& f) { return !tradesToday(f.first); });
     }
     std::map<std::string, std::vector<std::array<double, 4>>> bars;  // the engine's prices (IBKR's over the scale)
     // the bars asked for side by side, in the order that matters: the shares held, today's orders, the watched ones
@@ -1265,6 +1269,10 @@ class Holds {
         if (!watching) lines_.push_back(sym + ": another of the bridge's books holds it, not bought");
         continue;
       }
+      if (!tradesToday(ticker)) {
+        if (!watching) lines_.push_back(sym + ": its exchange does not trade through today's close, not bought");
+        continue;
+      }
       if (!watching && free <= 0) {
         lines_.push_back(sym + ": every slot of the book held, not bought");
         continue;
@@ -1457,6 +1465,10 @@ class Holds {
       }
       if (str(pos, "exiting") == today_) {
         lines_.push_back(sym + ": being sold since the open (the daily update): not offered at the close");
+        continue;
+      }
+      if (!tradesToday(str(pos, "ticker"))) {
+        lines_.push_back(sym + ": its exchange does not trade through today's close: not offered, the session not counted");
         continue;
       }
       const long long closes = (has(pos, "closes") ? (long long)num(pos, "closes") : 0) + 1;
