@@ -3,7 +3,8 @@
 // days through it (tests/bridge/schedule_check.cpp). Times are the market's own (summer and winter), overridable as
 // AUTO_<MARKET>_PLACE / _CLOSE / _REPORT.
 //
-// A market's day (automatic markets):
+// A market's day (automatic markets; only on a day its exchange holds a session, bridge/calendar.hpp, an early close
+// bringing the close and every step after it forward by as much):
 //   leftovers   the model's shares from earlier days sold, from 30 minutes before the placing to 15 before the close
 //   place       the day's orders checked (a multi-day book: placed by hold-place), once the leftovers are settled
 //   hold-place  the multi-day book placed (once `place` is done)
@@ -120,8 +121,18 @@ struct World {
   bool momLeft = false;                       // weekly momentum left a position from an earlier week
   bool momHeld = false;                       // weekly momentum holds this week's picks
 };
-// The market's usual close (hh:mm): the US 16:00; elsewhere its close step's time.
-inline std::string usualClose(const std::string& m) { return m == "US" ? std::string("16:00") : times().at(m).close; }
+// The market's usual close (hh:mm): its open and its regular session (the US 16:00, the UK 16:30).
+inline std::string usualClose(const std::string& m) {
+  const auto& o = marketOpen().at(m);
+  const int c = o.hour * 60 + o.minute + sessionMinutes(m);
+  return std::format("{:02}:{:02}", c / 60, c % 60);
+}
+// How many minutes earlier than usual the market closes today (0: the usual close).
+inline int earlyBy(const std::string& m, const World& w) {
+  if (w.closesAt.empty()) return 0;
+  const std::string u = usualClose(m);
+  return (std::stoi(u.substr(0, 2)) * 60 + std::stoi(u.substr(3, 2))) - (std::stoi(w.closesAt.substr(0, 2)) * 60 + std::stoi(w.closesAt.substr(3, 2)));
+}
 // Weekly momentum's buying time in the market (hh:mm; "" none): US 10:00 (AUTO_US_MOMENTUM).
 inline std::string momentumAt(const std::string& m) { return m == "US" ? bridge::env("AUTO_US_MOMENTUM", "10:00") : bridge::env(("AUTO_" + m + "_MOMENTUM").c_str(), ""); }
 // The last half-hour's time in the market (hh:mm; "" none): US 15:30 (AUTO_US_LATE).
@@ -150,11 +161,16 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
   const auto running = [&](const std::string& s) { return w.running.count(s) > 0; };
   const auto between = [&](sys_seconds a, sys_seconds b) { return w.now >= a && w.now < b; };
   const unsigned wd = weekday(m, w.now);
-  // IBKR's daily bars, in every market the scans read (automatic or not: a market not traded still needs its bars for
-  // its scan and its record), 15 minutes to 6 hours after its report
+  // the day's steps go by the exchange's calendar (bridge/calendar.hpp): no trading step on a day it holds no session;
+  // an early close brings the close's steps forward with it (the close, the checks, the flat, the report, the data after)
   const auto& t = times().at(m);
   const bool up = w.gatewayUp;
-  if ((wd < 6 || w.weekends) && w.barsDaily && up && between(at(m, t.report, w.now, 15), at(m, t.report, w.now, 360)) && !isDone("bars") &&
+  const int early = earlyBy(m, w);
+  const auto close = [&](int add) { return at(m, t.close, w.now, add - early); };
+  const auto report = [&](int add) { return at(m, t.report, w.now, add - early); };
+  // IBKR's daily bars, in every market the scans read (automatic or not: a market not traded still needs its bars for
+  // its scan and its record), 15 minutes to 6 hours after its report
+  if ((wd < 6 || w.weekends) && w.barsDaily && up && between(report(15), report(360)) && !isDone("bars") &&
       !w.barsRunning && !w.stepsPending && mayTry(w, "bars", 20, 4))
     out.push_back("bars");
   if (!w.automatic) return out;
@@ -162,31 +178,32 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
       mayTry(w, "bars", 10, 0))
     out.push_back("bars");
   if (wd >= 6 && !w.weekends) return out;
-  if (w.intradayOn && up && between(at(m, t.report, w.now, 30), at(m, t.report, w.now, 360)) && !isDone("intraday") && !w.barsRunning && !w.stepsPending &&
+  if (w.intradayOn && up && between(report(30), report(360)) && !isDone("intraday") && !w.barsRunning && !w.stepsPending &&
       mayTry(w, "intraday", 30, 3))
     out.push_back("intraday");
-  const bool session = between(at(m, t.place, w.now, -30), at(m, t.close, w.now, -15));
+  if (!w.session) return out;
+  const bool session = between(at(m, t.place, w.now, -30), close(-15));
   if (up && session && !isDone("leftovers") && mayTry(w, "leftovers", 5, 3)) out.push_back("leftovers");
   const auto lt = w.attempts.find("leftovers");
   const bool settled = isDone("leftovers") || (lt != w.attempts.end() && lt->second.count > 0 && !running("leftovers"));
-  const bool placing = between(at(m, t.place, w.now), at(m, t.close, w.now, -15));
+  const bool placing = between(at(m, t.place, w.now), close(-15));
   if (up && settled && placing && !isDone("place") && w.buysOn && mayTry(w, "place", 5, 4)) out.push_back("place");
-  if (between(at(m, t.close, w.now), at(m, t.close, w.now, 9)) && !isDone("close") && mayTry(w, "close", 1, 0)) out.push_back("close");
+  if (between(close(0), close(9)) && !isDone("close") && mayTry(w, "close", 1, 0)) out.push_back("close");
   const bool hold = w.holdBook, protect = running("hold-protect");
   if (hold && up && isDone("place") && placing && !isDone("hold-place") && !running("place") && !protect && w.buysOn && mayTry(w, "hold-place", 5, 3))
     out.push_back("hold-place");
-  if (hold && up && between(at(m, t.close, w.now), at(m, t.close, w.now, 9)) && !isDone("hold-close") && !protect && mayTry(w, "hold-close", 2, 3))
+  if (hold && up && between(close(0), close(9)) && !isDone("hold-close") && !protect && mayTry(w, "hold-close", 2, 3))
     out.push_back("hold-close");
   // its window missed (IB Gateway down or hung at the close, 24 Nov): caught up within 6 hours of the close
-  if (hold && up && between(at(m, t.close, w.now, 10), at(m, t.close, w.now, 360)) && isDone("hold-place") && !isDone("hold-close") && !running("hold-close") &&
+  if (hold && up && between(close(10), close(360)) && isDone("hold-place") && !isDone("hold-close") && !running("hold-close") &&
       !protect && mayTry(w, "hold-record", 10, 3))
     out.push_back("hold-record");
-  if (hold && up && between(at(m, t.place, w.now), at(m, t.close, w.now)) && !running("hold-place") && !running("hold-close") && !protect &&
+  if (hold && up && between(at(m, t.place, w.now), close(0)) && !running("hold-place") && !running("hold-close") && !protect &&
       mayTry(w, "hold-protect", 5, 0))
     out.push_back("hold-protect");
-  if (up && between(at(m, t.close, w.now, 30), at(m, t.close, w.now, 240)) && !isDone("flat") && mayTry(w, "flat", 10, 0)) out.push_back("flat");
+  if (up && between(close(30), close(240)) && !isDone("flat") && mayTry(w, "flat", 10, 0)) out.push_back("flat");
   const std::string L = w.late ? lateAt(m) : "";
-  if (!L.empty() && up && w.session) {
+  if (!L.empty() && up) {
     const auto& o = marketOpen().at(m);
     const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute);
     const auto lateRunning = [&] { return running("late-enter") || running("late-cover") || running("late-final") || running("late-close") || running("late-left"); };
@@ -206,7 +223,7 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
       out.push_back("late-after");
   }
   const std::string M = w.momentum ? momentumAt(m) : "";
-  if (!M.empty() && up && w.session) {
+  if (!M.empty() && up) {
     const auto& o = marketOpen().at(m);
     const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute), C = w.closesAt.empty() ? usualClose(m) : w.closesAt;
     const auto momRunning = [&] {
@@ -230,7 +247,7 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
     if (w.weekLast && between(at(m, C, w.now, 5), at(m, C, w.now, 270)) && !isDone("mom-after") && !momRunning() && mayTry(w, "mom-after", 10, 0))
       out.push_back("mom-after");
   }
-  if (between(at(m, t.report, w.now), at(m, t.report, w.now, 180)) && !isDone("report") && mayTry(w, "report", 10, 0)) out.push_back("report");
+  if (between(report(0), report(180)) && !isDone("report") && mayTry(w, "report", 10, 0)) out.push_back("report");
   return out;
 }
 
