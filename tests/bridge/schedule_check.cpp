@@ -1,7 +1,7 @@
 // The bridge's day (bridge::schedule::due) walked through whole days every 30 seconds, each step it starts finishing at
 // once (a step that marks itself done does; a failing one does not): what starts when, how often, in which order;
 // the market's own time (London in winter, New York); a Saturday's bars, a Sunday's nothing; IB Gateway down all day;
-// the close's catch-up when the close failed; the daily bars in a market not automatic.
+// the close's catch-up when the close failed; the daily bars in a market not automatic; a holiday; an early close.
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -27,6 +27,16 @@ struct Day {
     const auto it = starts.find(s);
     if (it == starts.end() || it->second.empty()) return "-";
     return std::format("{:%H:%M}", floor<minutes>(zoned_time(sch::zoneOf(m), it->second.front()).get_local_time()));
+  }
+  std::string last(const std::string& s, const std::string& m) const {
+    const auto it = starts.find(s);
+    if (it == starts.end() || it->second.empty()) return "-";
+    return std::format("{:%H:%M}", floor<minutes>(zoned_time(sch::zoneOf(m), it->second.back()).get_local_time()));
+  }
+  std::set<std::string> steps() const {
+    std::set<std::string> out;
+    for (const auto& [s, v] : starts) out.insert(s);
+    return out;
   }
   std::size_t count(const std::string& s) const { return starts.count(s) ? starts.at(s).size() : 0; }
 };
@@ -109,5 +119,23 @@ int main() {
   for (const auto& [s, v] : pl.starts) plSteps.insert(s);
   expect(plSteps == std::set<std::string>{"bars"} && pl.count("bars") == 1 && pl.first("bars", "INDEX") == "18:10",
          "a market not automatic: its daily bars, once, 15 minutes after its report (" + pl.first("bars", "INDEX") + ")");
+  // a holiday (25 Dec: the exchange holds no session, bridge/calendar.hpp): no trading step, the data's alone
+  sch::World hol = auto0;
+  hol.session = false;
+  const Day hd = walk("US", "2026-12-25", hol);
+  std::string hdSteps;
+  for (const auto& s : hd.steps()) hdSteps += " " + s;
+  expect(hd.steps() == std::set<std::string>{"bars", "intraday"}, "a holiday: no trading step, only the data's (" + hdSteps + " )");
+  // an early close (24 Dec: New York at 13:00): the close's steps 3 hours earlier, the checks ending with them, the
+  // report and the data after them earlier too
+  sch::World early = auto0;
+  early.closesAt = "13:00";
+  const Day ed = walk("US", "2026-12-24", early);
+  expect(ed.first("close", "US") == "12:40" && ed.first("hold-close", "US") == "12:40" && ed.count("hold-close") == 1 && ed.first("flat", "US") == "13:10" &&
+             ed.first("report", "US") == "13:10" && ed.first("bars", "US") == "13:25" && ed.first("intraday", "US") == "13:40",
+         "an early close: the close and the book's close at 12:40, the flat check and the report 13:10, the daily bars 13:25, the 5-minute bars 13:40 (" +
+             ed.first("close", "US") + ", " + ed.first("flat", "US") + ", " + ed.first("bars", "US") + ")");
+  expect(ed.first("hold-protect", "US") == "09:20" && ed.last("hold-protect", "US") == "12:35" && ed.first("place", "US") == "09:20",
+         "an early close: the book placed at 09:20 and protected every 5 minutes until the close's step, none after it (the last " + ed.last("hold-protect", "US") + ")");
   return bad ? 1 : 0;
 }
