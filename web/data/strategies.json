@@ -59,8 +59,9 @@
      "recovery": 1,
      "groups": 4,
      "auctionpart": 0.2,
-     "dayentry": 1.0,
-     "learnsize": 8192.0
+     "dayentry": 0.0,
+     "learnsize": 4096.0,
+     "mccost": 0.0
     }
    }
   ],
