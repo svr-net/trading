@@ -5,7 +5,7 @@
 #              rebuilt unless this list changes
 #   build      the sources only (CMakeLists.txt, apps, include, backends): the layer a change rebuilds, only the
 #              programs the scans run (the checks' own programs are built in the check stage)
-#   check      the model's checks on a generated market (tools/check/strategy_check.sh), the scan's (ofm_scan test)
+#   check      the model's checks on a generated market (tools/check/strategy_check.sh), its encoder's (ecga_check), the scan's (ofm_scan test)
 #   tools      the runtime image the scan runs: the programs (and the replay, ofm_replay) and their runtime libraries. It does not wait for
 #              the checks (CI runs the check stage on every pull request; main only takes code that passed it), so the
 #              scans' image builds in minutes
@@ -34,7 +34,7 @@ RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null \
 FROM build AS check
 COPY tools/check/strategy_check.sh tools/check/
 RUN cmake --build build \
- && sh tools/check/strategy_check.sh build/ofm_strategy && build/ofm_scan test && build/eod_git_check build/eod_git build/ofm_eod \
+ && sh tools/check/strategy_check.sh build/ofm_strategy && build/ecga_check && build/ofm_scan test && build/eod_git_check build/eod_git build/ofm_eod \
  && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_late_check && build/bridge_momentum_check && build/bridge_store_check && build/bridge_mirror_check && touch /checked
 
 FROM alpine:${ALPINE} AS tools

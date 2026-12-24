@@ -18,7 +18,7 @@
 //   universe  every share with what the model needs: a real bar, a year of history and a volatility. No filter on
 //             price, value or anything else.
 //   model     at every reset, every tradable share's next session simulated by the nested Monte Carlo from blocks of
-//             real days, shaped by the differential neural network learnt walk-forward; the book is the `slots`
+//             real days, shaped by the ECGA conditional variance encoder learnt walk-forward; the book is the `slots`
 //             shares with the most expected log growth together on the same futures less mcesl times its expected
 //             shortfall (the tail priced), each trade's buy and bracket learnt on the same futures, after costs.
 //   book      `slots` positions (--slots, or X_NPICK), each 1/slots of the capital, bought and sold the same day
@@ -508,7 +508,7 @@ std::string jstr(const std::string& s) {
 
 // The model: no strategy and no filter. Every tradable share is a candidate (listed by its median traded value, an
 // order only: every one is simulated), and the neural nested Monte Carlo chooses the book (mc, mcnn, mcselect: each
-// share's next session simulated from blocks of real days shaped by the differential network learnt walk-forward;
+// share's next session simulated from blocks of real days shaped by the ECGA encoder learnt walk-forward;
 // the book with the most expected log growth less mcesl times its expected shortfall), each trade's bracket learnt
 // on the same simulated futures, after costs.
 class Model : public strat::Strategy {
@@ -551,15 +551,16 @@ int main(int argc, char** argv) {
   if (bf == strat::backends().end()) usage(("no back end '" + backendName + "' (see --list)").c_str());
   const auto backend = bf->second();
   strat::Params P = strategy->defaults();
-  // The nested Monte Carlo (include/strategy/montecarlo.hpp) with the differential neural network
-  // (include/strategy/neural.hpp): after every close each candidate's next `hold` sessions simulated,
-  // mcpaths futures from blocks of mcblock real days of the mcwindow sessions before (each share's own mean move taken
-  // out and the market's put in), each share's futures shaped (a drift and a volatility scale on its drawn days) by
-  // what the network learnt walk-forward. The book: the k candidates with the most expected log growth together less
-  // mcesl times their expected shortfall (the mean of their worst 2.5% of futures): the tail priced (mcChoose). Each
-  // candidate's slot is the trade that would be placed: its learnt buy limit, take-profit and stop, held up to `hold`
-  // sessions, before costs; only the candidates whose learnt trade gains are simulated. The costs come only at the
-  // last step, once the orders are final: an order they make a loss is dropped (the final list's, the backtest's).
+  // The nested Monte Carlo (include/strategy/montecarlo.hpp) with the ECGA conditional variance encoder
+  // (include/strategy/ecga.hpp, trained in include/strategy/neural.hpp): after every close each candidate's next `hold`
+  // sessions simulated, mcpaths futures from blocks of mcblock real days of the mcwindow sessions before (each share's
+  // own mean move taken out and the market's put in), each share's futures shaped (a drift and a volatility scale on
+  // its drawn days) by what the encoder learnt walk-forward. The book: the k candidates with the most expected log
+  // growth together less mcesl times their expected shortfall (the mean of their worst 2.5% of futures): the tail
+  // priced (mcChoose). Each candidate's slot is the trade that would be placed: its learnt buy limit, take-profit and
+  // stop, held up to `hold` sessions, before costs; only the candidates whose learnt trade gains are simulated. The
+  // costs come only at the last step, once the orders are final: an order they make a loss is dropped (the final
+  // list's, the backtest's).
   P.emplace("mcpaths", 500.0), P.emplace("mcblock", 5.0), P.emplace("mcwindow", 750.0), P.emplace("mcseed", 1.0);
   P.emplace("mcesl", 0.0);
   // mcnnstep: the network learns every that many sessions (0: at the resets only): each day's realised bars become
@@ -868,6 +869,14 @@ int main(int argc, char** argv) {
   struct LvScratch {
     std::vector<double> sm, s2, sd, fc, yB, yL, qB, qL, dB, dL, nh, nw, nw2;
     std::vector<double> sn;  // downside: the squares of the losing days' results, summed
+    // the replay's fused kernel (holdVec): the sessions after the buy, read once a replayed day; each take-profit's
+    // outcome on them, once a take-profit
+    struct Next {
+      double O, H, L, C, slip;
+      bool ok, highFirst;
+    };
+    std::vector<Next> next;
+    std::vector<char> tkOpen, tkHit;
   };
   // the session a trade is bought in: its open (with --split the price at the check's minute), high, low, close, the
   // value it traded and whether its high came first (after the minute)
@@ -971,12 +980,36 @@ int main(int argc, char** argv) {
     // most t (no later data).
     // lim: the buy's limit, the bracket's base (its take-profit and stop measured from the price the order is placed at)
     // bar: the session the trade is bought in (the whole session; with --split its rest after the check's minute)
+    // The fused kernel: what does not depend on the bracket once a call (the sessions after the buy, their slip and
+    // order of high and low), what depends on the take-profit alone once a take-profit (its level, its fill on the buy's
+    // day and on each session after: a division each), and the log of each exit once while the brackets in turn exit at
+    // the same price (most do: no bracket reached is the close). Each number computed exactly as bracket by bracket,
+    // so the same results, bit for bit.
     const auto holdVec = [&](std::size_t q, const DayBar& bar, double lim, double s, double E, bool late, std::vector<double>& y, std::vector<double>& y2, std::vector<double>& held) {
       const double O = bar.O, H = bar.H, Lw = bar.L, C = bar.C, sl0 = slipAt(q, i);
-      for (std::size_t a = 0; a < nA; ++a)
+      const std::size_t nJ = std::min(nH - 1, tEnd >= q ? tEnd - q : 0);  // the sessions after the buy known at tEnd
+      auto& nx = w.next;
+      nx.resize(nJ);
+      for (std::size_t u = 0; u < nJ; ++u) {
+        const std::size_t j = q + 1 + u;
+        auto& b = nx[u];
+        b.O = d.O[j * N + i], b.H = d.H[j * N + i], b.L = d.L[j * N + i], b.C = d.Cf[j * N + i];
+        b.ok = b.O > 0 && b.H > 0 && b.L > 0 && b.C > 0;
+        if (b.ok) b.slip = slipAt(j, i), b.highFirst = d.highFirst(j, i);
+      }
+      auto &tkO = w.tkOpen, &tkF = w.tkHit;
+      tkO.resize(nJ), tkF.resize(nJ);
+      double lastV = std::numeric_limits<double>::quiet_NaN(), lastR = 0;
+      for (std::size_t a = 0; a < nA; ++a) {
+        const double tk = tA[a] > 0 ? lim * (1 + tA[a] * s) : 0.0;
+        const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOverBar(H, Lw, bar.V, tk) >= learnCap));
+        for (std::size_t u = 0; u < nJ; ++u) {
+          const auto& b = nx[u];
+          tkO[u] = b.ok && tk > 0 && b.O >= tk;
+          tkF[u] = b.ok && tk > 0 && b.H >= tk && valueOverBar(b.H, b.L, d.V[(q + 1 + u) * N + i], tk) >= learnCap;
+        }
         for (std::size_t b = 0; b < nB; ++b) {
-          const double tk = tA[a] > 0 ? lim * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? lim * (1 - tB[b] * s) : 0.0;
-          const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOverBar(H, Lw, bar.V, tk) >= learnCap));
+          const double sl = tB[b] > 0 && tB[b] * s < 1 ? lim * (1 - tB[b] * s) : 0.0;
           const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || bar.highFirst));  // the real path's order
           double X = stopped ? std::min(sl, E) * sl0 : tH ? std::max(tk, E) : C, mark = C;
           bool open = !stopped && !tH;
@@ -986,20 +1019,23 @@ int main(int argc, char** argv) {
             if (last > tEnd) break;
             while (open && j < last) {
               ++j;
-              const double Oj = d.O[j * N + i], Hj = d.H[j * N + i], Lj = d.L[j * N + i], Cj = d.Cf[j * N + i];
-              if (!(Oj > 0 && Hj > 0 && Lj > 0 && Cj > 0)) continue;
-              const double sj = slipAt(j, i);
-              if (sl > 0 && Oj <= sl) X = Oj * sj, open = false;
-              else if (tk > 0 && Oj >= tk) X = Oj, open = false;
-              else if (sl > 0 && Lj <= sl && !(tk > 0 && Hj >= tk && valueOver(j, i, tk) >= learnCap && d.highFirst(j, i))) X = sl * sj, open = false;
-              else if (tk > 0 && Hj >= tk && valueOver(j, i, tk) >= learnCap) X = tk, open = false;
-              else mark = Cj;
+              const std::size_t u = j - q - 1;
+              const auto& nb = nx[u];
+              if (!nb.ok) continue;
+              if (sl > 0 && nb.O <= sl) X = nb.O * nb.slip, open = false;
+              else if (tkO[u]) X = nb.O, open = false;
+              else if (sl > 0 && nb.L <= sl && !(tkF[u] && nb.highFirst)) X = sl * nb.slip, open = false;
+              else if (tkF[u]) X = tk, open = false;
+              else mark = nb.C;
             }
-            const double r = std::log(std::max(1e-6, (open ? mark : X) / E));
+            const double v = (open ? mark : X) / E;
+            if (!(v == lastV)) lastV = v, lastR = std::log(std::max(1e-6, v));
+            const double r = lastR;
             y[h * nX + a * nB + b] = r, y2[h * nX + a * nB + b] = r * r;
             held[h * nX + a * nB + b] = double(j - q + 1);  // the sessions its slot was taken
           }
         }
+      }
     };
     // the actor: its state read back (the sessions up to qBase already in the sums), or written once they are (none
     // learnt from the check's minute: its sessions split there, no later check splits them alike, so none could read
@@ -1321,7 +1357,7 @@ int main(int argc, char** argv) {
   std::vector<double> nnF;
   std::vector<char> nnOk;
   std::size_t nnAt = SIZE_MAX;
-  std::vector<std::vector<double>> resetSc;  // each reset's scales (for its check on the real future)
+  std::vector<std::vector<strat::McShape>> resetSc;  // each reset's shapes (for its check on the real future)
   std::vector<Row> rows;
   // hold: the trades held over the night under the bracket fixed at their buy (tradebracket with hold)
   struct Carry {
@@ -1377,13 +1413,15 @@ int main(int argc, char** argv) {
     const double c1 = clock();
     prof.feat += c1 - c0;
   };
-  // The network's scales for a list of shares at day t (its features then; 1 without it).
-  const auto scalesFor = [&](std::size_t t, const std::vector<std::size_t>& list, std::vector<double>& sc) {
-    sc.assign(list.size(), 1.0);
+  // The encoder's shapes for a list of shares at day t (its features then, and each share's futures' spread D for the
+  // drift; the plain Monte Carlo without it).
+  const auto scalesFor = [&](std::size_t t, const std::vector<std::size_t>& list, std::vector<strat::McShape>& sc) {
+    sc.assign(list.size(), strat::McShape{});
     if (!net.trained) return;
     features(t);
+    float S[strat::kNP];
     for (std::size_t j = 0; j < list.size(); ++j)
-      if (nnOk[list[j]]) sc[j] = net.scaleOf(&nnF[list[j] * strat::kNF]);
+      if (nnOk[list[j]] && strat::nnPaths(d, t, list[j], mc, S)) sc[j] = net.shapeOf(&nnF[list[j] * strat::kNF], strat::nnSpread(S));
   };
   // The network learns at t (once a day at most): from every sample whose outcome is known by t's close, then the
   // day's own samples kept (their outcome known only later).
@@ -1445,7 +1483,7 @@ int main(int argc, char** argv) {
     of = c.size(), decided = t;
     target.clear();
     learn(t, 2);
-    std::vector<double> sc;
+    std::vector<strat::McShape> sc;
     // the candidates whose learnt trade gains (before costs) and, while the behaviour's record in this market shows it
     // keeps the better trades, whose like trades made money after their costs; each with its order
     std::vector<std::size_t> cand;
@@ -1565,7 +1603,7 @@ int main(int argc, char** argv) {
       std::vector<strat::McOrder> ords;
       for (std::size_t i : target) ords.push_back(orderOf(L, i));
       strat::McReset rr;
-      std::vector<double> sc;
+      std::vector<strat::McShape> sc;
       scalesFor(L, target, sc);
       strat::mcRun(d, L, target, ords, k, mc, L, *backend, rr, sc);
       for (auto& x : orders) {
@@ -1995,10 +2033,41 @@ int main(int argc, char** argv) {
                 mcN ? 100 * mcReal / mcN : 0.0, mcCorr);
     {
       const auto [a, b] = net.score(nnSamples, nnFirstTrained, T);
-      std::printf("strategy: the differential neural network on the Monte Carlo: trained on %zu days%s on %zu share-days (walk-forward); its futures' CRPS "
-                  "%.4f against the plain Monte Carlo's %.4f (lower is better: %+.1f%%)\n",
+      std::printf("strategy: the ECGA conditional variance encoder on the Monte Carlo (each share's futures' drift and spread): trained on %zu days%s on %zu "
+                  "share-days (walk-forward); its futures' CRPS %.4f against the plain Monte Carlo's %.4f (lower is better: %+.1f%%)\n",
                   net.trained, nnStep ? (" (every " + std::to_string(nnStep) + " session" + (nnStep > 1 ? "s" : "") + ", the day's bars taken in)").c_str() : " (the resets)",
                   nnSamples.size(), a, b, b > 0 ? 100 * (a / b - 1) : 0.0);
+      if (net.trained) {  // its state, and its 1-jets on the last day along each share's intraday move (its last day's
+                          // return and its move from the open: the fast ranks 7 and 10, as one unit direction)
+        const auto st = net.state();
+        features(L);
+        double v[strat::kNF] = {};
+        v[6] = v[9] = std::sqrt(0.5);
+        std::vector<double> dm, ds, mm, ss;
+        double tangent = 0;
+        float S[strat::kNP];
+        for (std::size_t i = 0; i < N; ++i) {
+          if (!nnOk[i] || !strat::nnPaths(d, L, i, mc, S)) continue;
+          const double D = strat::nnSpread(S);
+          const auto j = net.jetOf(&nnF[i * strat::kNF], v);
+          dm.push_back(std::fabs(j.dm) * D), ds.push_back(j.dls), mm.push_back(j.m * D), ss.push_back(std::exp(j.ls));
+          tangent = std::max(tangent, std::fabs(j.tangent));
+        }
+        const auto q = [](std::vector<double> x, double p) {
+          if (x.empty()) return 0.0;
+          std::sort(x.begin(), x.end());
+          return x[std::size_t(p * double(x.size() - 1))];
+        };
+        std::printf("strategy:   the encoder: curvature kappa %.3g (bounds %.3g-%.3g), conformal factors %.3g (grade 1: the drift) and %.3g (grade 2: the "
+                    "spread), gauge %+.3f, weights %.3g (dispersion) and %.3g (gauge); each reset's points on the sphere %.3f apart (mean squared "
+                    "chordal, band %.2g-%.2g, its loss %.2g); exact by construction: the frame's orthonormality residual %.1e, no grade-3 or grade-4 "
+                    "part, |Y| = 1; on the last day, %zu shares: their drift over the horizon %+.2f%% to %+.2f%% (5%% and 95%%), their scale %.2f to "
+                    "%.2f; the 1-jet along the intraday move: the drift moves %.3f%% (median, per unit) and the log scale %+.3f to %+.3f, tangent "
+                    "residual %.1e\n",
+                    st.kappa, strat::ecga::kLo, strat::ecga::kHi, st.alpha1, st.alpha2, st.gauge, st.lambdaDisp, st.lambdaGauge, st.disp,
+                    strat::ecga::kTauLo * strat::ecga::kTauLo, strat::ecga::kTauHi * strat::ecga::kTauHi, st.band, st.ortho, mm.size(),
+                    100 * q(mm, 0.05), 100 * q(mm, 0.95), q(ss, 0.05), q(ss, 0.95), 100 * q(dm, 0.5), q(ds, 0.05), q(ds, 0.95), tangent);
+      }
       {  // the behaviour's gate on the candidates' trades that followed (its forecasts made before their outcomes): what
          // the ones it kept made after their costs against the ones it dropped
         const strat::NnGateRecord r(nnSamples, T);

@@ -10,9 +10,9 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   (`minvalue`: an order has to be able to fill).
 - **The book:** each candidate's own trade is learnt first (below); the nested Monte Carlo (`include/strategy/montecarlo.hpp`)
   then simulates those trades, for the candidates whose trade pays after its costs, over the next `hold` sessions from
-  blocks of real days (a differential network, `neural.hpp`, shapes the futures): each bought at its limit, sold at its
-  take-profit, its stop or the last close, after its round trip. The book is the 5 with the most expected log growth
-  together, less 0.1 times their expected shortfall (`mcesl`).
+  blocks of real days (the ECGA conditional variance encoder, `ecga.hpp`, shapes their drift and spread): each bought
+  at its limit, sold at its take-profit, its stop or the last close, after its round trip. The book is the 5 with the
+  most expected log growth together, less 0.1 times their expected shortfall (`mcesl`).
 - **Each trade's buy and bracket:** its buy limit (in the opening auction or all day), take-profit and stop are learnt
   on its own share's last 250 sessions, replayed after the trade's round-trip costs; an order is placed only when that
   pays; the all-day order is the engine's choice per share where its own history pays.

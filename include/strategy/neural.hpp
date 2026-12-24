@@ -2,8 +2,9 @@
 //
 // At every reset t0 the nested Monte Carlo builds each share's futures from blocks of its own real days (the
 // resets overlaid on real OHLCV), the share's own trend taken out and the market's put in. This model learns, for
-// every share at every reset, how those futures should be shaped: a volatility scale s applied to the real days drawn
-// (each day's log move x becomes s * x), and which candidates' trades to take, from what is known at t0 only:
+// every share at every reset, how those futures should be shaped: their conditional mean and spread (a drift over the
+// horizon spread over its days, and a volatility scale s applied to the real days drawn: each day's log move x becomes
+// s * x), and which candidates' trades to take, from what is known at t0 only:
 //   features   slow: the share's 12-1, 6-1 and 1-month returns, its 63- and 252-session volatility and its distance
 //              from the 52-week high; fast, from its last bars: its last day's and last 5 days' returns, its last
 //              open's gap, its last day's move from the open, where it closed in the day's range and its last day's
@@ -18,12 +19,15 @@
 //              sign: refitted at every reset; first on every market's trades (the other markets', from their learn
 //              caches' behaviour.bin, each from the first day after its outcome's), then on this market's own, shrunk
 //              toward every market's; a candidate is traded only when its forecast is over 0
-//   spread     s: the differential network 15 -> 16 tanh -> 1, s = exp(0.7 tanh(o)), trained on the CRPS of the
-//              share's simulated futures against its real return y: the mean of |X_p - y| less half the mean of
-//              |X_p - X_q|, X_p = s S_p (S_p: the path's sum of the drawn real days' moves); its exact gradient
-//              through the paths dL/ds = mean sign(X_p - y) S_p - mean|S_p - S_q| / 2, back through the network (Adam)
+//   shape      the drift m D and the scale s: the adaptive conditional variance encoder in elliptic conformal
+//              geometric algebra (include/strategy/ecga.hpp: the share's ranks on a frame, mapped onto the elliptic
+//              model's sphere, carried by the market's condition's rotor, read by grade-isolated control points),
+//              trained on the CRPS of the share's simulated futures against its real return y: the mean of |X_p - y|
+//              less half the mean of |X_p - X_q|, X_p = m D + s S_p (S_p: the path's sum of the drawn real days'
+//              moves, D their spread); its exact gradient through the paths (dL/dmu = mean sign(X_p - y), dL/ds =
+//              mean sign(X_p - y) S_p - D), back through the encoder (Adam, the dispersion band and the gauge with it)
 //   training   walk-forward only: at each reset on the samples whose horizon had ended by then (never a later day)
-// Deterministic: a fixed start, the samples in a fixed order, one thread; every back end gives the same.
+// Deterministic: a fixed start, the samples in a fixed order, the sums in a fixed order; every back end gives the same.
 #pragma once
 
 #include <algorithm>
@@ -41,12 +45,13 @@
 #include <atomic>
 #include <thread>
 
+#include "strategy/ecga.hpp"
 #include "strategy/montecarlo.hpp"
 #include "strategy/strategy.hpp"
 
 namespace strat {
 
-constexpr std::size_t kNF = 15, kNR = 12, kNH = 16, kNP = 32;  // features (the first kNR ranks, 2 of the market's, 1), hidden units, the paths a sample keeps
+constexpr std::size_t kNF = 15, kNR = 12, kNP = 32;  // features (the first kNR ranks, 2 of the market's, 1), the paths a sample keeps
 // A candidate's trade, as the learner set it (each in its share's daily volatilities): its learnt edge before costs, how
 // far under the close its buy limit is, its bracket's width, and its round trip at the broker: the behaviour's
 // traits, with the ranks.
@@ -58,33 +63,6 @@ struct NnTrade {
   McOrder ord;
   double tf[kNT] = {}, cost = 0, vol = 0;
 };
-
-// The network's math is portable: exp from IEEE operations alone (+, -, *, / and an exact power of two), tanh from it.
-// The C libraries' exp, log, pow and tanh differ in the last bit between platforms (glibc natively, the WebAssembly
-// Lab's), and a network trained at every daily reset makes millions of calls, so one differing bit grew and the native
-// engine and the Lab drifted apart (26 Nov). These give the same bits everywhere (no fused multiply-add: the build
-// turns contraction off, and WebAssembly has none).
-inline double nnExp(double x) {
-  if (!(x > -745)) return x != x ? x : 0.0;
-  if (x > 700) x = 700;
-  constexpr double kLn2Hi = 6.93147180369123816490e-01, kLn2Lo = 1.90821492927058770002e-10, kInvLn2 = 1.44269504088896338700e+00;
-  const double k = std::floor(x * kInvLn2 + 0.5);
-  const double r = (x - k * kLn2Hi) - k * kLn2Lo;  // |r| <= ln2 / 2
-  // exp(r) by Horner on 1/n! to r^13 (the rest under 1e-17 of it): multiplies and adds only, no division (fast); the
-  // coefficients are literals, read the same everywhere.
-  constexpr double c[14] = {1.0, 1.0, 0.5, 0.16666666666666666, 0.041666666666666664, 0.008333333333333333, 0.001388888888888889,
-                            0.0001984126984126984, 2.48015873015873e-05, 2.7557319223985893e-06, 2.755731922398589e-07,
-                            2.505210838544172e-08, 2.08767569878681e-09, 1.6059043836821613e-10};
-  double p = c[13];
-  for (int n = 12; n >= 0; --n) p = p * r + c[n];
-  return std::ldexp(p, int(k));
-}
-inline double nnTanh(double x) {
-  const double a = std::fabs(x);
-  if (a > 20) return x > 0 ? 1.0 : -1.0;
-  const double e = nnExp(-2 * a), t = (1 - e) / (1 + e);
-  return x < 0 ? -t : t;
-}
 
 struct NnSample {
   float f[kNF];
@@ -268,18 +246,36 @@ struct NnProfile {
 
 class DiffNet {
  public:
-  explicit DiffNet(std::uint64_t seed = 7) {
-    std::uint64_t h = seed;
-    const auto u = [&] { h = mcMix(h); return (double(h >> 11) / 9007199254740992.0 - 0.5); };
-    for (auto& r : W1) for (double& w : r) w = u() * 2 * std::sqrt(1.0 / kNF);
-    for (double& w : W2) w = u() * 0.02;  // the output starts near 0: s 1 (the plain Monte Carlo)
-    zero(m), zero(v);
+  explicit DiffNet(std::uint64_t seed = 7) : p_(ecga::start(seed, mcMix)) {
+    ecga::prepare(p_, q_);
+    for (std::size_t k = 0; k < ecga::kNP; ++k) ecga::flat(m_)[k] = ecga::flat(v_)[k] = ecga::flat(decay_)[k] = 0;
+    // the weight decay's parameters: the rotor's and the gates' (not their biases: shut at the start)
+    for (auto& r : decay_.U) for (double& w : r) w = 1;
+    for (std::size_t q = 0; q + 1 < ecga::kNC; ++q) decay_.G1[q] = decay_.G2[q] = 1;
   }
+  static_assert(ecga::kNX + ecga::kNC == kNF, "the encoder reads the features: the ranks, then the condition");
 
-  // The share's scale at a reset (its futures' spread).
-  double scaleOf(const double* f) const {
-    double hid[kNH];
-    return nnExp(kS * nnTanh(forward(f, hid)));
+  // The share's futures at a reset: their drift over the horizon (in their spread D) and their volatility scale.
+  McShape shapeOf(const double* f, double D) const {
+    ecga::Trace<double> z;
+    ecga::eval(p_, q_, f, z);
+    return {nnExp(z.ls), z.m * D};
+  }
+  // The 1-jet along v (the features' direction): the drift (in D) and the log scale with their derivatives along v, and
+  // the point's tangent residual Y . dY (0: dY tangent to the sphere).
+  struct Jet1 {
+    double m, dm, ls, dls, tangent;
+  };
+  Jet1 jetOf(const double* f, const double* v) const {
+    ecga::Params<Jet> pj;
+    for (std::size_t k = 0; k < ecga::kNP; ++k) ecga::flat(pj)[k] = Jet(ecga::flat(p_)[k]);
+    Jet fj[kNF];
+    for (std::size_t k = 0; k < kNF; ++k) fj[k] = Jet(f[k], v[k]);
+    ecga::Trace<Jet> z;
+    ecga::eval(pj, fj, z);
+    double tg = 0;
+    for (int m = 0; m < 4; ++m) tg += z.Y()[m].v * z.Y()[m].d;
+    return {z.m.v, z.m.d, z.ls.v, z.ls.d, tg};
   }
   // The behaviour's forecast for a candidate's trade: its result after its costs, in its share's daily volatilities
   // (NaN before it is fitted).
@@ -293,9 +289,19 @@ class DiffNet {
   // The other markets' trades the behaviour learns from too (each usable from the first day after its outcome's).
   void pool(std::vector<NnSample> others) { others_ = std::move(others); }
 
-  // One pass over the samples usable at day t0 (ready <= t0), the newest `limit` of them, in minibatches.
-  // b: the back end the samples' gradients are computed on (each its own, then summed in their order: the same
-  // numbers on every back end); null: one thread.
+  // The encoder's state for the report: its curvature, conformal factors, gauge, weights, the last epoch's dispersion
+  // (each reset's mean V) and band loss, and the frame's orthonormality residual.
+  struct State {
+    double kappa, alpha1, alpha2, gauge, lambdaDisp, lambdaGauge, disp, band, ortho;
+  };
+  State state() const {
+    return {q_.kap, q_.a1, q_.a2, ecga::gauge(p_), lambdaD_, lambdaG_, disp_, band_, ecga::orthoResidual(p_)};
+  }
+
+  // Training at day t0 on the samples usable then (ready <= t0), the newest `limit` of them, `epochs` passes in
+  // minibatches. Each epoch first takes the slow states (each reset's mean point and dispersion, then the weights), then
+  // the fast steps. b: the back end the samples' gradients are computed on (each its own, then summed in their order:
+  // the same numbers on every back end); null: one thread.
   void train(const std::vector<NnSample>& all, std::size_t t0, std::size_t limit, int epochs, const Backend* b = nullptr) {
     gate_.fit(all, others_, t0);
     std::vector<std::size_t> idx;
@@ -309,6 +315,7 @@ class DiffNet {
         h = mcMix(h);
         std::swap(idx[j - 1], idx[h % j]);
       }
+      slow(all, idx, b);
       // The fused epoch: one gang of threads for the whole epoch instead of a dispatch a minibatch (hundreds an epoch,
       // each only kBatch / kBlock blocks of work, so the dispatches cost more than the work).
       const std::size_t W = b ? std::min<std::size_t>(b->gangSize(), kBatch / kBlock) : 1;
@@ -328,13 +335,7 @@ class DiffNet {
               for (std::size_t r = q * kBlock; r < std::min(nS, (q + 1) * kBlock); ++r) accumulate(all[idx[a + r]], per_[q]);
             }
           });
-          constexpr std::size_t nP = sizeof(Grad) / sizeof(double);
-          static_assert(sizeof(Grad) == nP * sizeof(double), "a gradient is its parameters' doubles, nothing else");
-          double* gp = reinterpret_cast<double*>(&g);
-          for (std::size_t q = 0; q < nB; ++q) {
-            const double* pq = reinterpret_cast<const double*>(&per_[q]);
-            for (std::size_t k = 0; k < nP; ++k) gp[k] += pq[k];
-          }
+          for (std::size_t q = 0; q < nB; ++q) add(g, per_[q]);
         } else {
           for (std::size_t q = a; q < end; ++q) accumulate(all[idx[q]], g);
         }
@@ -372,12 +373,7 @@ class DiffNet {
         if (cur + 1 == W * (bi + 1)) {  // the last of this minibatch: the blocks summed in order, the step, the release
           Grad g;
           zero(g);
-          constexpr std::size_t nP = sizeof(Grad) / sizeof(double);
-          double* gp = reinterpret_cast<double*>(&g);
-          for (std::size_t q = 0; q < nB; ++q) {
-            const double* pq = reinterpret_cast<const double*>(&per_[q]);
-            for (std::size_t k = 0; k < nP; ++k) gp[k] += pq[k];
-          }
+          for (std::size_t q = 0; q < nB; ++q) add(g, per_[q]);
           step(g, double(nS));
           std::size_t expect = bi;
           gen.compare_exchange_strong(expect, bi + 1, std::memory_order_release, std::memory_order_relaxed);
@@ -391,121 +387,176 @@ class DiffNet {
     });
   }
 
-  // The mean CRPS of the samples usable at t0 that are newer than `from` (a held-out check of the network: the last
-  // ones it has not trained on yet, against the plain Monte Carlo's).
+  // The mean CRPS of the samples usable at t0 that are newer than `from` (a held-out check of the encoder: the last
+  // ones it has not trained on yet, against the plain Monte Carlo's: no drift, scale 1).
   std::pair<double, double> score(const std::vector<NnSample>& all, std::size_t from, std::size_t t0) const {
     double a = 0, b = 0, n = 0;
     for (const auto& s : all) {
       if (s.ready > t0 || s.ready < from) continue;
       double f[kNF];
       for (std::size_t k = 0; k < kNF; ++k) f[k] = s.f[k];
-      const double sc = scaleOf(f);
-      a += crps(s, sc), b += crps(s, 1), n += 1;
+      const McShape sh = shapeOf(f, s.D);
+      a += crps(s, sh.drift, sh.scale), b += crps(s, 0, 1), n += 1;
     }
     return {n ? a / n : 0, n ? b / n : 0};
   }
 
   std::size_t trained = 0;
 
-  // The weights to a file and back (the evening's network: the 5-minute rescans shape with it, not retrained).
+  // The encoder to a file and back (the evening's: the 5-minute rescans shape with it, not retrained).
   bool save(const std::string& path) const {
     std::ofstream f(path, std::ios::binary);
-    const std::uint32_t layout[3] = {kNF, kNH, NnProfile::kP};  // a file of another layout is never read as this one
+    const std::uint32_t layout[4] = {kNF, std::uint32_t(ecga::kNP), NnProfile::kP, kFormat};  // another layout is never read as this one
     f.write(reinterpret_cast<const char*>(layout), sizeof layout);
     f.write(reinterpret_cast<const char*>(&trained), sizeof trained);
     f.write(reinterpret_cast<const char*>(&gate_), sizeof gate_);
-    f.write(reinterpret_cast<const char*>(W1), sizeof W1), f.write(reinterpret_cast<const char*>(b1), sizeof b1);
-    f.write(reinterpret_cast<const char*>(W2), sizeof W2), f.write(reinterpret_cast<const char*>(&b2), sizeof b2);
+    f.write(reinterpret_cast<const char*>(&p_), sizeof p_);
+    f.write(reinterpret_cast<const char*>(&lambdaD_), sizeof lambdaD_), f.write(reinterpret_cast<const char*>(&lambdaG_), sizeof lambdaG_);
     return bool(f);
   }
   bool load(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
-    std::uint32_t layout[3] = {};
+    std::uint32_t layout[4] = {};
     f.read(reinterpret_cast<char*>(layout), sizeof layout);
-    if (!f || layout[0] != kNF || layout[1] != kNH || layout[2] != NnProfile::kP) return trained = 0, false;
+    if (!f || layout[0] != kNF || layout[1] != ecga::kNP || layout[2] != NnProfile::kP || layout[3] != kFormat) return trained = 0, false;
     f.read(reinterpret_cast<char*>(&trained), sizeof trained);
     f.read(reinterpret_cast<char*>(&gate_), sizeof gate_);
-    f.read(reinterpret_cast<char*>(W1), sizeof W1), f.read(reinterpret_cast<char*>(b1), sizeof b1);
-    f.read(reinterpret_cast<char*>(W2), sizeof W2), f.read(reinterpret_cast<char*>(&b2), sizeof b2);
+    f.read(reinterpret_cast<char*>(&p_), sizeof p_);
+    f.read(reinterpret_cast<char*>(&lambdaD_), sizeof lambdaD_), f.read(reinterpret_cast<char*>(&lambdaG_), sizeof lambdaG_);
+    ecga::prepare(p_, q_);
     if (!f) trained = 0;
     return bool(f);
   }
 
  private:
-  static constexpr double kS = 0.7, kLr = 0.003, kB1 = 0.9, kB2 = 0.999, kDecay = 1e-4;
+  static constexpr double kLr = 0.003, kB1 = 0.9, kB2 = 0.999, kDecay = 1e-4;
+  // the primal-dual weights: each tolerance, its step (on its excess relative to the tolerance), its bounds
+  static constexpr double kEpsDisp = 1e-4, kEpsGauge = 1e-2, kEta = 0.5, kLamLo = 1e-3, kLamHi = 1e2;
+  static constexpr std::uint32_t kFormat = 2;  // 2: the ECGA encoder (1: the 15-16-1 network before it)
   static constexpr std::size_t kBatch = 128, kBlock = 16;  // a minibatch; the fused kernel's block of samples
+  using Grad = ecga::Grad;
+  struct Cond {  // a reset's points (the samples of one horizon's end): their mean point, dispersion, band slope
+    double Y[4] = {}, V = 0, slope = 0;
+    std::size_t n = 0;
+  };
   NnProfile gate_;
   std::vector<NnSample> others_;
-  double W1[kNH][kNF], b1[kNH] = {}, W2[kNH], b2 = 0;
-  struct Grad {
-    double W1[kNH][kNF], b1[kNH], W2[kNH], b2;
-  };
-  Grad m, v;
+  ecga::Params<double> p_;
+  ecga::Pre<double> q_;  // p_'s transforms (once a step: the fused kernels read them)
+  ecga::Params<double> m_, v_, decay_;
   std::vector<Grad> per_;  // a batch's per-block gradients (train on a back end)
+  std::vector<Cond> cond_;  // by the samples' ready day
+  double lambdaD_ = 1, lambdaG_ = 0.1, disp_ = 0, band_ = 0;
   std::size_t t = 0;
   double b1t_ = 1, b2t_ = 1;  // kB1^t, kB2^t
 
-
-
-  template <class G>
-  static void zero(G& g) {
-    for (auto& r : g.W1) for (double& w : r) w = 0;
-    for (double& w : g.b1) w = 0;
-    for (double& w : g.W2) w = 0;
-    g.b2 = 0;
+  static void zero(Grad& g) {
+    for (std::size_t k = 0; k < ecga::kNG; ++k) ecga::flat(g)[k] = 0;
+  }
+  static void add(Grad& g, const Grad& x) {
+    for (std::size_t k = 0; k < ecga::kNG; ++k) ecga::flat(g)[k] += ecga::flat(x)[k];
   }
 
-  double forward(const double* f, double* hid) const {
-    double o = b2;
-    for (std::size_t j = 0; j < kNH; ++j) {
-      double z = b1[j];
-      for (std::size_t k = 0; k < kNF; ++k) z += W1[j][k] * f[k];
-      hid[j] = nnTanh(z), o += W2[j] * hid[j];
-    }
-    return o;
-  }
-
-  static double crps(const NnSample& s, double sc) {
+  static double crps(const NnSample& s, double mu, double sc) {
     double a = 0;
-    for (std::size_t p = 0; p < kNP; ++p) a += std::fabs(sc * s.S[p] - s.y);
+    for (std::size_t p = 0; p < kNP; ++p) a += std::fabs(mu + sc * s.S[p] - s.y);
     return a / kNP - sc * s.D;
   }
 
-  // The sample's gradient through the paths (the differential), back through the network.
-  void accumulate(const NnSample& s, Grad& g) const {
-    double f[kNF], hid[kNH];
-    for (std::size_t k = 0; k < kNF; ++k) f[k] = s.f[k];
-    const double t1 = nnTanh(forward(f, hid)), sc = nnExp(kS * t1);
-    double ds = 0;
-    for (std::size_t p = 0; p < kNP; ++p) {
-      const double x = sc * s.S[p] - s.y;
-      ds += (x > 0 ? 1.0 : x < 0 ? -1.0 : 0.0) * s.S[p];
+  // The slow states, once an epoch: each reset's mean point (the normalized mean of its points on the sphere) and its
+  // dispersion (their mean squared chordal distance from it), fixed through the epoch; then each weight raised or
+  // lowered by its loss's excess over its tolerance (primal-dual: lambda exp(eta (L / eps - 1)), the exponent at most 1
+  // either way, clipped to its bounds). The points in parallel on the back end (each its own: the same bits however
+  // many threads), the sums after them in the samples' order.
+  void slow(const std::vector<NnSample>& all, const std::vector<std::size_t>& idx, const Backend* b) {
+    std::size_t top = 0;
+    for (std::size_t j : idx) top = std::max(top, all[j].ready);
+    cond_.assign(top + 1, Cond{});
+    std::vector<double> Ys(idx.size() * 4);
+    const auto points = [&](std::size_t x, std::size_t y) {
+      for (std::size_t q = x; q < y; ++q) {
+        double f[kNF];
+        for (std::size_t k = 0; k < kNF; ++k) f[k] = all[idx[q]].f[k];
+        ecga::Trace<double> z;
+        ecga::eval(p_, q_, f, z);
+        for (int m = 0; m < 4; ++m) Ys[4 * q + m] = z.Y()[m];
+      }
+    };
+    if (b) b->parallelFor(idx.size(), points);
+    else points(0, idx.size());
+    for (std::size_t q = 0; q < idx.size(); ++q) {
+      Cond& c = cond_[all[idx[q]].ready];
+      for (int m = 0; m < 4; ++m) c.Y[m] += Ys[4 * q + m];
+      ++c.n;
     }
-    const double dout = (ds / kNP - s.D) * sc * kS * (1 - t1 * t1);
-    g.b2 += dout;
-    for (std::size_t j = 0; j < kNH; ++j) {
-      g.W2[j] += dout * hid[j];
-      const double dh = dout * W2[j] * (1 - hid[j] * hid[j]);
-      g.b1[j] += dh;
-      for (std::size_t k = 0; k < kNF; ++k) g.W1[j][k] += dh * f[k];
+    for (Cond& c : cond_) {
+      const double r = std::sqrt(c.Y[0] * c.Y[0] + c.Y[1] * c.Y[1] + c.Y[2] * c.Y[2] + c.Y[3] * c.Y[3]);
+      for (double& y : c.Y) y = r > 0 ? y / r : 0.0;
     }
+    for (std::size_t q = 0; q < idx.size(); ++q) {
+      Cond& c = cond_[all[idx[q]].ready];
+      for (int m = 0; m < 4; ++m) c.V += (Ys[4 * q + m] - c.Y[m]) * (Ys[4 * q + m] - c.Y[m]);
+    }
+    double bandSum = 0, dispSum = 0, nc = 0;
+    for (Cond& c : cond_) {
+      if (!c.n) continue;
+      c.V /= double(c.n), c.slope = c.n > 1 ? ecga::bandSlope(c.V) : 0.0;
+      bandSum += double(c.n) * ecga::band(c.V), dispSum += c.V, nc += 1;
+    }
+    band_ = bandSum / double(idx.size()), disp_ = nc ? dispSum / nc : 0.0;
+    const double g = ecga::gauge(p_);
+    const auto dual = [](double& lam, double L, double eps) {
+      lam = std::clamp(lam * nnExp(std::clamp(kEta * (L / eps - 1), -1.0, 1.0)), kLamLo, kLamHi);
+    };
+    dual(lambdaD_, band_, kEpsDisp), dual(lambdaG_, g * g, kEpsGauge);
   }
 
-  void step(const Grad& g, double n) {
+  // A sample's gradient: the CRPS of its futures m D + s S_p against its real return y (exact through the paths: dL/dmu
+  // the mean sign(X_p - y), dL/ds the mean sign(X_p - y) S_p less D), and its share of its reset's dispersion band
+  // (lambda 2 band'(V) (Y - mean point)), back through the encoder.
+  void accumulate(const NnSample& s, Grad& g) const {
+    double f[kNF];
+    for (std::size_t k = 0; k < kNF; ++k) f[k] = s.f[k];
+    ecga::Trace<double> z;
+    ecga::eval(p_, q_, f, z);
+    const double D = s.D, sc = nnExp(z.ls), mu = z.m * D;
+    double gm = 0, gs = 0;
+    for (std::size_t p = 0; p < kNP; ++p) {
+      const double x = mu + sc * s.S[p] - s.y, sg = x > 0 ? 1.0 : x < 0 ? -1.0 : 0.0;
+      gm += sg, gs += sg * s.S[p];
+    }
+    gm /= double(kNP), gs = gs / double(kNP) - D;
+    double dY[4] = {};
+    if (s.ready < cond_.size() && cond_[s.ready].slope != 0) {
+      const Cond& c = cond_[s.ready];
+      for (int m = 0; m < 4; ++m) dY[m] = lambdaD_ * 2 * c.slope * (z.Y()[m] - c.Y[m]);
+    }
+    ecga::back(q_, f, z, gm * D, gs * sc, dY, g);
+  }
+
+  // Adam's step on the minibatch's mean gradient (its transforms' parts taken to the parameters once), the gauge's
+  // added (once a step), weight decay on the rotor and the gates; then the frame retracted onto its orthonormal rows and
+  // the transforms made again.
+  void step(Grad g, double n) {
     ++t;
     b1t_ *= kB1, b2t_ *= kB2;  // kB1^t and kB2^t as running products (portable, unlike pow)
     const double c1 = 1 - b1t_, c2 = 1 - b2t_;
-    const auto upd = [&](double& w, double gr, double& mm, double& vv, bool decay) {
-      gr = gr / n + (decay ? kDecay * w : 0.0);
-      mm = kB1 * mm + (1 - kB1) * gr, vv = kB2 * vv + (1 - kB2) * gr * gr;
-      w -= kLr * (mm / c1) / (std::sqrt(vv / c2) + 1e-8);
-    };
-    for (std::size_t j = 0; j < kNH; ++j) {
-      for (std::size_t k = 0; k < kNF; ++k) upd(W1[j][k], g.W1[j][k], m.W1[j][k], v.W1[j][k], true);
-      upd(b1[j], g.b1[j], m.b1[j], v.b1[j], false);
+    ecga::finish(q_, g);
+    ecga::Params<double> gg{};
+    ecga::gaugeGrad(p_, lambdaG_, gg);
+    double* w = ecga::flat(p_);
+    double* mm = ecga::flat(m_);
+    double* vv = ecga::flat(v_);
+    const double* gr = ecga::flat(g.p);
+    const double* ga = ecga::flat(gg);
+    const double* dk = ecga::flat(decay_);
+    for (std::size_t k = 0; k < ecga::kNP; ++k) {
+      const double x = gr[k] / n + ga[k] + kDecay * dk[k] * w[k];
+      mm[k] = kB1 * mm[k] + (1 - kB1) * x, vv[k] = kB2 * vv[k] + (1 - kB2) * x * x;
+      w[k] -= kLr * (mm[k] / c1) / (std::sqrt(vv[k] / c2) + 1e-8);
     }
-    for (std::size_t j = 0; j < kNH; ++j) upd(W2[j], g.W2[j], m.W2[j], v.W2[j], true);
-    upd(b2, g.b2, m.b2, v.b2, false);
+    ecga::retract(p_);
+    ecga::prepare(p_, q_);
   }
 };
 
@@ -569,15 +620,10 @@ inline void nnFeatures(const Data& d, std::size_t t, const char* in, std::vector
     if (ok[i]) out[i * kNF + 12] = std::clamp(2 * m12, -1.5, 1.5), out[i * kNF + 13] = std::clamp(50 * mv - 0.5, -1.5, 1.5), out[i * kNF + 14] = 1.0;
 }
 
-// A training sample for share i at reset t: its features, kNP futures' sums of drawn real days (the share's own
-// trend out, the market's in: as the Monte Carlo draws them), and its real log return over the horizon (known only
-// at t + h: the sample is ready then). A candidate's (tr: its trade) also plays its order on the real days: its real return
-// after its round trip (net, nv).
-inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* f, const McSpec& s, NnSample& out, const NnTrade* tr = nullptr) {
-  const std::size_t N = d.N, h = s.horizon;
-  if (t + h >= d.T) return false;
-  const double a = d.Cf[t * N + i], b = d.Cf[(t + h) * N + i];
-  if (!(a > 0 && b > 0)) return false;
+// Share i's kNP futures at reset t: each the sum of its drawn real days (the share's own trend out, the market's in: as
+// the Monte Carlo draws them, from the days before t only); false for a share with under 60 days in the window.
+inline bool nnPaths(const Data& d, std::size_t t, std::size_t i, const McSpec& s, float* S) {
+  const std::size_t N = d.N;
   const std::size_t hi = t > 1 ? t : 1, lo = hi > s.window ? hi - s.window : 1;
   double si = 0, ni = 0, sm = 0;
   for (std::size_t q = lo; q <= hi; ++q) {
@@ -592,13 +638,36 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
   for (const char ch : d.tickers[i]) key = (key ^ std::uint8_t(ch)) * 1099511628211ULL;  // other shares the data holds
   for (std::size_t p = 0; p < kNP; ++p) {
     mcDays(t, d.T, s, mcMix(0xD1FF ^ mcMix(t * 1000003ULL + key + p)), false, days);
-    double S = 0;
+    double x = 0;
     for (std::size_t q : days) {
       const double r = d.ret[q * N + i];
-      S += (std::isfinite(r) ? r : 0.0) + shift;
+      x += (std::isfinite(r) ? r : 0.0) + shift;
     }
-    out.S[p] = float(S);
+    S[p] = float(x);
   }
+  return true;
+}
+// The futures' spread D: half the mean |S_p - S_q| (the CRPS's own; the encoder's drift is in it), in O(P log P):
+// sorted, the sum over pairs is sum_k (2k - P + 1) S_(k).
+inline double nnSpread(const float* S) {
+  float s[kNP];
+  for (std::size_t p = 0; p < kNP; ++p) s[p] = S[p];
+  for (std::size_t p = 1; p < kNP; ++p)  // insertion sort: 32 values, a fixed order
+    for (std::size_t q = p; q > 0 && s[q - 1] > s[q]; --q) std::swap(s[q - 1], s[q]);
+  double D = 0;
+  for (std::size_t k = 0; k < kNP; ++k) D += (2.0 * double(k) - double(kNP) + 1) * s[k];
+  return D / double(kNP * kNP);
+}
+
+// A training sample for share i at reset t: its features, its futures (nnPaths) and their spread, and its real log
+// return over the horizon (known only at t + h: the sample is ready then). A candidate's (tr: its trade) also plays its
+// order on the real days: its real return after its round trip (net, nv).
+inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* f, const McSpec& s, NnSample& out, const NnTrade* tr = nullptr) {
+  const std::size_t N = d.N, h = s.horizon;
+  if (t + h >= d.T) return false;
+  const double a = d.Cf[t * N + i], b = d.Cf[(t + h) * N + i];
+  if (!(a > 0 && b > 0) || !nnPaths(d, t, i, s, out.S)) return false;
+  std::vector<std::size_t> days;
   out.trade = tr && tr->vol > 0;
   if (out.trade) {
     mcDays(t, d.T, s, 0, true, days);
@@ -607,10 +676,7 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
     out.net = float(net), out.nv = float(net / tr->vol);
     for (std::size_t k = 0; k < kNT; ++k) out.tf[k] = float(tr->tf[k]);
   }
-  double D = 0;
-  for (std::size_t p = 0; p < kNP; ++p)
-    for (std::size_t q = 0; q < kNP; ++q) D += std::fabs(double(out.S[p]) - out.S[q]);
-  out.D = float(D / (2.0 * kNP * kNP));
+  out.D = float(nnSpread(out.S));
   for (std::size_t k = 0; k < kNF; ++k) out.f[k] = float(f[k]);
   out.y = float(std::log(b / a)), out.ready = t + h;
   return true;
