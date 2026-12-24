@@ -171,6 +171,20 @@ int main() {
                cal::shareOpen("APAC", "SGX:D05", "2026-12-24") && cal::shareOpen("UK", "LLOY", "2026-12-25") && cal::shareOpen("US", "BRK.B", "2026-12-25"),
            "a share on another exchange than its market's: Frankfurt's shut on 24 and 31 Dec and closing early on the 30th, Singapore's open past "
            "Sydney's early close; one on the market's own exchange left to the schedule");
+    // the page's clock: each market's next sessions, their open and close in UTC, an early close's
+    const auto when = [](const std::string& m, const std::string& from) {
+      std::string s;
+      for (const auto& x : cal::upcoming(m, from, 3)) s += std::format("{} {:%H:%M}-{:%H:%M} ", x.day, x.opens, x.closes);
+      return s;
+    };
+    expect(when("US", "2026-12-24") == "2026-12-24 14:30-18:00 2026-12-28 14:30-21:00 2026-12-29 14:30-21:00 " &&
+               when("UK", "2026-12-25") == "2026-12-29 08:00-16:30 2026-12-30 08:00-16:30 2026-12-31 08:00-12:30 " &&
+               when("INDEX", "2026-12-29") == "2026-12-29 08:00-16:30 2026-12-30 08:00-13:00 2027-01-04 08:00-16:30 " &&
+               when("APAC", "2026-12-24") == "2026-12-24 23:00-03:10 2026-12-29 23:00-05:00 2026-12-30 23:00-05:00 " &&
+               bridge::sessionMinutes("UK") == 510 && bridge::sessionMinutes("US") == 390 && bridge::sessionMinutes("APAC") == 360,
+           "the next sessions (the page's clock): New York's 13:00 close on Christmas Eve, London's 28 Dec holiday and New Year's "
+           "Eve half day, Xetra's early 30 Dec and its New Year closures, Sydney's Christmas; each market's session minutes "
+           "from its exchange's usual close: " + when("APAC", "2026-12-24"));
   }
   return bad ? 1 : 0;
 }

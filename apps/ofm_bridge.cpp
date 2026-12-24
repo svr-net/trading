@@ -1289,6 +1289,11 @@ class Bridge {
           std::lock_guard<std::mutex> l(m_);
           out["checks"] = checksLog.count(m) ? checksLog[m] : ojson();  // the market's checks today (count, last, interval)
         }
+        // the market's next sessions (bridge/calendar.hpp), today's first while it holds one: the page's clock, fresh on a
+        // day without a session too (the day's read above is then an earlier session's)
+        out["sessions"] = ojson::array();
+        for (const auto& s : bridge::calendar::upcoming(m, today(m), 5))
+          out["sessions"].push_back({{"day", s.day}, {"opens", std::format("{:%FT%TZ}", s.opens)}, {"closes", std::format("{:%FT%TZ}", s.closes)}});
         return reply(200, out);
       }
       return reply(404, {{"error", "not found"}});

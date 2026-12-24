@@ -25,6 +25,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace bridge {
 
@@ -33,6 +34,17 @@ inline std::chrono::sys_days parseDay(const std::string& day) {
   int y = 1970, m = 1, d = 1;
   std::sscanf(day.c_str(), "%d-%d-%d", &y, &m, &d);
   return std::chrono::sys_days{std::chrono::year{y} / m / d};
+}
+
+// Each market's open (its own time), the start of its day's clock.
+struct OpenAt {
+  std::string zone;
+  int hour, minute;
+};
+inline const std::map<std::string, OpenAt>& marketOpen() {
+  static const std::map<std::string, OpenAt> v{{"UK", {"Europe/London", 8, 0}}, {"EU", {"Europe/Paris", 9, 0}}, {"US", {"America/New_York", 9, 30}},
+                                               {"APAC", {"Australia/Sydney", 10, 0}}, {"INDEX", {"Europe/Berlin", 9, 0}}};
+  return v;
 }
 
 namespace calendar {
@@ -174,5 +186,36 @@ inline std::string previousSession(const std::string& market, const std::string&
   return std::format("{:%F}", d);
 }
 
+// The market's sessions from the day on (the day itself when it holds one), at most n: each its day, its open and its
+// close (UTC; an early close's).
+struct Session {
+  std::string day;
+  std::chrono::sys_seconds opens, closes;
+};
+inline std::vector<Session> upcoming(const std::string& market, const std::string& day, int n) {
+  using namespace std::chrono;
+  std::vector<Session> out;
+  const auto it = marketOpen().find(market);
+  if (it == marketOpen().end()) return out;
+  const OpenAt& o = it->second;
+  for (auto d = parseDay(day); int(out.size()) < n && d < parseDay(day) + days(30); d += days(1)) {
+    const std::string s = std::format("{:%F}", d);
+    if (!session(market, s)) continue;
+    const local_seconds open{local_days{d.time_since_epoch()} + hours(o.hour) + minutes(o.minute)};
+    out.push_back({s, floor<seconds>(zoned_time{o.zone, open}.get_sys_time()), closesAt(exchangeOf(market), s)});
+  }
+  return out;
+}
+
 }  // namespace calendar
+
+// Each market's regular session in minutes: its open to its exchange's usual close (its daily volatility spread over them:
+// a bar's normal volatility); 390 a market not known.
+inline int sessionMinutes(const std::string& market) {
+  const auto o = marketOpen().find(market);
+  const calendar::Exchange* e = calendar::listOf(calendar::exchangeOf(market));
+  if (o == marketOpen().end() || !e) return 390;
+  return std::stoi(e->close.substr(0, 2)) * 60 + std::stoi(e->close.substr(3, 2)) - o->second.hour * 60 - o->second.minute;
+}
+
 }  // namespace bridge
