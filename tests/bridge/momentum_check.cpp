@@ -71,8 +71,8 @@ int main() {
                cal::weekFirst("US", "2027-01-20") == "2027-01-19" && cal::weekLast("US", "2027-03-24") == "2027-03-25" &&
                cal::previousSession("US", "2026-12-28") == "2026-12-24",
            "the week's first and last session: Christmas week ends Thursday the 24th, MLK week starts Tuesday, Good Friday week ends Thursday");
-    expect(cal::covered("US", "2028-12-29") && !cal::covered("US", "2029-01-02") && !cal::covered("UK", "2026-12-24") && cal::session("UK", "2026-12-25"),
-           "the list covers the US to 2028; other markets: every weekday");
+    expect(cal::covered("US", "2028-12-29") && !cal::covered("US", "2029-01-02") && !cal::session("UK", "2026-12-25") && cal::session("UK", "2026-12-24"),
+           "the US list covers 2026 to 2028; London has its own (Christmas Day shut, Christmas Eve a half day)");
   }
   const std::string mon = "2026-12-21", thu = "2026-12-24";
   expect(Momentum::fresh(ranking("2026-12-18"), "US", mon) && Momentum::fresh(ranking("2026-12-16"), "US", mon) && !Momentum::fresh(ranking("2026-12-15"), "US", mon) &&

@@ -1,7 +1,9 @@
 // The bridge's day (bridge::schedule::due) walked through whole days every 30 seconds, each step it starts finishing at
 // once (a step that marks itself done does; a failing one does not): what starts when, how often, in which order;
 // the market's own time (London in winter, New York); a Saturday's bars, a Sunday's nothing; IB Gateway down all day;
-// the close's catch-up when the close failed; the daily bars in a market not automatic; a holiday; an early close.
+// the close's catch-up when the close failed; the daily bars in a market not automatic; a holiday; an early close (New
+// York's, London's); and the exchanges' calendars it reads (bridge/calendar.hpp): each desk's holidays and early closes,
+// a share listed on another exchange than its market's traded only while its own exchange is open through the close.
 #include <cstdlib>
 #include <functional>
 #include <iostream>
@@ -14,6 +16,7 @@
 
 using namespace std::chrono;
 namespace sch = bridge::schedule;
+namespace cal = bridge::calendar;
 
 static int bad = 0;
 static void expect(bool ok, const std::string& what) {
@@ -137,5 +140,37 @@ int main() {
              ed.first("close", "US") + ", " + ed.first("flat", "US") + ", " + ed.first("bars", "US") + ")");
   expect(ed.first("hold-protect", "US") == "09:20" && ed.last("hold-protect", "US") == "12:35" && ed.first("place", "US") == "09:20",
          "an early close: the book placed at 09:20 and protected every 5 minutes until the close's step, none after it (the last " + ed.last("hold-protect", "US") + ")");
+  // London's half day (31 Dec: the closing process from 12:30): the close at 12:20, the report at 12:45
+  sch::World half = auto0;
+  half.closesAt = cal::earlyClose("UK", "2026-12-31");
+  const Day hf = walk("UK", "2026-12-31", half);
+  expect(half.closesAt == "12:30" && hf.first("close", "UK") == "12:20" && hf.last("hold-protect", "UK") == "12:15" && hf.first("report", "UK") == "12:45",
+         "London's half day: the close at 12:20, the book protected until 12:15, the report at 12:45 (" + hf.first("close", "UK") + ", " +
+             hf.last("hold-protect", "UK") + ", " + hf.first("report", "UK") + ")");
+  {  // the exchanges' calendars, as each published them
+    const auto days = [](const std::string& m, std::initializer_list<const char*> ds) {
+      std::string s;
+      for (const char* d : ds) s += cal::session(m, d) ? (cal::earlyClose(m, d).empty() ? "o" : cal::earlyClose(m, d)) : "-";
+      return s;
+    };
+    // 24, 25, 28, 29, 30, 31 Dec 2026 and 1 Jan 2027 in each market
+    const auto week = [&](const std::string& m) { return days(m, {"2026-12-24", "2026-12-25", "2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01"}); };
+    expect(week("US") == "13:00-oooo-" && week("UK") == "12:30--oo12:30-" && week("EU") == "13:55-ooo13:55-" && week("INDEX") == "--oo14:00--" &&
+               week("APAC") == "14:10--oo14:10-",
+           "Christmas to New Year: the US " + week("US") + ", the UK " + week("UK") + ", the EU " + week("EU") + ", INDEX " + week("INDEX") + ", APAC " + week("APAC"));
+    expect(!cal::session("UK", "2027-05-03") && !cal::session("APAC", "2027-01-26") && !cal::session("APAC", "2027-06-14") && cal::session("APAC", "2027-04-26") &&
+               cal::session("EU", "2027-05-03") && !cal::session("INDEX", "2027-03-26") && !cal::session("EU", "2027-03-29") && cal::session("INDEX", "2027-05-17"),
+           "2027: London's May bank holiday, Australia Day, the King's Birthday (ANZAC Day's substitute open), Easter, Whit Monday open in Frankfurt");
+    expect(cal::covered("UK", "2028-12-29") && !cal::covered("UK", "2026-12-23") && cal::covered("EU", "2027-12-31") && !cal::covered("EU", "2028-01-03") &&
+               cal::covered("APAC", "2027-12-31") && !cal::covered("APAC", "2028-01-04") && cal::covered("INDEX", "2028-12-29") && cal::session("EU", "2028-01-03"),
+           "each list covers what its exchange published (a day beyond it: a weekday session)");
+    // a share on another exchange than its market's: Frankfurt's shut on 31 Dec and closing at 14:00 on the 30th, while
+    // Euronext trades; Singapore without a list trades with Sydney
+    expect(!cal::shareOpen("EU", "FRA:SAP", "2026-12-31") && cal::shareOpen("EU", "AMS:ASML", "2026-12-31") && !cal::shareOpen("EU", "FRA:SAP", "2026-12-30") &&
+               cal::shareOpen("EU", "AMS:ASML", "2026-12-30") && cal::shareOpen("EU", "FRA:SAP", "2026-12-29") && !cal::shareOpen("EU", "FRA:SAP", "2026-12-24") &&
+               cal::shareOpen("APAC", "SGX:D05", "2026-12-24") && cal::shareOpen("UK", "LLOY", "2026-12-25") && cal::shareOpen("US", "BRK.B", "2026-12-25"),
+           "a share on another exchange than its market's: Frankfurt's shut on 24 and 31 Dec and closing early on the 30th, Singapore's open past "
+           "Sydney's early close; one on the market's own exchange left to the schedule");
+  }
   return bad ? 1 : 0;
 }
