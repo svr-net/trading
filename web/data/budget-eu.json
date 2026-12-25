@@ -267,34 +267,34 @@
  "slots": [
   1
  ],
- "next": 1,
- "amount": 4751.886385426654,
+ "next": 5,
+ "amount": 950.3772770853308,
  "chosen": {
-  "dayentry=0,learnsize=2048,mccost=1": 0,
-  "dayentry=0,learnsize=2048,mccost=0": 90,
-  "dayentry=0,learnsize=4096,mccost=1": 206,
-  "dayentry=0,learnsize=4096,mccost=0": 63,
-  "dayentry=0,learnsize=8192,mccost=1": 36,
-  "dayentry=0,learnsize=8192,mccost=0": 1843
+  "dayentry=0,learnsize=2048,mccost=1": 115,
+  "dayentry=0,learnsize=2048,mccost=0": 28,
+  "dayentry=0,learnsize=4096,mccost=1": 81,
+  "dayentry=0,learnsize=4096,mccost=0": 10,
+  "dayentry=0,learnsize=8192,mccost=1": 46,
+  "dayentry=0,learnsize=8192,mccost=0": 1958
  },
  "annual": {
-  "dayentry=0,learnsize=2048,mccost=1": -0.004621871377594941,
-  "dayentry=0,learnsize=2048,mccost=0": -0.0022415639238427976,
-  "dayentry=0,learnsize=4096,mccost=1": -0.0013140628987163847,
-  "dayentry=0,learnsize=4096,mccost=0": -0.00030414036502005655,
-  "dayentry=0,learnsize=8192,mccost=1": -0.006142510094183446,
-  "dayentry=0,learnsize=8192,mccost=0": -0.0070159000110918135
+  "dayentry=0,learnsize=2048,mccost=1": -0.002936285605699671,
+  "dayentry=0,learnsize=2048,mccost=0": -0.00018011930163795942,
+  "dayentry=0,learnsize=4096,mccost=1": -0.0034609170017687717,
+  "dayentry=0,learnsize=4096,mccost=0": -0.0013838184298185818,
+  "dayentry=0,learnsize=8192,mccost=1": -0.0024603440159378285,
+  "dayentry=0,learnsize=8192,mccost=0": -0.0022380185595969534
  },
  "auto": {
-  "annual": -0.007036962610993084,
-  "cumulative": -0.06078969149350891,
-  "sharpe": -0.2942434809651448
+  "annual": -0.0033484831268369435,
+  "cumulative": -0.029348340124565078,
+  "sharpe": -0.35471028737113597
  },
  "expected": {
-  "daily": -9.31167128388442e-06,
-  "yearly": -0.002343801087585251,
-  "ordersPerDay": 0.07998212689901697,
-  "filled": 0.13966480446927373,
+  "daily": -2.575931039618708e-06,
+  "yearly": -0.0006489248151990701,
+  "ordersPerDay": 0.036193029490616625,
+  "filled": 0.1728395061728395,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
