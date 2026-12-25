@@ -1,6 +1,6 @@
 // The engine's 5-minute rescan from the bridge: the evening scan's final run again (ofm_strategy --rescan), on the same
 // data and arguments (the store's learn-cache/<MARKET>/rescan, written by ofm_scan: args.json, the files it names,
-// net.bin), and its last day the session so far: each candidate's 5-minute bars made one daily bar (the open, the high
+// net.bin; the evening's bars a month a file, put together here), and its last day the session so far: each candidate's 5-minute bars made one daily bar (the open, the high
 // and low so far, the last close; which of the low and the high came first). Each trade is learnt from the check's
 // minute (the engine's --split, below): its share's past sessions bought at their price after as many bars as today
 // has, their rest its first held session. A check learns only the session so far,
@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -31,6 +32,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "scan/months.hpp"
 #include "scan/opening.hpp"
 
 #include "bridge/store.hpp"
@@ -59,20 +61,25 @@ inline bool copyOut(const std::string& from, const fs::path& to) {
   return true;
 }
 
-// The day's working folder for the market (the store's copy taken at its first rescan of the day); empty: the store has
-// no rescan for it.
+// The day's working folder for the market (the store's copy taken at its first rescan of the day; the evening's bars,
+// kept a month a file in the store, put together again); empty: the store has no rescan for it.
 inline fs::path prepared(const std::string& market, const std::string& day) {
   const fs::path dir = fs::path(env("RESCAN_DIR", "/tmp/ofm-rescan")) / market / day;
   if (fs::exists(dir / "ready")) return dir;
   fs::remove_all(dir);
   if (!copyOut("learn-cache/" + market + "/rescan", dir)) return {};
+  {
+    const auto args = nlohmann::json::parse(std::ifstream(dir / "args.json")).get<std::vector<std::string>>();
+    if (const auto csv = std::find(args.begin(), args.end(), "--csv"); csv != args.end() && csv + 1 != args.end() && fs::is_directory(dir / *(csv + 1)))
+      months::join(dir / *(csv + 1));
+  }
   fs::create_directories(dir / "lc");  // the engine's learn cache: none read in a check (its settings' fingerprint only)
   std::ofstream(dir / "ready") << day;
   return dir;
 }
 
 // The evening's bars, each share's lines with their places in the file (read once a session, then kept: the market's
-// whole two years read at every check took most of the bridge's side of it); a few files kept, the oldest dropped.
+// whole history read at every check took most of the bridge's side of it); a few files kept, the oldest dropped.
 struct Evening {
   fs::file_time_type at;
   std::uintmax_t size = 0;
@@ -80,10 +87,18 @@ struct Evening {
   std::vector<std::string> cols;
   std::map<std::string, std::vector<std::pair<std::size_t, std::string>>> rows;  // ticker: (its place, its line)
 };
-inline std::shared_ptr<const Evening> evening(const fs::path& file) {
+// A share's lines dated before `day` (a share's lines are in the dates' order): the evening's file holds no others; the
+// replay's (ofm_replay: one file for all its sessions) the later sessions' too.
+inline std::span<const std::pair<std::size_t, std::string>> before(const std::vector<std::pair<std::size_t, std::string>>& lines, const std::string& day) {
+  const auto end = std::partition_point(lines.begin(), lines.end(), [&](const auto& x) { return x.second.compare(0, day.size(), day) < 0; });
+  return {lines.data(), std::size_t(end - lines.begin())};
+}
+inline std::shared_ptr<const Evening> evening(const fs::path& link) {
   static std::mutex mu;
   static std::vector<std::pair<fs::path, std::shared_ptr<const Evening>>> kept;
-  std::error_code e1, e2;
+  std::error_code e0, e1, e2;
+  const fs::path file = fs::canonical(link, e0);  // the file itself: the replay's sessions share one
+  if (e0) return nullptr;
   const auto at = fs::last_write_time(file, e1);
   const auto size = fs::file_size(file, e2);
   if (e1 || e2) return nullptr;
@@ -125,7 +140,9 @@ inline std::map<std::string, double> universe(const std::string& market, const s
   if (!ev) return {};
   const std::size_t ccol = std::size_t(std::find(ev->cols.begin(), ev->cols.end(), "close") - ev->cols.begin());
   std::map<std::string, double> out;
-  for (const auto& [tk, lines] : ev->rows) {
+  for (const auto& [tk, all] : ev->rows) {
+    const auto lines = before(all, day);
+    if (lines.empty()) continue;
     std::istringstream line(lines.back().second);
     std::string cell;
     for (std::size_t k = 0; k <= ccol && std::getline(line, cell, ','); ++k) {}
@@ -269,7 +286,7 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
     std::vector<const std::pair<std::size_t, std::string>*> lines;
     for (const auto& [tk, b] : bars)
       if (const auto r = ev->rows.find(tk); r != ev->rows.end())
-        for (const auto& x : r->second) lines.push_back(&x);
+        for (const auto& x : before(r->second, day)) lines.push_back(&x);
     std::sort(lines.begin(), lines.end(), [](const auto* x, const auto* y) { return x->first < y->first; });
     std::ofstream out(dir / "now.csv");
     out << ev->header << "\n";

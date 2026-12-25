@@ -63,7 +63,8 @@ jobs:
           mkdir -p data
           ofm ofm_eod sync --dir data/eoddata | tee -a "$GITHUB_STEP_SUMMARY" || { rm -rf data/eoddata; ofm ofm_eod sync --dir data/eoddata | tee -a "$GITHUB_STEP_SUMMARY"; }
       # The share bars: IBKR's own daily bars (the bridge fetches them into the store after each day's report:
-      # ibkr/<MARKET>/daily/yyyy-mm.csv, two years, the open the opening auction's price), put together for the scan,
+      # ibkr/<MARKET>/daily/yyyy-mm.csv, each share's whole history at IBKR, 10 years at most, then a month back a day;
+      # the open the opening auction's price), put together for the scan,
       # only the market's exchanges (EXCHANGES; INDEX: its Xetra ETFs).
       - name: The market's 5-minute bars (svr-net/eod-intraday, only its exchanges' folders)
         env:
@@ -120,9 +121,13 @@ jobs:
           key: checks-${{ matrix.market }}-${{ github.run_id }}
           restore-keys: checks-${{ matrix.market }}-
       - name: The model and the daily trades (results only)
+        # at most 300 of the job's 350 minutes: a run past it (a first night learning years of new history) stops here,
+        # and the push below still keeps every learnt setting that finished (the next night learns only the rest)
+        timeout-minutes: 300
         env:
           # The learn cache: each trade's learnt buy and bracket from the evenings before, under the fingerprint of all it
-          # is learnt from, so a scan learns only its new day; kept in the store (learn-cache/<MARKET>, pushed below).
+          # is learnt from, so a scan learns only its new day; kept in the store (learn-cache/<MARKET>, pushed below), a
+          # setting a folder, a month a file (tradelv-<settings>/yyyy-mm.bin: a night rewrites only its own month's).
           OFM_LEARN_CACHE: data/eoddata/learn-cache/${{ matrix.market }}
           OFM_CHECKS_CACHE: checks-cache
         run: |
@@ -150,8 +155,9 @@ jobs:
           # the replay's sessions are the record the split and the number of trades are chosen on
           ofm ofm_scan run --market "$MARKET" --intraday data/intraday "${PUBLISH[@]}" -- --csv data/stocks.csv --costs "$MARKET" --pricing tiered --capital "$CAPITAL" "${STAMP[@]}" "${SPREADS[@]}" "${LEAD[@]}" > report/strategies.log || { cat report/strategies.log; exit 1; }
           grep -E "^strategies|^budget|^strategy:" report/strategies.log || true  # the strategy's headline in the log
-          find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; rm -f "$OFM_LEARN_CACHE/.run-start"  # configurations no longer run
-          echo "learn cache: $(ls "$OFM_LEARN_CACHE" | grep -c '\.bin$') files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
+          # configurations and months no longer run (the one file a setting of before, read once, too)
+          find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; find "$OFM_LEARN_CACHE" -mindepth 1 -type d -empty -delete; rm -f "$OFM_LEARN_CACHE/.run-start"
+          echo "learn cache: $(find "$OFM_LEARN_CACHE" -name '*.bin' | wc -l) files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
           { echo '```'; cat report/ofm.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: The replays' check learning kept for the next night
         if: ${{ !cancelled() }}

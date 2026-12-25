@@ -133,8 +133,10 @@ inline std::optional<std::string> join(const std::vector<std::optional<std::stri
   return out;
 }
 
-// IBKR's daily bars of a market to the store, one file a month; only the months whose rows changed are written, in one commit.
-inline int putDailyByMonth(const std::string& market, const std::vector<Row>& rows, const std::string& message = "daily bars from IBKR") {
+// IBKR's daily bars of a market to the store, one file a month, and `extra` files with them; only the files whose bytes
+// changed are written, in one commit. The months written.
+inline int putDailyByMonth(const std::string& market, const std::vector<Row>& rows, const std::string& message = "daily bars from IBKR",
+                           const std::vector<std::pair<std::string, std::string>>& extra = {}) {
   std::vector<std::pair<std::string, std::optional<std::string>>> files;
   for (const auto& [month, data] : byMonth(rows)) {
     const std::string path = "ibkr/" + market + "/daily/" + month + ".csv";
@@ -142,8 +144,11 @@ inline int putDailyByMonth(const std::string& market, const std::vector<Row>& ro
     if (was && *was == data) continue;
     files.emplace_back(path, data);
   }
-  putAll(files, message);
-  return int(files.size());
+  const int months = int(files.size());
+  for (const auto& [path, data] : extra)
+    if (const auto was = get(path); !was || *was != data) files.emplace_back(path, data);
+  if (!files.empty()) putAll(files, message);
+  return months;
 }
 
 // A market's IBKR daily bars from the store as one CSV: its months put together, else the older single file.

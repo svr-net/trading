@@ -7,11 +7,13 @@
 // The merges, the pacing and the walk are pure and checked on their own (tests/bridge/recordings_check.cpp).
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -21,6 +23,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -233,23 +236,86 @@ inline double parallel(std::size_t n, Pause& p, const std::function<void(std::si
 }
 
 // --- the daily bars
-// The kept file's rows and a fetch's (the header first in each): the fetch's share-days replace the kept ones, sorted
-// by date and ticker; the header the fetch's.
-inline std::vector<Row> mergeDaily(const std::vector<Row>& kept, const std::vector<Row>& fresh) {
-  const auto day = [](const std::string& d) { return d.size() > 10 ? d.substr(0, 10) : d; };
+// A share's daily bars go back 10 years (IBKR's whole history when it is shorter), fetched once: its first day at IBKR
+// kept in the store (ibkr/<MARKET>/first.csv), and every day after that a month back merged into the kept file. A share
+// whose month back disagrees with its kept days (a split, or IBKR's adjustment since: every close off by one ratio) is
+// fetched whole again, its kept days dropped, so the kept history never mixes prices from before and after.
+inline constexpr const char* kWhole = "10 Y";
+
+// The kept file's rows and a fetch's (the header first in each): the fetch's share-days replace the kept ones, and the
+// shares fetched whole (`whole`) lose every kept day; sorted by date and ticker; the header the fetch's.
+inline std::vector<Row> mergeDaily(std::vector<Row> kept, const std::vector<Row>& fresh, const std::set<std::string>& whole = {}) {
+  const auto day = [](const std::string& d) { return std::string_view(d).substr(0, 10); };
+  const auto key = [&](const Row& r) { return std::string(day(r[0])) + '\0' + r[1]; };
   std::set<std::string> keys;
   for (std::size_t i = 1; i < fresh.size(); ++i)
-    if (fresh[i].size() >= 2) keys.insert(day(fresh[i][0]) + '\0' + fresh[i][1]);
+    if (fresh[i].size() >= 2 && !whole.count(fresh[i][1])) keys.insert(key(fresh[i]));
   std::vector<Row> rows;
+  rows.reserve(kept.size() + fresh.size());
   for (std::size_t i = 1; i < kept.size(); ++i)
-    if (kept[i].size() >= 2 && !keys.count(day(kept[i][0]) + '\0' + kept[i][1])) rows.push_back(kept[i]);
+    if (kept[i].size() >= 2 && !whole.count(kept[i][1]) && !keys.count(key(kept[i]))) rows.push_back(std::move(kept[i]));
   for (std::size_t i = 1; i < fresh.size(); ++i) rows.push_back(fresh[i]);
   std::stable_sort(rows.begin(), rows.end(), [&](const Row& a, const Row& b) {
     const auto x = day(a[0]), y = day(b[0]);
     return x != y ? x < y : a[1] < b[1];
   });
   std::vector<Row> out{fresh.empty() ? Row{"date", "ticker", "open", "high", "low", "close", "volume"} : fresh[0]};
-  out.insert(out.end(), rows.begin(), rows.end());
+  out.insert(out.end(), std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
+  return out;
+}
+
+// The store's record of each share's first day at IBKR (ticker,first) as a map, and back.
+inline std::map<std::string, std::string> firsts(const std::vector<Row>& rows) {
+  std::map<std::string, std::string> out;
+  for (std::size_t i = 1; i < rows.size(); ++i)
+    if (rows[i].size() >= 2 && !rows[i][0].empty() && rows[i][1].size() >= 10) out[rows[i][0]] = rows[i][1].substr(0, 10);
+  return out;
+}
+inline std::vector<Row> firstRows(const std::map<std::string, std::string>& f) {
+  std::vector<Row> out{{"ticker", "first"}};
+  for (const auto& [t, d] : f) out.push_back({t, d});
+  return out;
+}
+
+// The pool's shares to fetch whole: all of them when `all`; else those with no first day kept, and those whose kept days
+// end before `since` (a month back would leave a gap).
+inline std::set<std::string> wholeOf(const std::vector<std::string>& pool, const std::map<std::string, std::string>& first,
+                                     const std::map<std::string, std::string>& lastKept, const std::string& since, bool all) {
+  std::set<std::string> out;
+  for (const auto& t : pool) {
+    const auto l = lastKept.find(t);
+    if (all || !first.count(t) || l == lastKept.end() || l->second < since) out.insert(t);
+  }
+  return out;
+}
+
+// The shares of a fetch (a month back) whose closes disagree with the kept ones on the days both have: the median of the
+// fetch's close over the kept one more than 2% from 1 (a 2:1 split's is 50% off; one close IBKR corrected among a
+// month's moves no median).
+inline std::set<std::string> disagree(const std::vector<Row>& kept, const std::vector<Row>& fresh) {
+  std::set<std::string> out;
+  if (kept.size() < 2 || fresh.size() < 2) return out;
+  const auto col = [](const Row& h) { return std::size_t(std::find(h.begin(), h.end(), "close") - h.begin()); };
+  const std::size_t kc = col(kept[0]), fc = col(fresh[0]);
+  const auto num = [](const Row& r, std::size_t c) { return c < r.size() ? std::strtod(r[c].c_str(), nullptr) : 0.0; };
+  std::map<std::string, double> got;
+  std::string from = "9999";
+  for (std::size_t i = 1; i < fresh.size(); ++i)
+    if (fresh[i].size() >= 2 && fresh[i][0].size() >= 10 && num(fresh[i], fc) > 0) {
+      got[fresh[i][0].substr(0, 10) + '\0' + fresh[i][1]] = num(fresh[i], fc);
+      from = std::min(from, fresh[i][0].substr(0, 10));
+    }
+  std::map<std::string, std::vector<double>> ratios;
+  for (std::size_t i = 1; i < kept.size(); ++i) {
+    const Row& r = kept[i];
+    if (r.size() < 2 || r[0].size() < 10 || std::string_view(r[0]).substr(0, 10) < from) continue;
+    const auto g = got.find(r[0].substr(0, 10) + '\0' + r[1]);
+    if (const double c = num(r, kc); g != got.end() && c > 0) ratios[r[1]].push_back(g->second / c);
+  }
+  for (auto& [t, v] : ratios) {
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    if (std::fabs(v[v.size() / 2] - 1) > 0.02) out.insert(t);
+  }
   return out;
 }
 

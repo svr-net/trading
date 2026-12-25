@@ -49,6 +49,7 @@
 #include "strategy/spreads.hpp"
 #include "scan/momentum.hpp"
 #include "scan/lead.hpp"
+#include "scan/months.hpp"
 
 extern char** environ;
 
@@ -894,7 +895,8 @@ void writeRescan(std::vector<std::string> args, const std::string& net, int slot
     const std::string& a = args[k];
     if (a != "--csv" && !engineInput(a)) continue;
     const fs::path from = args[k + 1], to = dir / a.substr(2);
-    if (fs::is_directory(from)) fs::copy(from, to, fs::copy_options::recursive);
+    if (a == "--csv") months::split(from, to);  // a month a file in the store (scan/months.hpp)
+    else if (fs::is_directory(from)) fs::copy(from, to, fs::copy_options::recursive);
     else fs::copy_file(from, to);
     args[k + 1] = a.substr(2);
   }
@@ -2232,6 +2234,28 @@ int cmdTest() {
     cmdLead({"lead", dir.string(), (dir / "lead.csv").string()});
     check(readFile((dir / "lead.csv").string()) == "date,move\n2026-12-01," + g(std::log1p(0.02)) + "\n",
           "the lead's moves: not the mean move of the shares it counts, or a jump, a thin session or a twice-counted bar in it");
+    fs::remove_all(dir);
+  }
+  {  // the checks' daily bars a month a file in the store and back: the bridge's file the scan's byte for byte
+    const fs::path dir = fs::temp_directory_path() / ("ofm-months-test-" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    const std::string body = "date,ticker,close\n2026-11-27,AAA,1\n2026-11-30,AAA,2\n2026-11-30,BBB,3\n2026-12-01,AAA,4\n2027-01-04,AAA,5\n";
+    writeFile((dir / "stocks.csv").string(), body);
+    months::split(dir / "stocks.csv", dir / "csv");
+    std::size_t files = 0;
+    for (const auto& e : fs::directory_iterator(dir / "csv")) files += e.path().extension() == ".csv";
+    const std::string dec = readFile((dir / "csv" / "2026-12.csv").string());
+    months::join(dir / "csv");
+    check(files == 3 && dec == "date,ticker,close\n2026-12-01,AAA,4\n" && readFile((dir / "csv").string()) == body,
+          "the checks' daily bars a month a file: not one file a month with its header, or not the same file put together again");
+    writeFile((dir / "bad.csv").string(), "date,ticker,close\n2026-12-01,AAA,1\n2026-11-30,AAA,2\n");
+    bool threw = false;
+    try {
+      months::split(dir / "bad.csv", dir / "bad");
+    } catch (const std::exception&) {
+      threw = true;
+    }
+    check(threw, "the checks' daily bars a month a file: rows out of their dates' order not refused");
     fs::remove_all(dir);
   }
   {  // the replays' check learning: the sessions no replay reaches let go, every other file kept

@@ -640,33 +640,53 @@ class Bridge {
         if (const auto k = store::getDaily(m); k && k->size() > 100) store::writeAtomic(kept, *k);
       const bool have = fs::exists(kept) && fs::file_size(kept) > 100;
       rec::pause().clearIfFree();
-      std::vector<Row> fresh;
-      // a month back for the pool's shares the kept file has a year of; two years for the others (a share new to the
-      // pool: its history, not only its last month)
+      // each share's history fetched whole once (rec::kWhole: 10 years), its first day at IBKR kept in the store's
+      // ibkr/<MARKET>/first.csv; after that a month back a day; all of them whole when asked (`daily` false)
+      std::vector<Row> keptRows = have ? csv::read(kept.string()) : std::vector<Row>{};
+      std::map<std::string, std::string> lastKept;
+      for (std::size_t i = 1; i < keptRows.size(); ++i)
+        if (keptRows[i].size() > 1 && keptRows[i][0].size() >= 10) {
+          std::string& l = lastKept[keptRows[i][1]];
+          if (keptRows[i][0].compare(0, 10, l) > 0) l = keptRows[i][0].substr(0, 10);
+        }
+      const std::string firstPath = "ibkr/" + m + "/first.csv";
+      auto first = rec::firsts(csv::parse(store::get(firstPath).value_or("")));
       const ojson book = orders(m);
-      ojson shortPool = ojson::array(), longPool = ojson::array();
-      {
-        std::map<std::string, int> days;
-        if (have)
-          for (const auto& row : csv::read(kept.string()))
-            if (row.size() > 1) ++days[row[1]];
-        std::vector<std::string> pool;
-        if (book.contains("pool") && book["pool"].is_array())
-          for (const auto& x : book["pool"])
-            if (x.is_string()) pool.push_back(x.get<std::string>());
-        for (const auto& t : pool) (daily && have && days[t] >= 250 ? shortPool : longPool).push_back(t);
-      }
+      std::vector<std::string> pool;
+      if (book.contains("pool") && book["pool"].is_array())
+        for (const auto& x : book["pool"])
+          if (x.is_string()) pool.push_back(x.get<std::string>());
+      std::set<std::string> whole = rec::wholeOf(pool, first, lastKept, minusDays(today(m), 25), !daily);
+      std::vector<Row> fresh;
       rec::Result r{0, ""};
-      for (const auto& [part, span] : {std::pair<const ojson*, const char*>{&shortPool, "1 M"}, {&longPool, "2 Y"}}) {
-        if (part->empty() && !(part == &shortPool && longPool.empty())) continue;
+      const auto fetch = [&](const std::vector<std::string>& part, const char* span) -> bool {
         ojson b2 = book;
-        if (!part->empty()) b2["pool"] = *part;
+        if (!part.empty()) b2["pool"] = part;
         std::vector<Row> got;
-        const auto r2 = rec::bars(m, b2, part->empty() ? (daily && have ? "1 M" : "2 Y") : span, got);
-        if (r2.code != 0) return {false, r2.last.empty() ? "failed" : r2.last};
-        if (fresh.empty()) fresh = got;
-        else fresh.insert(fresh.end(), got.begin() + (got.empty() ? 0 : 1), got.end());
-        r.last += (r.last.empty() ? "" : "; ") + r2.last + (part->empty() ? "" : std::string(" (") + span + ")");
+        const auto r2 = rec::bars(m, b2, span, got);
+        r.last += (r.last.empty() ? "" : "; ") + r2.last + " (" + span + ")";
+        if (r2.code != 0) return false;
+        if (fresh.empty()) fresh = std::move(got);
+        else fresh.insert(fresh.end(), std::make_move_iterator(got.begin() + 1), std::make_move_iterator(got.end()));
+        return true;
+      };
+      if (pool.empty()) {  // a book without its pool: its candidates (or orders), a month back once the kept file has them
+        if (!fetch({}, daily && have ? "1 M" : rec::kWhole)) return {false, r.last.empty() ? "failed" : r.last};
+      } else {
+        std::vector<std::string> month;
+        for (const auto& t : pool)
+          if (!whole.count(t)) month.push_back(t);
+        if (!month.empty()) {
+          if (!fetch(month, "1 M")) return {false, r.last.empty() ? "failed" : r.last};
+          // a share whose month back disagrees with its kept days: fetched whole again, its month back dropped
+          const auto off = rec::disagree(keptRows, fresh);
+          if (!off.empty()) {
+            fresh.erase(std::remove_if(fresh.begin() + 1, fresh.end(), [&](const Row& x) { return x.size() > 1 && off.count(x[1]); }), fresh.end());
+            whole.insert(off.begin(), off.end());
+            r.last += "; " + std::to_string(off.size()) + " whose month back disagrees with the kept days (a split or IBKR's adjustment): fetched whole again";
+          }
+        }
+        if (!whole.empty() && !fetch(std::vector<std::string>(whole.begin(), whole.end()), rec::kWhole)) return {false, r.last.empty() ? "failed" : r.last};
       }
       if (fresh.size() < 2) return {false, r.last + ": no bars from IBKR; the kept file unchanged"};
       // the market's day not over yet (before its report): today's bars are partial (IBKR's bar so far), not kept; the
@@ -674,20 +694,29 @@ class Bridge {
       std::size_t partial = 0;
       if (floor<seconds>(clockNow()) < sch::at(m, sch::times().at(m).report, floor<seconds>(clockNow()))) {
         const std::string d = today(m);
-        std::vector<Row> keep{fresh[0]};
-        for (std::size_t i = 1; i < fresh.size(); ++i)
-          if (fresh[i][0].substr(0, 10) == d) ++partial;
-          else keep.push_back(fresh[i]);
-        fresh = keep;
+        const auto cut = std::remove_if(fresh.begin() + 1, fresh.end(), [&](const Row& x) { return x[0].compare(0, 10, d) == 0; });
+        partial = std::size_t(fresh.end() - cut);
+        fresh.erase(cut, fresh.end());
       }
-      const auto all = rec::mergeDaily(have ? csv::read(kept.string()) : std::vector<Row>{}, fresh);
+      // the shares fetched whole that IBKR answered: their kept days replaced by the answer, their first day kept
+      std::set<std::string> answered;
+      std::map<std::string, std::string> earliest;
+      for (std::size_t i = 1; i < fresh.size(); ++i)
+        if (whole.count(fresh[i][1])) {
+          answered.insert(fresh[i][1]);
+          std::string& e = earliest[fresh[i][1]];
+          if (e.empty() || fresh[i][0].compare(0, 10, e) < 0) e = fresh[i][0].substr(0, 10);
+        }
+      for (const auto& [t, d] : earliest) first[t] = d;
+      const auto all = rec::mergeDaily(std::move(keptRows), fresh, answered);
       csv::write(kept.string() + ".tmp", all);
       fs::rename(kept.string() + ".tmp", kept);
       std::set<std::string> shares;
       for (std::size_t i = 1; i < all.size(); ++i) shares.insert(all[i][1]);
-      const int months = store::putDailyByMonth(m, all, m + " daily bars from IBKR " + today(m));
-      return {true, r.last + (partial ? "; " + std::to_string(partial) + " of today's bars left out (the day not over)" : "") + "; " +
-                        std::to_string(all.size() - 1) + " rows kept, " + std::to_string(shares.size()) + " shares, the latest " +
+      const int months = store::putDailyByMonth(m, all, m + " daily bars from IBKR " + today(m), {{firstPath, csv::text(rec::firstRows(first))}});
+      return {true, r.last + (partial ? "; " + std::to_string(partial) + " of today's bars left out (the day not over)" : "") +
+                        (answered.empty() ? "" : "; " + std::to_string(answered.size()) + " shares' whole history (from " + std::min_element(earliest.begin(), earliest.end(), [](const auto& a, const auto& b) { return a.second < b.second; })->second + ")") +
+                        "; " + std::to_string(all.size() - 1) + " rows kept, " + std::to_string(shares.size()) + " shares, " + all[1][0].substr(0, 10) + " to " +
                         all.back()[0].substr(0, 10) + "; " + std::to_string(months) + " month" + (months == 1 ? "" : "s") + " written to the store"};
     } catch (const std::exception& e) {
       return {false, e.what()};
@@ -1375,7 +1404,7 @@ class Bridge {
     }
     if (r.path == "/bars") {
       // the pool's daily bars now: {"markets": [...]} one after another (each waits its turn), a month back for a share
-      // the store has ("daily": true), else two years
+      // whose history the store has whole ("daily": true), else every share's whole history again (rec::kWhole)
       std::vector<std::string> ms;
       if (body.contains("markets") && body["markets"].is_array())
         for (const auto& x : body["markets"])
@@ -1395,7 +1424,7 @@ class Bridge {
       }).detach();
       std::string names;
       for (const auto& x : ms) names += (names.empty() ? "" : ",") + x;
-      return reply(202, {{"ok", true}, {"log", names + ": fetching the pools' daily bars from IBKR, one market after another (" + std::string(daily ? "a month back" : "two years") + ")"}});
+      return reply(202, {{"ok", true}, {"log", names + ": fetching the pools' daily bars from IBKR, one market after another (" + std::string(daily ? "a month back, a share's whole history once" : "every share's whole history, 10 years at most") + ")"}});
     }
     if (r.path == "/intraday") {
       const int nDays = body.contains("days") && body["days"].is_number() ? std::max(1, std::min(800, body["days"].get<int>())) : 60;

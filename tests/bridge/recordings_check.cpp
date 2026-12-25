@@ -1,4 +1,5 @@
-// The recordings' pure parts (bridge/recordings.hpp): numbers and dates as the store's files have them; the daily bars' merge (a fetch's share-days replace the kept ones, sorted); a month of
+// The recordings' pure parts (bridge/recordings.hpp): numbers and dates as the store's files have them; the daily bars' merge (a fetch's share-days replace the kept ones, sorted;
+// a share fetched whole loses its kept days), each share's first day at IBKR, which shares are fetched whole, a month back that disagrees with the kept days; a month of
 // 5-minute bars merged with the store's (a day answered again replaces the kept one); IBKR's bars by day; the workers:
 // every item once, nothing new while paused, the pause acknowledged once none is busy, a failure stopping the rest.
 #include <filesystem>
@@ -6,7 +7,9 @@
 #include <unistd.h>
 #include <atomic>
 #include <cstdio>
+#include <format>
 #include <iostream>
+#include <map>
 #include <set>
 
 #include "bridge/recordings.hpp"
@@ -55,6 +58,30 @@ int main() {
              mg[4] == Row{"2026-12-01", "AAA", "3.5"} && mg[5] == Row{"2026-12-02", "AAA", "4"},
          "the daily bars: the fetch's share-days replace the kept ones, by date then ticker");
   expect(rec::mergeDaily({}, fresh).size() == 4 && rec::mergeDaily(kept, {{"date", "ticker", "close"}}).size() == 4, "the daily bars: nothing kept, or nothing new");
+  {  // a share's whole history: its kept days all replaced by the answer, the others' merged by day
+    const auto wh = rec::mergeDaily(kept, fresh, {"AAA"});
+    expect(wh.size() == 5 && wh[1] == Row{"2026-11-30", "BBB", "2"} && wh[2] == Row{"2026-11-30", "CCC", "9"} && wh[3] == Row{"2026-12-01", "AAA", "3.5"} &&
+               wh[4] == Row{"2026-12-02", "AAA", "4"},
+           "the daily bars: a share fetched whole loses every kept day (no prices from before a split left)");
+    const auto f = rec::firsts({{"ticker", "first"}, {"AAA", "2016-12-27"}, {"BBB", "2021-03-04"}, {"", "x"}});
+    expect(f.size() == 2 && rec::firsts(rec::firstRows(f)) == f, "each share's first day at IBKR, as the store keeps it and back");
+    const std::map<std::string, std::string> last{{"AAA", "2026-12-24"}, {"BBB", "2026-11-02"}, {"CCC", "2026-12-24"}};
+    const auto w = rec::wholeOf({"AAA", "BBB", "CCC", "DDD"}, f, last, "2026-11-29", false);
+    expect(w == std::set<std::string>{"BBB", "CCC", "DDD"} && rec::wholeOf({"AAA"}, f, last, "2026-11-29", true).size() == 1,
+           "fetched whole: a share without its first day kept (CCC, new DDD) or whose kept days end before the month back (BBB); all when asked");
+    std::vector<Row> k{{"date", "ticker", "open", "high", "low", "close", "volume"}}, m{{"date", "ticker", "open", "high", "low", "close", "volume"}};
+    for (int dd = 1; dd <= 20; ++dd) {
+      const std::string day = std::format("2026-12-{:02d}", dd);
+      for (const auto& [t, c] : std::vector<std::pair<std::string, double>>{{"AAA", 100 + dd}, {"SPL", 200 + dd}, {"FIX", 50 + dd}}) k.push_back({day, t, "", "", "", rec::py(c), "1.0"});
+      if (dd > 5) {
+        m.push_back({day, "AAA", "", "", "", rec::py(100 + dd), "2.0"});                       // the same closes (another volume)
+        m.push_back({day, "SPL", "", "", "", rec::py((200 + dd) / 2.0), "1.0"});               // a 2:1 split since
+        m.push_back({day, "FIX", "", "", "", rec::py(dd == 9 ? 99.0 : 50 + dd), "1.0"});        // one close IBKR corrected
+      }
+    }
+    m.push_back({"2026-12-21", "NEW", "", "", "", "7.0", "1.0"});
+    expect(rec::disagree(k, m) == std::set<std::string>{"SPL"}, "a month back that disagrees with the kept days: a split's halved closes, not one corrected close or a new share");
+  }
   rec::DayRows days;
   days["2026-12-01"] = ojson::array({ojson::array({"09:30", 2, 1, 1.5, 1.2, 100.0})});
   days["2026-12-02"] = ojson::array({ojson::array({"09:30", 3, 2, 2.5, 2.2, 50.0})});

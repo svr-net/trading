@@ -3,7 +3,7 @@
 # up, one is started for it (outside the trading windows: no automatic trading, as long as the request needs). A request
 # never waits behind a run in the gateway's queue nor replaces one there, and stays until a run takes it; one with `after`
 # (a UTC time) is taken only from then, by the scheduled runs.
-#   bars      the markets' daily bars, a month back (their pools)
+#   bars      the markets' daily bars (their pools): a month back, a share's whole history (10 years at most) once
 #   spreads   the markets' quoted spreads over the last `days` sessions (their whole pools)
 #   backfill  the markets' 5-minute bars (config/intraday-backfill.json); `repeat` more runs after this one
 #   place     the markets' orders placed now (the day's placing again; buys already working kept)
