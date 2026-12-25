@@ -270,31 +270,31 @@
  "next": 1,
  "amount": 4751.886385426654,
  "chosen": {
-  "dayentry=0,learnsize=8192,mccost=1": 166,
-  "dayentry=0,learnsize=8192,mccost=0": 237,
-  "dayentry=0,learnsize=4096,mccost=1": 0,
-  "dayentry=0,learnsize=4096,mccost=0": 324,
-  "dayentry=0,learnsize=2048,mccost=1": 101,
-  "dayentry=0,learnsize=2048,mccost=0": 1414
+  "dayentry=0,learnsize=8192,mccost=1": 23,
+  "dayentry=0,learnsize=8192,mccost=0": 309,
+  "dayentry=0,learnsize=4096,mccost=1": 1,
+  "dayentry=0,learnsize=4096,mccost=0": 134,
+  "dayentry=0,learnsize=2048,mccost=1": 46,
+  "dayentry=0,learnsize=2048,mccost=0": 1729
  },
  "annual": {
-  "dayentry=0,learnsize=8192,mccost=1": -0.00973402942404077,
-  "dayentry=0,learnsize=8192,mccost=0": -0.008064206185431256,
-  "dayentry=0,learnsize=4096,mccost=1": -0.012308022851115936,
-  "dayentry=0,learnsize=4096,mccost=0": -0.011696388452417331,
-  "dayentry=0,learnsize=2048,mccost=1": -0.011765249052415104,
-  "dayentry=0,learnsize=2048,mccost=0": -0.011435100146427572
+  "dayentry=0,learnsize=8192,mccost=1": 0.0003982125175831322,
+  "dayentry=0,learnsize=8192,mccost=0": -0.0020265954116227033,
+  "dayentry=0,learnsize=4096,mccost=1": 0.00020019564501024602,
+  "dayentry=0,learnsize=4096,mccost=0": -0.002095703581940709,
+  "dayentry=0,learnsize=2048,mccost=1": -0.0016053534621261968,
+  "dayentry=0,learnsize=2048,mccost=0": -0.003931296644397036
  },
  "auto": {
-  "annual": -0.009447564471864855,
-  "cumulative": -0.0809850598444096,
-  "sharpe": -0.4235261479183093
+  "annual": -0.004724564159089495,
+  "cumulative": -0.04125796261142556,
+  "sharpe": -0.30125988467803655
  },
  "expected": {
-  "daily": -8.457313410645254e-06,
-  "yearly": -0.0021289824868706564,
-  "ordersPerDay": 0.1784121320249777,
-  "filled": 0.1075,
+  "daily": -5.959460749330955e-06,
+  "yearly": -0.001500661463587516,
+  "ordersPerDay": 0.09500446030330062,
+  "filled": 0.14553990610328638,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
