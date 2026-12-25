@@ -13,6 +13,12 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   blocks of real days (the ECGA conditional variance encoder, `ecga.hpp`, shapes their drift and spread): each bought
   at its limit, sold at its take-profit, its stop or the last close, after its round trip. The book is the 5 with the
   most expected log growth together, less 0.1 times their expected shortfall (`mcesl`).
+- **A lead market (`lead` in `config/markets.json`):** Asia-Pacific opens after the US session that followed its own
+  close, and its open moves with it (the ASX's open about 0.48 times the US shares' mean move). APAC's orders are set
+  from the open that move implies: each trade's limit and bracket learnt from the close times exp(β × the move), β the
+  open's gap on the move over the 250 sessions before (walk-forward, `strat::leadRefs`); the bridge sets the book the
+  same way at its placing, from the US session's daily bars (`include/scan/lead.hpp`, the scan's and the bridge's
+  move alike). On the last year it cut APAC's backtest loss from −7.9% to −0.9% a year at 2,048 a trade.
 - **Each trade's buy and bracket:** its buy limit (in the opening auction or all day), take-profit and stop are learnt
   on its own share's last 250 sessions, replayed after the trade's round-trip costs; an order is placed only when that
   pays; the all-day order is the engine's choice per share where its own history pays.

@@ -1,10 +1,12 @@
 // The hold book (bridge::Holds) through its scenarios, against the stand-in IBKR (tests/bridge/fake_broker.hpp).
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 
@@ -313,6 +315,38 @@ static std::string apacBook() {
   check(bhp.first == 10 && bhp.second == 12 && d05.first == 9 && d05.second == 2, placed);
   check(b.find("D05", "BUY")->order.qty == 100, "D05 in round lots");
   return placed;
+}
+
+// A book with a lead (APAC's the US): its limit and bracket set from the open the lead's sessions since its close imply
+// (exp(beta (move - used)): +5% at beta 1), once at the placing; a lead's session not in its bars yet: from the close.
+static std::string apacLead() {
+  at("Australia/Sydney", 9, 45);
+  std::string after;  // the US's last session before today: the book's close was the one before it in Sydney
+  for (const auto& s : bridge::calendar::upcoming("US", dayPlus(TODAY, -10), 20))
+    if (s.day < TODAY) after = s.day;
+  const auto place = [&](FakeBroker& b, const std::string& name, const std::map<std::string, double>& moves) {
+    ojson o = order("ASX:BHP", 45, 45.5, nullptr, 2, 5000, 9000);
+    o["bracketTake"] = 46.0, o["bracketStop"] = 44.0;
+    ojson bk = book("uk", 2, 5, ojson::array({o}));
+    bk["lead"] = {{"market", "US"}, {"beta", 1.0}, {"after", after}, {"used", 0.0}};
+    bridge::Holds h(b, "APAC", "place", dir / name, 5000, TODAY);
+    h.setLead([moves](const std::string& m) { return m == "US" ? moves : std::map<std::string, double>{}; });
+    const std::string last = h.run(ojson::parse(bk.dump()));
+    std::string s;
+    for (const auto& l : h.lines()) s += "  " + l + "\n";
+    return s + last + "\n";
+  };
+  FakeBroker b;
+  const std::string placed = place(b, "holds-APAC-lead.json", {{after, std::log(1.05)}});
+  const T* buy = b.find("BHP", "BUY");
+  auto sells = b.where([](const T& t) { return t.share.symbol == "BHP" && t.order.action == "SELL"; });
+  check(buy && buy->order.limit == 47.5 && contains(placed, "+5.00%; the book's limits and brackets set from the open it implies (+5.00%"), placed);
+  check(sells.size() == 2 && sells[0]->order.limit >= 48.3 && sells[0]->order.limit <= 48.8 && sells[1]->order.aux >= 45.7 && sells[1]->order.aux <= 46.2,
+        "the bracket moved with it: " + placed);
+  FakeBroker b2;
+  const std::string missing = place(b2, "holds-APAC-lead2.json", {});
+  check(b2.find("BHP", "BUY") && b2.find("BHP", "BUY")->order.limit == 45.5 && contains(missing, "not in its daily bars yet: the book set from the close"), missing);
+  return placed + missing;
 }
 
 static std::string indexBook() {
@@ -1006,6 +1040,7 @@ int main() {
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; the day's buy in its slot and money; OK");
   show(usBook(), "US: BRK.B as BRK B, routed SMART, good only through New York's opening auction; OK");
   show(apacBook(), "Asia-Pacific: ASX until 10:12 Sydney, SGX until 09:02 Singapore in round lots; OK");
+  show(apacLead(), "a book with a lead: its limit and bracket set from the open the US's session since its close implies; from the close while that session is not in the bars; OK");
   show(indexBook(), "INDEX: a Xetra ETF on IBIS, good only through Frankfurt's opening auction; OK");
   show(legacyPositions(), "hold book: an earlier book's positions do not take the live book's slots; OK");
   show(unsoldProtected(), "hold book: a last-day sale IBKR refuses leaves the position under its stop and take-profit (good till cancelled), kept by the next checks; OK");

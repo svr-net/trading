@@ -78,6 +78,7 @@ struct Options {
   // session's close; highfirst 1 when the high after it came first; after: the session's volume after it, a fraction)
   std::string split;
   std::string books;        // --books DIR: every evening's book of the backtest, DIR/<date>.json (the replay's)
+  std::string lead;         // --lead FILE: the lead market's move each of its sessions, "date,move" (ofm_scan lead)
   std::map<std::string, double> params;
   double capital = 5000, advShare = 0.01, minOrder = 500;
   double money = 0;  // --money: the market's money for the book: its number of orders learnt each evening (0: --slots)
@@ -127,6 +128,7 @@ Options parse(int argc, char** argv) {
     else if (a == "--split") o.split = next();
     else if (a == "--net") o.net = next();
     else if (a == "--books") o.books = next();
+    else if (a == "--lead") o.lead = next();
     else if (a == "--synthetic") o.synthetic = next();
     else if (a == "--seed") o.seed = unsigned(std::atoi(next().c_str()));
     else if (a == "--list") o.list = true;
@@ -683,6 +685,19 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < N; ++i)
       if (!uni.count(d.tickers[i])) in[(T - 1) * N + i] = 0;
   }
+  // --lead: the lead market's move from each close to the next open (a rescan's last day is a session still going on)
+  if (!o.lead.empty()) {
+    std::map<std::string, double> moves;
+    std::istringstream lf(slurp(o.lead));
+    for (std::string l; std::getline(lf, l);)
+      if (const auto c = l.find(','); c == 10 && std::isdigit(static_cast<unsigned char>(l[0]))) moves[l.substr(0, 10)] = std::atof(l.c_str() + 11);
+    d.lead = strat::leadMoves(moves, d.days, rescan);
+    strat::leadRefs(d, 250);
+    std::size_t n = 0;
+    for (const double b : d.leadBeta) n += b != 0;
+    std::printf("strategy:   lead: %zu sessions' moves; the market's open moved %.3f times the lead's move (its last 250 sessions), learnt walk-forward on %zu days: each day's orders set from the open the lead's move implies\n",
+                moves.size(), d.leadBeta.empty() ? 0.0 : d.leadBeta.back(), n);
+  }
   // --split: the rescan's day learnt from the check's minute. Each candidate's past sessions as they stood then: the
   // price at the minute, the high and low after it (in the session's own prices: over its close, times the engine's),
   // which came first, and the part of the session's volume after it. None: the evening's frame (the close before).
@@ -852,6 +867,7 @@ int main(int argc, char** argv) {
       // everything a day's learning reads: its bar, its real path's order and its opening bar's value with it
       const double v[9] = {d.O[x], d.H[x], d.L[x], d.C[x], d.Cf[x], d.V[x], d.sigma[x], d.LF.empty() ? kNaN : d.LF[x], d.V5.empty() ? kNaN : d.V5[x]};
       h = fnv(h, v, sizeof v);
+      if (!d.ref.empty()) h = fnv(h, &d.ref[x], sizeof(double));  // with a lead: the reference its move set
       if (!splitV.empty() && t + 1 == T) h = fnv(h, splitV[x].data(), sizeof splitV[x]);  // the sessions split at the check's minute
     }
     h = fnv(h, d.days[q0].data(), 4);
@@ -912,6 +928,7 @@ int main(int argc, char** argv) {
       const std::size_t x = q * N + i;
       const double v[9] = {d.O[x], d.H[x], d.L[x], d.C[x], d.Cf[x], d.V[x], d.sigma[x], d.LF.empty() ? kNaN : d.LF[x], d.V5.empty() ? kNaN : d.V5[x]};
       h = fnv(h, v, sizeof v);
+      if (!d.ref.empty()) h = fnv(h, &d.ref[x], sizeof(double));  // with a lead: the reference its move set
     }
     h = fnv(h, d.days[q0].data(), d.days[q0].size());
     return fnv(h, d.days[t - 1].data(), d.days[t - 1].size());
@@ -950,7 +967,7 @@ int main(int argc, char** argv) {
   // for holding it (out[3]: the price now, the bracket's base)
   const auto learnLv = [&](std::size_t t, std::size_t i, LvScratch& w, std::size_t holdFrom = 0) -> std::array<double, 9> {
     std::array<double, 9> out{0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0};
-    const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
+    const double c0 = d.refAt(t * N + i), s0 = d.sigma[t * N + i];
     // each filled day's result before costs: the costs come only at the last step, once the orders are final (the
     // final list's, the backtest's alike: an order they make a loss is dropped there)
     if (!(c0 > 0 && std::isfinite(s0) && s0 > 0) || t < tradeW + 1) return out;
@@ -1061,7 +1078,7 @@ int main(int argc, char** argv) {
       // (the evening's), or its rest after the check's minute from the price then (the rescan's, --split), opening at
       // the next bar's open: an order placed at the check trades from it
       DayBar day{O, H, Lw, C, d.V[q * N + i], d.highFirst(q, i)};
-      double c = d.Cf[(q - 1) * N + i];
+      double c = d.refAt((q - 1) * N + i);
       if (splitOn) {
         const auto& sp = splitV[q * N + i];
         if (!(sp[0] > 0)) continue;  // no 5-minute bars that session
@@ -1205,7 +1222,7 @@ int main(int argc, char** argv) {
     const std::size_t md = std::size_t(lv[5]), e = std::size_t(lv[6]), kx = std::size_t(lv[7]);
     const std::size_t nB = tB.size(), a = kx / nB, b = kx % nB;
     for (std::size_t q = t + 1 - tradeW; q <= t; ++q) {
-      const double c = d.Cf[(q - 1) * N + i], s = d.sigma[(q - 1) * N + i];
+      const double c = d.refAt((q - 1) * N + i), s = d.sigma[(q - 1) * N + i];
       const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i];
       if (!(c > 0 && std::isfinite(s) && s > 0 && O > 0 && H > 0 && Lw > 0 && C > 0)) continue;
       if (P["staleopen"] > 0 && O == d.C[(q - 1) * N + i]) continue;
@@ -1303,7 +1320,7 @@ int main(int argc, char** argv) {
   const auto orderOf = [&](std::size_t t, std::size_t i, double costPart) {
     strat::McOrder od;
     const auto lv = tradeLv(t, i);
-    const double c0 = d.Cf[t * N + i];
+    const double c0 = d.refAt(t * N + i);  // the levels as fractions of the price they were set from (mcSlot's)
     if (!(c0 > 0)) return od;
     od.lim = lv[3] / c0, od.take = lv[0] / c0, od.stop = lv[1] / c0, od.slip = slipAt(t + 1, i), od.allDay = lv[4] > 0;
     od.hold = lv[5] >= 0 ? std::size_t(lv[8]) : 1;
@@ -1685,7 +1702,11 @@ int main(int argc, char** argv) {
   const auto writeBook = [&](const Book& bk, std::size_t L, const std::string& path) {
     std::ofstream f(path);
     const double holdDays = double(mc.horizon);
-    f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << (o.money > 0 ? countAt[L] : P["mcgrow"] > 0 ? std::max(k, target.size()) : k) << ",\"book\":\"hold\",\"days\":" << holdN << ",\"orders\":[";
+    f << "{\"model\":\"strategy\",\"strategy\":" << jstr("model") << ",\"asOf\":" << jstr(d.days[L]) << ",\"slots\":" << (o.money > 0 ? countAt[L] : P["mcgrow"] > 0 ? std::max(k, target.size()) : k) << ",\"book\":\"hold\",\"days\":" << holdN;
+    // with a lead: its learnt beta and the move the orders were set from (the bridge sets them from the move since the
+    // book's close: exp(beta (move - used)))
+    if (!d.ref.empty()) f << ",\"lead\":{\"beta\":" << jnum(d.leadBeta[L]) << ",\"after\":" << jstr(d.days[L]) << ",\"used\":" << jnum(d.lead[L]) << "}";
+    f << ",\"orders\":[";
     const auto writeOrder = [&](std::size_t q, const Order& x) {
       const double ifFilled = std::isfinite(x.fill) && x.fill > 0 ? x.net / x.fill : x.net;  // its return once bought
       f << (q ? "," : "") << "{\"ticker\":" << jstr(d.tickers[x.i]) << ",\"close\":" << jnum(x.close) << ",\"entry\":\"open\",\"entryDay\":" << (tradeLv(L, x.i)[4] > 0 ? "true" : "false") << ",\"open\":true,\"limit\":" << jnum(x.limit)
@@ -1856,7 +1877,7 @@ int main(int argc, char** argv) {
           const double tk = takeOf(t, i), sl = stopOf(t, i);
           if (sl > 0) tradeStops.push_back(100 * (1 - sl / E));
           if (d.sigma[t * N + i] > 0) {
-            const double c0 = d.Cf[t * N + i], s0 = d.sigma[t * N + i];
+            const double c0 = d.refAt(t * N + i), s0 = d.sigma[t * N + i];
             tradeAs.push_back(tk > 0 ? (tk / c0 - 1) / s0 : 0.0), tradeBs.push_back(sl > 0 ? (1 - sl / c0) / s0 : 0.0);
             tradeEs.push_back((r.limit / c0 - 1) / s0);
           }

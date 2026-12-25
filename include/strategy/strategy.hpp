@@ -34,6 +34,11 @@ struct Data {
   std::vector<double> sigma;          // the daily volatility: 60 sessions of ret
   std::vector<double> value;          // the median traded value of the last 20 bars (the market's currency)
   std::vector<double> mkt;            // the day's mean return of the tradable shares
+  std::vector<double> lead;           // the lead market's move from the close of t to the next open (empty: no lead)
+  std::vector<double> leadBeta;       // the open's gap on that move, learnt on the sessions before (leadRefs)
+  std::vector<double> ref;            // the price the next session's orders are set from (empty: Cf, the close)
+  // The next session's orders' reference: the close, or with a lead the open its move implies (leadRefs)
+  double refAt(std::size_t x) const { return ref.empty() ? Cf[x] : ref[x]; }
   std::vector<std::size_t> first;     // each share's first bar
 };
 

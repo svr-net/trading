@@ -100,7 +100,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
                      double scale = 1.0, const double* pre = nullptr, bool* bought = nullptr) {
   const std::size_t N = d.N;
   if (bought) *bought = false;
-  const double c0 = d.Cf[t0 * N + i];
+  const double c0 = d.refAt(t0 * N + i);  // the orders' reference (with a lead: the open its move implies)
   if (!(c0 > 0)) return 0.0;
   const double lim = ord.lim * c0, tk = ord.take * c0, sl = ord.stop * c0;
   double last = c0, E = 0, X = 0, mark = 0;
@@ -111,7 +111,9 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     ++kq;
     const double pc = q > 0 ? d.Cf[(q - 1) * N + i] : 0.0, C = d.C[q * N + i];
     if (!(pc > 0 && C > 0 && d.O[q * N + i] > 0 && d.H[q * N + i] > 0 && d.L[q * N + i] > 0)) continue;  // no bar that day: flat
-    const double base = last * adj;  // the day's bar on the path's price
+    // the day's bar on the path's price; its first from the drawn day's own reference (a lead's move known then, the
+    // later days' not)
+    const double base = last * adj * (kq == 1 && !d.ref.empty() ? std::pow(pc / d.ref[(q - 1) * N + i], scale) : 1.0);
     const auto bar = [&](double x) { return scale == 1.0 ? base * x / pc : base * std::pow(x / pc, scale); };
     const double o = r4 ? base * r4[0] : bar(d.O[q * N + i]), h = r4 ? base * r4[1] : bar(d.H[q * N + i]), l = r4 ? base * r4[2] : bar(d.L[q * N + i]),
                  c = r4 ? base * r4[3] : bar(C);
