@@ -20,8 +20,14 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   same way at its placing, from the US session's daily bars (`include/scan/lead.hpp`, the scan's and the bridge's
   move alike). On the last year it cut APAC's backtest loss from −7.9% to −0.3% a year at 2,048 a trade.
 - **Each trade's buy and bracket:** its buy limit (in the opening auction or all day), take-profit and stop are learnt
-  on its own share's last 250 sessions, replayed after the trade's round-trip costs; an order is placed only when that
-  pays; the all-day order is the engine's choice per share where its own history pays.
+  on its own share's last 250 sessions, replayed after the trade's round-trip costs; the all-day order is the engine's
+  choice per share where its own history pays.
+- **Each order's expected return:** what the behaviour (`neural.hpp`) forecasts its trade makes after its costs,
+  calibrated on the behaviour's own record: every candidate's trade forecast before its outcome against what it made
+  (`ca + cb` × the forecast, `cb` 0 to 1). An order is placed only when that pays, and the list is ranked by it. A
+  share's own replayed days forecast alone ran the wrong way: in APAC's 14 years their best fifth of orders made
+  −0.11% each after costs, the worst +0.02%, the best of a share's days being the most volatile shares' luck. Every
+  run reports its orders' forecasts against what they made (`its forecasts:`).
 - **Each market's own settings (`live.learn` in `config/markets.json`):** the settings a market lists (buying during the
   day or only in the opening auction, `dayentry`; the order size its trades are learnt at, `learnsize`; how much of each
   order's round trip the simulation charges, `mccost`) are learnt per market: every combination is run and replayed at

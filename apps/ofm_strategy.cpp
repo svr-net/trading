@@ -410,6 +410,7 @@ struct Costs {
 
 struct Row {  // an order of the backtest
   std::size_t t = 0, i = 0, rank = 0;  // decided after the close of t; its place on the list
+  // expected: its expected return after its costs, its chance to fill in (the decision's: expectedNet)
   double limit = 0, expected = 0, entry = kNaN, exit = kNaN, ret = 0;
   double take = kNaN, stop = kNaN, close = kNaN, sigma = kNaN;  // the trade's bracket as decided (X_TRADELOG: the intraday study)
   std::size_t hold = 1;  // the sessions it may be held under its bracket (hold)
@@ -417,7 +418,10 @@ struct Row {  // an order of the backtest
   // tradebracket: the probabilities on the day it was decided: the replay's (the share's last sessions under this
   // bracket, every day, the signal or not) and, learnt on the strategy's own earlier orders (its signals), the
   // calibrated chance of a fill, of a gain over the costs once filled, and the signal's own chance of that gain
-  double cost = 0, pfB = kNaN, pgB = kNaN, sigPct = kNaN, sigZ = kNaN, sigRun = kNaN, sigDist = kNaN, pTech = kNaN, pFill = kNaN, pGain = kNaN, pSig = kNaN;
+  double cost = 0, pfB = kNaN, pgB = kNaN, sigPct = kNaN, sigZ = kNaN, sigRun = kNaN, sigDist = kNaN, pFill = kNaN, pGain = kNaN, pSig = kNaN;
+  // its forecasts on the day: the trade's own (its learnt expected return before costs, out of sample, its chance to
+  // fill in: a day it would not have filled counting nothing) and the simulation's (the mean of its futures, after mccost)
+  double fcTrade = kNaN, fcSim = kNaN;
   bool filled = false, closed = false, stopped = false;
   std::size_t since = 0, days = 0;
   double trip = 0;   // netrec: its round trip at the broker, charged in the record (as a part of the slot)
@@ -425,18 +429,9 @@ struct Row {  // an order of the backtest
   double frac = 1;   // netrec: the part of the slot its order fills (at most advShare of the share's traded value)
 };
 
-struct Learnt {  // the strategy's past trades by their place on the list, known on the day
-  std::vector<double> sum, n;
-  double all = 0, nAll = 0, days = 0, nDays = 0;
-  explicit Learnt(std::size_t k) : sum(k, 0.0), n(k, 0.0) {}
-  void add(const Row& r) {
-    if (r.rank < sum.size()) sum[r.rank] += r.ret, n[r.rank] += 1;
-    all += r.ret, nAll += 1, days += double(r.days), nDays += 1;
-  }
-  double expected(std::size_t rank) const {
-    const double mu = all / (nAll + 50.0);
-    return rank < sum.size() ? (sum[rank] + 50.0 * mu) / (n[rank] + 50.0) : mu;
-  }
+struct Learnt {  // the strategy's past trades' holding, known on the day
+  double days = 0, nDays = 0;
+  void add(const Row& r) { days += double(r.days), nDays += 1; }
   double holdDays(double fallback) const { return nDays > 0 ? days / nDays : fallback; }
 };
 
@@ -1422,7 +1417,7 @@ int main(int argc, char** argv) {
     return std::max(-4.0, std::min(4.0, z));
   };
   std::vector<std::string> dailyDays;
-  Learnt learnt(k);
+  Learnt learnt;
   FILE* trace = o.traceOut.empty() ? nullptr : std::fopen(o.traceOut.c_str(), "w");
   std::size_t of = 0;  // the day's tradable shares with a score
   std::size_t decided = start;  // the last rebalance: the target's day
@@ -1516,6 +1511,17 @@ int main(int argc, char** argv) {
     }
     prof.sample += clock() - c1;
   };
+  // the day's forecasts (decide's): each candidate's mean over the simulation's futures; each ranked share's
+  // trade by the behaviour, calibrated on its record (after its costs, its chance to fill in)
+  std::vector<double> simMean(N, kNaN), behMean(N, kNaN);
+  // An order's expected return after its costs (the decision's: it is placed only over 0, the list ranked by it): the
+  // behaviour's calibrated forecast, else (before it has a record) its own learnt trade's less its round trip at its
+  // chance to fill. Its own trade alone forecast against the outcomes: in APAC's 14 years (2985 orders) its best fifth
+  // made -0.11% after their costs, its worst +0.02%: the best of a share's replayed days were the most volatile
+  // shares' luck.
+  const auto expectedNet = [&](std::size_t t, std::size_t i, double cost, double fill) {
+    return std::isfinite(behMean[i]) ? behMean[i] : tradeLv(t, i)[2] - (std::isfinite(fill) ? fill : 1.0) * cost;
+  };
   const auto decide = [&](std::size_t t) {
     std::vector<std::pair<double, std::size_t>> c;
     ranked(*strategy, P, t, c);
@@ -1529,15 +1535,27 @@ int main(int argc, char** argv) {
     std::vector<strat::McOrder> ords;
     const bool gated = net.filters();
     gateResets += net.gated(), gateOn += gated;
-    if (gated) features(t);
-    for (const auto& [sc_, i] : c)
-      if (tradeLv(t, i)[2] > 0 && (!gated || (nnOk[i] && net.gateOf(&nnF[i * strat::kNF], tradeOf(t, i).tf) > 0))) cand.push_back(i), ords.push_back(orderOf(t, i, mcCost));
+    if (net.gated()) features(t);
+    std::fill(simMean.begin(), simMean.end(), kNaN), std::fill(behMean.begin(), behMean.end(), kNaN);
+    for (const auto& [sc_, i] : c) {
+      double g = kNaN;
+      if (net.gated() && nnOk[i]) {
+        const auto x = tradeOf(t, i);
+        g = net.gateOf(&nnF[i * strat::kNF], x.tf), behMean[i] = net.expectedOf(&nnF[i * strat::kNF], x.tf) * x.vol;
+      }
+      if (tradeLv(t, i)[2] > 0 && (!gated || g > 0)) cand.push_back(i), ords.push_back(orderOf(t, i, mcCost));
+    }
     if (!cand.empty()) {  // the simulation chooses: every candidate's trade on the same futures
       strat::McReset rr;
       scalesFor(t, cand, sc);
       const double cs = clock();
       strat::mcRun(d, t, cand, ords, k, mc, t, *backend, rr, sc);
       prof.select += clock() - cs;
+      for (std::size_t j = 0; j < cand.size(); ++j) {
+        double m = 0;
+        for (std::size_t p = 0; p < mc.paths; ++p) m += rr.share[j * mc.paths + p];
+        simMean[cand[j]] = m / double(mc.paths);
+      }
       std::vector<std::size_t> simBook;
       {
         std::vector<int> group;
@@ -1629,7 +1647,7 @@ int main(int argc, char** argv) {
     if (refit) calibFit(L, rows);  // the signal's chances on every order decided before the last close
     for (std::size_t rank = 0; rank < target.size(); ++rank) {
       const std::size_t i = target[rank];
-      Order x{i, rank, d.Cf[L * N + i], 0, 0, learnt.expected(rank), 0, 0, 0};
+      Order x{i, rank, d.Cf[L * N + i], 0, 0, 0, 0, 0, 0};
       x.limit = tradeLv(L, i)[3];
       x.value = std::min(amountAt(L), o.advShare * d.value[L * N + i]);
       if (!(x.value >= o.minOrder)) continue;
@@ -1670,7 +1688,7 @@ int main(int argc, char** argv) {
       x.pr = tradeProbs(L, x.i, x.cost);
       x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
       x.gross = tradeLv(L, x.i)[2];  // its expected return before costs (learnt so)
-      x.net = x.gross - (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;  // after its round trip, paid when it fills
+      x.net = expectedNet(L, x.i, x.cost, x.fill);
       {
         Row q;  // its chances calibrated on the strategy's earlier signals (refit on every order decided before)
         q.pfB = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN, q.pgB = x.pr[1] > 0 ? x.pr[6] / x.pr[1] : kNaN;
@@ -1708,7 +1726,7 @@ int main(int argc, char** argv) {
       x.pr = tradeProbs(L, i, x.cost);
       x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
       x.gross = tradeLv(L, i)[2];
-      x.net = x.gross - (std::isfinite(x.fill) ? x.fill : 1.0) * x.cost;
+      x.net = expectedNet(L, i, x.cost, x.fill);
       if (x.net > 0) watch.push_back(x);
     }
     std::stable_sort(watch.begin(), watch.end(), byRank);
@@ -1852,8 +1870,8 @@ int main(int argc, char** argv) {
       const std::size_t i = target[rank];
       if (carry.count(i)) continue;
       Row r;
-      r.t = t, r.i = i, r.rank = rank, r.expected = learnt.expected(rank), r.w = wNew;
-      r.limit = tradeLv(t, i)[3];
+      r.t = t, r.i = i, r.rank = rank, r.w = wNew;
+      r.limit = tradeLv(t, i)[3], r.fcTrade = tradeLv(t, i)[2], r.fcSim = simMean[i];
       const bool dayEntry = tradeLv(t, i)[4] > 0;
       r.take = takeOf(t, i), r.stop = stopOf(t, i), r.close = d.Cf[t * N + i], r.sigma = d.sigma[t * N + i], r.dayEntry = dayEntry;
       {  // the order's chances as known on the day; its costs (only here, the order final: at its amount), and, as the final
@@ -1862,7 +1880,8 @@ int main(int argc, char** argv) {
         r.cost = costs.roundTrip(std::isfinite(v) && v > 0 ? std::min(amountAt(t), o.advShare * v) : amountAt(t), d.tickers[i], d.Cf[t * N + i] / unit);
         const auto pr = tradeProbs(t, i, r.cost);
         r.pfB = pr[0] > 0 ? pr[1] / pr[0] : kNaN, r.pgB = pr[1] > 0 ? pr[6] / pr[1] : kNaN;
-        if (!(tradeLv(t, i)[2] - (std::isfinite(r.pfB) ? r.pfB : 1.0) * r.cost > 0)) continue;
+        r.expected = expectedNet(t, i, r.cost, r.pfB);
+        if (!(r.expected > 0)) continue;
         ++kept;
         r.sigPct = of > 1 ? double(rank) / double(of - 1) : 0.0;
         r.sigZ = sigZof(t, i);
@@ -1983,12 +2002,12 @@ int main(int argc, char** argv) {
 
   if (const char* tl = std::getenv("X_TRADELOG")) {
     std::ofstream f(tl);
-    f << "date,ticker,rank,limit,expected,filled,entry,exit,days,ret,take,stop,close,sigma,dayentry,cost,p_fill_replay,p_gain_replay,signal_pct,signal_z,run5,dist20,p_technical,technical_events,p_fill,p_gain,p_signal,hold\n";
+    f << "date,ticker,rank,limit,expected,filled,entry,exit,days,ret,take,stop,close,sigma,dayentry,cost,p_fill_replay,p_gain_replay,signal_pct,signal_z,run5,dist20,forecast_trade,forecast_sim,p_fill,p_gain,p_signal,hold\n";
     for (const auto& r : rows) {
       f << d.days[r.t + 1] << ',' << d.tickers[r.i] << ',' << r.rank << ',' << jnum(r.limit) << ',' << jnum(r.expected) << ',' << (r.filled ? 1 : 0) << ','
         << jnum(r.entry) << ',' << jnum(r.exit) << ',' << r.days << ',' << jnum(r.filled ? r.ret : 0.0)
         << ',' << jnum(r.take) << ',' << jnum(r.stop) << ',' << jnum(r.close) << ',' << jnum(r.sigma) << ',' << (r.dayEntry ? 1 : 0)
-        << ',' << jnum(r.cost) << ',' << jnum(r.pfB) << ',' << jnum(r.pgB) << ',' << jnum(r.sigPct) << ',' << jnum(r.sigZ) << ',' << jnum(r.sigRun) << ',' << jnum(r.sigDist) << ',' << jnum(r.pTech) << ',' << 0 << ',' << jnum(r.pFill) << ',' << jnum(r.pGain) << ',' << jnum(r.pSig) << ',' << r.hold;
+        << ',' << jnum(r.cost) << ',' << jnum(r.pfB) << ',' << jnum(r.pgB) << ',' << jnum(r.sigPct) << ',' << jnum(r.sigZ) << ',' << jnum(r.sigRun) << ',' << jnum(r.sigDist) << ',' << jnum(r.fcTrade) << ',' << jnum(r.fcSim) << ',' << jnum(r.pFill) << ',' << jnum(r.pGain) << ',' << jnum(r.pSig) << ',' << r.hold;
       f << '\n';
     }
     std::ofstream g(std::string(tl) + ".days");
@@ -2045,6 +2064,31 @@ int main(int argc, char** argv) {
               dailyDays.empty() ? "-" : dailyDays.front().c_str(), dailyDays.empty() ? "-" : dailyDays.back().c_str(), k, cur.c_str(), o.capital, 100 * annual, sharpe, 100 * dd);
   std::printf("strategy:   %zu orders, %.0f bought (%.0f%%); a trade on average %+.2f%% before costs, %.0f%% gained, held %.1f sessions\n", rows.size(), nFilled,
               rows.empty() ? 0.0 : 100 * nFilled / double(rows.size()), nFilled ? 100 * sumTrade / nFilled : 0.0, nFilled ? 100 * nWin / nFilled : 0.0, learnt.holdDays(1.0));
+  {  // the forecasts' accuracy: each order's expected return after its costs (as decided) against what it made after them
+     // (0 unfilled), on average and by the forecast's fifths, lowest to highest (the top fifth against the bottom in its
+     // standard errors: a forecast that knows the better orders from the worse shows it here)
+    std::vector<std::pair<double, double>> fy;
+    for (const auto& r : rows)
+      if (!r.filled || r.closed) fy.emplace_back(r.expected, r.filled ? r.ret - r.cost : 0.0);
+    if (fy.size() >= 50) {
+      std::sort(fy.begin(), fy.end());
+      double mf = 0, my = 0, q[5][3] = {};
+      for (std::size_t j = 0; j < fy.size(); ++j) {
+        const std::size_t b = std::min<std::size_t>(4, 5 * j / fy.size());
+        mf += fy[j].first, my += fy[j].second, q[b][0] += 1, q[b][1] += fy[j].second, q[b][2] += fy[j].second * fy[j].second;
+      }
+      mf /= double(fy.size()), my /= double(fy.size());
+      const auto m = [&](int b) { return q[b][1] / q[b][0]; };
+      const auto v = [&](int b) { return std::max(0.0, q[b][2] / q[b][0] - m(b) * m(b)) / q[b][0]; };
+      const double se = std::sqrt(v(0) + v(4));
+      const auto& bh = net.behaviour();
+      std::printf("strategy:   its forecasts: %zu orders forecast %+.3f%% each after their costs, made %+.3f%%; by the forecast's fifths, lowest to highest, "
+                  "they made %+.3f%% %+.3f%% %+.3f%% %+.3f%% %+.3f%% (the top against the bottom t %.1f); the forecast the behaviour's, calibrated on "
+                  "its record: what its trades made, in their volatilities, %+.3f + %.2f x its forecast%s\n",
+                  fy.size(), 100 * mf, 100 * my, 100 * m(0), 100 * m(1), 100 * m(2), 100 * m(3), 100 * m(4), se > 0 ? (m(4) - m(0)) / se : 0.0, bh.ca, bh.cb,
+                  bh.calibrated ? "" : " (no record yet: its own learnt trade's less its round trip)");
+    }
+  }
   const auto bracketSpread = [](std::vector<double> v) {  // the median and the 10-90% range
     std::sort(v.begin(), v.end());
     const auto at = [&](double q) { return jnum(v[std::size_t(q * double(v.size() - 1))], "%.2f"); };
