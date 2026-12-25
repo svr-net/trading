@@ -116,6 +116,13 @@ struct NnProfile {
   std::size_t nOwn = 0, nOther = 0;  // the trades of the last fit: this market's, the other markets'
   bool fitted = false, proven = false;  // proven: its record in this market at the last fit (it filters only then)
   double proof = 0;                     // that record's t
+  // Its forecast calibrated on its own record (this market's trades whose forecast was made before their outcome and
+  // whose outcome is known): what they made against what it forecast, nv = ca + cb x its forecast (cb in 0 to 1: a
+  // forecast that ran the wrong way counts for nothing, the record's mean alone). The trades a fit forecast best were
+  // its luck as much as their behaviour: in APAC's 14 years its orders were forecast +0.16% after their costs and made
+  // -0.05%; the record says by how much to believe it.
+  double ca = 0, cb = 1;
+  bool calibrated = false;
   template <class F, class G>
   void row(const F* f, const G* tf, double* x, bool own = true) const {  // the fifth each trait fell in (the first: none), the bases
     for (std::size_t k = 0; k < kT; ++k) {
@@ -133,9 +140,21 @@ struct NnProfile {
     for (std::size_t k = 0; k < kP; ++k) v += w[k] * x[k];
     return v;
   }
+  // its calibrated forecast for a candidate: what the trades it forecast alike made after their costs (in volatilities)
+  template <class F, class G>
+  double expected(const F* f, const G* tf) const { return ca + cb * nv(f, tf); }
   void fit(const std::vector<NnSample>& all, const std::vector<NnSample>& others, std::size_t t0) {
     const NnGateRecord r(all, t0);
     proof = r.t(), proven = r.n[0] + r.n[1] >= kMin && proof >= kProve;
+    {
+      double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+      for (const NnSample& x : all)
+        if (x.trade && x.own && x.ready <= t0 && std::isfinite(x.gate)) n += 1, sx += x.gate, sy += x.nv, sxx += double(x.gate) * x.gate, sxy += double(x.gate) * x.nv;
+      if (n >= kMin) {
+        const double vx = sxx / n - (sx / n) * (sx / n), cv = sxy / n - (sx / n) * (sy / n);
+        cb = vx > 0 ? std::clamp(cv / vx, 0.0, 1.0) : 0.0, ca = sy / n - cb * sx / n, calibrated = true;
+      }
+    }
     std::vector<const NnSample*> s, own;
     for (const auto* v : {&all, &others})
       for (const NnSample& x : *v)
@@ -282,6 +301,11 @@ class DiffNet {
   template <class F, class G>
   double gateOf(const F* f, const G* tf) const {
     return gate_.fitted ? gate_.nv(f, tf) : std::numeric_limits<double>::quiet_NaN();
+  }
+  // its calibrated forecast (NaN until both its fit and its record are there)
+  template <class F, class G>
+  double expectedOf(const F* f, const G* tf) const {
+    return gate_.fitted && gate_.calibrated ? gate_.expected(f, tf) : std::numeric_limits<double>::quiet_NaN();
   }
   bool gated() const { return gate_.fitted; }
   bool filters() const { return gate_.fitted && gate_.proven; }  // its record in this market shows it keeps the better trades
@@ -432,7 +456,7 @@ class DiffNet {
   static constexpr double kLr = 0.003, kB1 = 0.9, kB2 = 0.999, kDecay = 1e-4;
   // the primal-dual weights: each tolerance, its step (on its excess relative to the tolerance), its bounds
   static constexpr double kEpsDisp = 1e-4, kEpsGauge = 1e-2, kEta = 0.5, kLamLo = 1e-3, kLamHi = 1e2;
-  static constexpr std::uint32_t kFormat = 2;  // 2: the ECGA encoder (1: the 15-16-1 network before it)
+  static constexpr std::uint32_t kFormat = 3;  // 3: the behaviour calibrated (2: the ECGA encoder; 1: the 15-16-1 network)
   static constexpr std::size_t kBatch = 128, kBlock = 16;  // a minibatch; the fused kernel's block of samples
   using Grad = ecga::Grad;
   struct Cond {  // a reset's points (the samples of one horizon's end): their mean point, dispersion, band slope

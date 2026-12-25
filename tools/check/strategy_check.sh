@@ -2,7 +2,8 @@
 # The checks of apps/ofm_strategy's live model (config/markets.json's parameters) on a generated market (--synthetic):
 #   look-ahead   a run on the market without its last 120 days makes the same orders on every day both have
 #   back ends    every back end gives the same report, orders, trades and trace
-#   costs        the backtest is after costs; the final orders are in order of expected return, each with its costs
+#   costs        the backtest is after costs; the final orders are in order of expected return (after their costs: the
+#                behaviour's calibrated forecast), each with its costs and its chance to fill
 #                and still expected to gain after them, each with a stop (held over the night: never unprotected)
 #   lead         every run with a lead market's moves (--lead), twice the market's own mean gap to its next open: the
 #                gap's beta on it learnt as 0.5, the orders set from the open it implies (the look-ahead and back end
@@ -52,7 +53,7 @@ jq -e '.lead.beta > 0.4999 and .lead.beta < 0.5001 and .lead.after == .asOf' "$W
 jq -e '.costs.net == true and .costs.atEnd == true
        and ([.orders[] | .expected] as $e | $e == ($e | sort | reverse))
        and all(.orders[]; .cost > 0 and .expected > 0 and .fill > 0 and .fill <= 1
-                          and ((.gross - .expected - .fill * .cost) | fabs) < 1e-4 * .gross and ((.ifFilled * .fill - .expected) | fabs) < 1e-4 * .expected)' "$W/$first.json" > /dev/null \
+                          and ((.ifFilled * .fill - .expected) | fabs) < 1e-4 * .expected)' "$W/$first.json" > /dev/null \
   || { echo "FAIL: the final orders are not in order of expected return, or a cost or fill is off"; jq -c '.orders[] | {ticker, gross, cost, fill, expected, ifFilled}' "$W/$first.json"; exit 1; }
 jq -e 'all(.orders[]; .bracketStop != null and .bracketStop > 0)' "$W/$first.orders" > /dev/null \
   || { echo "FAIL: an order without a stop"; jq -c '.orders[] | {ticker, bracketTake, bracketStop}' "$W/$first.orders"; exit 1; }
