@@ -19,6 +19,8 @@ on:
       - 'tests/bridge/**'
       - 'include/bridge/**'
       - 'include/scan/opening.hpp'
+      - 'include/scan/late.hpp'
+      - 'include/scan/lead.hpp'
       - 'src/bridge/**'
       - 'docker/ibkr/Dockerfile.ibkr'
       - 'third_party/**'
