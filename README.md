@@ -18,7 +18,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   from the open that move implies: each trade's limit and bracket learnt from the close times exp(β × the move), β the
   open's gap on the move over the 250 sessions before (walk-forward, `strat::leadRefs`); the bridge sets the book the
   same way at its placing, from the US session's daily bars (`include/scan/lead.hpp`, the scan's and the bridge's
-  move alike). On the last year it cut APAC's backtest loss from −7.9% to −0.9% a year at 2,048 a trade.
+  move alike). On the last year it cut APAC's backtest loss from −7.9% to −0.3% a year at 2,048 a trade.
 - **Each trade's buy and bracket:** its buy limit (in the opening auction or all day), take-profit and stop are learnt
   on its own share's last 250 sessions, replayed after the trade's round-trip costs; an order is placed only when that
   pays; the all-day order is the engine's choice per share where its own history pays.
@@ -78,8 +78,12 @@ results; the final orders are sorted by expected return, with their costs, each 
 ## Data
 
 Everything is stored and cached in the private repository `svr-net/eod` (`EOD_TOKEN`), but the replays' check learning
-(above): IBKR's daily and 5-minute bars (fetched by the bridge), the series, the orders, the bridge's state and the
-scans' learn cache (with each market's trades, `behaviour.bin`, which every market's behaviour learns from too).
+(above): IBKR's daily bars (each share's whole history at IBKR, 10 years at most, fetched once by the bridge,
+its first day kept in `ibkr/<MARKET>/first.csv`, then a month back a day; a share whose month back disagrees with the
+kept days, a split, fetched whole again) and 5-minute bars, the series, the orders, the bridge's state and the scans'
+learn cache (each trade's learnt buy and bracket, a learnt setting a folder and a month a file, `tradelv-*/yyyy-mm.bin`,
+so a night rewrites only its own month's; each market's trades, `behaviour.bin`, which every market's behaviour learns
+from too; the checks' inputs, their daily bars a month a file).
 Each run brings its clone up to date and pushes what it added through libgit2 (`apps/ofm_eod`: `sync`, `series`, `aim`,
 `push`).
 Prices are never published, only results.

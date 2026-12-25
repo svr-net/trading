@@ -831,7 +831,13 @@ int main(int argc, char** argv) {
   // the file's entries in its own order: saved in it, the evening's new ones after them, so a day's file differs from
   // the day before only by what that day added (and the days that left the window): the store keeps only what is new,
   // not the whole file again in another order (the map's, before: 5.5 MB in the UK, 44 MB in the US, every scan)
+  // Kept a month a file (lcPath/yyyy-mm.bin, by the day each trade is learnt for): a night rewrites only its own
+  // month's file, every month before stays byte for byte, so the store (svr-net/eod) keeps 10 years of it without a file
+  // past GitHub's 100 MB and adds only the new month's learning each night.
   std::vector<std::uint64_t> lcOrder;
+  std::unordered_map<std::uint64_t, int> lcMon;  // each entry used this run: its trade's month (yyyymm)
+  std::vector<int> dayMon(T);
+  for (std::size_t t = 0; t < T; ++t) dayMon[t] = std::atoi(d.days[t].substr(0, 4).c_str()) * 100 + std::atoi(d.days[t].substr(5, 2).c_str());
   std::string lcPath, checksPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
@@ -844,20 +850,29 @@ int main(int argc, char** argv) {
     lcGlobal = fnv(fnv(lcGlobal, &learnCap, sizeof learnCap), &unit, sizeof unit);
     char hx[32];
     std::snprintf(hx, sizeof hx, "%016llx", static_cast<unsigned long long>(lcGlobal));
-    lcPath = std::string(lcDir) + "/tradelv-" + hx + ".bin";
+    lcPath = std::string(lcDir) + "/tradelv-" + hx;
     // a 5-minute check reads none of it: it learns only the session so far, a day the cache cannot hold (the UK's
     // check: its 7 trades learnt, 0 read back), and loading the cache's 68,000 entries took most of the check's time.
     // Its own learning is kept a session a file instead (OFM_CHECKS_CACHE, a folder: the scan's replays keep it from
     // night to night): the next night's replays of the session learn the same trades again, each from its minute, so
     // with it a night learns only its new session's checks (the scan's replays: their whole year's, every night, before)
     if (const char* cc = std::getenv("OFM_CHECKS_CACHE"); rescan && cc && *cc) checksPath = std::string(cc) + "/" + hx + "/" + d.days[T - 1] + ".bin";
-    if (std::FILE* f = std::fopen((rescan ? checksPath : lcPath).c_str(), "rb")) {
-      std::uint64_t ck;
-      std::array<double, 9> cv;
-      while (std::fread(&ck, sizeof ck, 1, f) == 1 && std::fread(cv.data(), sizeof(double), 9, f) == 9)
-        if (lcOld.emplace(ck, cv).second) lcOrder.push_back(ck);
-      std::fclose(f);
-    }
+    std::vector<std::string> files;  // a check's session file; the evening's month files in their months' order
+    std::error_code ec;
+    if (rescan) files.push_back(checksPath);
+    else
+      for (const auto& e : std::filesystem::directory_iterator(lcPath, ec))
+        if (e.path().extension() == ".bin") files.push_back(e.path().string());
+    std::sort(files.begin(), files.end());
+    if (!rescan && files.empty()) files.push_back(lcPath + ".bin");  // the one file of before (read once, then the scan lets it go)
+    for (const auto& path : files)
+      if (std::FILE* f = std::fopen(path.c_str(), "rb")) {
+        std::uint64_t ck;
+        std::array<double, 9> cv;
+        while (std::fread(&ck, sizeof ck, 1, f) == 1 && std::fread(cv.data(), sizeof(double), 9, f) == 9)
+          if (lcOld.emplace(ck, cv).second) lcOrder.push_back(ck);
+        std::fclose(f);
+      }
   }
   const auto lcKey = [&](std::size_t t, std::size_t i) {
     std::uint64_t h = lcGlobal;
@@ -1202,6 +1217,7 @@ int main(int argc, char** argv) {
     std::uint64_t lk = 0;
     if (lcOn) {
       lk = lcKey(t, i);
+      lcMon[lk] = dayMon[t];
       if (auto it = lcOld.find(lk); it != lcOld.end()) { ++lcHits; lcNew[lk] = it->second; return tradeMemo[key] = it->second; }
       ++lcMiss;
     }
@@ -1591,7 +1607,7 @@ int main(int argc, char** argv) {
     });
     for (auto& g : got) {
       for (const auto& [key, v] : g.lv) tradeMemo.emplace(key, v);
-      for (const auto& [lk, v] : g.lc) lcNew[lk] = v;
+      for (std::size_t j = 0; j < g.lc.size(); ++j) lcNew[g.lc[j].first] = g.lc[j].second, lcMon[g.lc[j].first] = dayMon[g.lv[j].first / N];  // lv and lc: the same share-days
       lcHits += g.hits, lcMiss += g.miss;
     }
     prof.learn = clock() - c0;
@@ -2234,26 +2250,36 @@ int main(int argc, char** argv) {
   // other checks' entries all kept (each check learns its own minute's trades).
   const std::string& lcOut = rescan ? checksPath : lcPath;
   if (lcOn && !lcOut.empty() && (rescan ? lcMiss > 0 : lcHits + lcMiss > 0)) {
-    std::filesystem::create_directories(std::filesystem::path(lcOut).parent_path());
-    const std::string tmp = lcOut + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    if (std::FILE* f = std::fopen(tmp.c_str(), "wb")) {
+    const auto write = [&](const std::string& path, const std::vector<std::uint64_t>& cks) {
+      std::filesystem::create_directories(std::filesystem::path(path).parent_path());
+      const std::string tmp = path + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+      std::FILE* f = std::fopen(tmp.c_str(), "wb");
+      if (!f) return;
       bool ok = true;
-      const auto put = [&](std::uint64_t ck) {
+      for (const std::uint64_t ck : cks) {
         const auto& cv = lcNew.count(ck) ? lcNew.at(ck) : lcOld.at(ck);
         ok = ok && std::fwrite(&ck, sizeof ck, 1, f) == 1 && std::fwrite(cv.data(), sizeof(double), 9, f) == 9;
-      };
-      // the entries kept, in the file's order; then the ones this run added, in the keys' order (the same file for the
-      // same run); every run writes it (the scan deletes a cache file its run did not write: a configuration not run)
-      std::vector<std::uint64_t> added;
-      for (const auto& kv : lcNew)
-        if (!lcOld.count(kv.first)) added.push_back(kv.first);
-      std::sort(added.begin(), added.end());
-      for (const std::uint64_t ck : lcOrder)
-        if (rescan || lcNew.count(ck)) put(ck);
-      for (const std::uint64_t ck : added) put(ck);
+      }
       ok = std::fclose(f) == 0 && ok;
-      if (ok) std::filesystem::rename(tmp, lcOut);
+      if (ok) std::filesystem::rename(tmp, path);
       else std::filesystem::remove(tmp);
+    };
+    // the entries kept, in the file's order; then the ones this run added, in the keys' order (the same file for the
+    // same run); every run writes them (the scan deletes a cache file its run did not write: a configuration, or a
+    // month, not run). A check's: its session's one file, all its entries; the evening's: a file a month, the entries
+    // it used (a month's file the same as the night before's unless the month learnt something new)
+    std::vector<std::uint64_t> added;
+    for (const auto& kv : lcNew)
+      if (!lcOld.count(kv.first)) added.push_back(kv.first);
+    std::sort(added.begin(), added.end());
+    std::map<int, std::vector<std::uint64_t>> byMonth;
+    for (const std::uint64_t ck : lcOrder)
+      if (rescan || lcNew.count(ck)) byMonth[rescan ? 0 : lcMon.at(ck)].push_back(ck);
+    for (const std::uint64_t ck : added) byMonth[rescan ? 0 : lcMon.at(ck)].push_back(ck);
+    for (const auto& [m, cks] : byMonth) {
+      char name[32];
+      std::snprintf(name, sizeof name, "/%04d-%02d.bin", m / 100, m % 100);
+      write(rescan ? lcOut : lcOut + name, cks);
     }
     std::printf("strategy: the per-trade learning: %zu read back from the learn cache, %zu learnt (%s)\n", lcHits, lcMiss, lcOut.c_str());
   }

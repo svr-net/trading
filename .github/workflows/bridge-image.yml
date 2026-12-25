@@ -21,6 +21,7 @@ on:
       - 'include/scan/opening.hpp'
       - 'include/scan/late.hpp'
       - 'include/scan/lead.hpp'
+      - 'include/scan/months.hpp'
       - 'src/bridge/**'
       - 'docker/ibkr/Dockerfile.ibkr'
       - 'third_party/**'

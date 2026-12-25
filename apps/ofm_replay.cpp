@@ -377,7 +377,6 @@ int main(int argc, char** argv) {
   std::vector<std::pair<std::string, double>> daily;
   std::vector<std::size_t> withBars;  // each session's orders with bars
   std::size_t buys = 0, sells = 0, sessions = 0, noBars = 0;
-  // the rescan's sessions: the CSV's rows by date (each session's folder gets those before it)
   const std::string rescanArgs = arg(a, "rescan"), lc = arg(a, "learn-cache");
   // the sessions a share's opening is learnt from: the engine's half-life (its --param halflife=N in the rescan's
   // arguments), as the scan learns it
@@ -386,27 +385,18 @@ int main(int argc, char** argv) {
     for (const auto& x : ojson::parse(std::ifstream(rescanArgs)).get<std::vector<std::string>>())
       if (x.rfind("halflife=", 0) == 0) openingSessions = std::size_t(std::max(2, std::atoi(x.c_str() + 9)));
   const int every = std::max(5, std::atoi(arg(a, "every", "5").c_str()));
-  std::string header;
-  std::vector<std::pair<std::string, std::string>> rows;  // date, line
   if (!rescanArgs.empty()) {
     if (lc.empty()) die("--rescan needs --learn-cache");
-    std::ifstream in(csv);
-    std::getline(in, header);
-    for (std::string l; std::getline(in, l);)
-      if (l.size() >= 10) rows.push_back({l.substr(0, 10), l});
-    std::stable_sort(rows.begin(), rows.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
     setenv("RESCAN_DIR", (fs::temp_directory_path() / ("ofm-replay-rescan-" + std::to_string(::getpid()))).c_str(), 1);
     setenv("OFM_INTRADAY", ix.c_str(), 1);  // the checks learn from their minute on this clone's 5-minute bars (before each session)
   }
-  const auto prepare = [&](const std::string& d, const std::string& evening) {  // the session's folder, as the bridge's
+  // the session's folder, as the bridge's; the evening's bars the one file of every session (a check reads each share's
+  // lines before its session, bridge::rescan::before: the session's evening's bars, as the bridge's file holds them)
+  const auto prepare = [&](const std::string& d, const std::string& evening) {
     const fs::path dir = fs::path(std::getenv("RESCAN_DIR")) / market / d;
     fs::create_directories(dir);
-    {
-      std::ofstream f(dir / "stocks.csv");
-      f << header << "\n";
-      for (const auto& [rd, l] : rows)
-        if (rd <= evening) f << l << "\n";
-    }
+    fs::remove(dir / "stocks.csv");
+    fs::create_symlink(fs::absolute(csv), dir / "stocks.csv");
     std::vector<std::string> args = ojson::parse(std::ifstream(rescanArgs)).get<std::vector<std::string>>();
     args.push_back("--csv"), args.push_back("stocks.csv");
     std::ofstream(dir / "args.json") << ojson(args).dump();

@@ -2,7 +2,8 @@
 // added to the evening's bars as one row of the engine's columns, the engine run in the day's folder with the evening's
 // arguments, its network and learn cache, its learners' actors kept in the session's folder; the evening's bars read once
 // and kept (read again when the file changes), the shares' lines in the file's order; its orders read back; nothing
-// when it fails or takes too long. Each check learnt from its minute: the shares' past sessions split after as many
+// when it fails or takes too long; through a link to one file of later sessions too (the replay's), only the lines before the
+// session. Each check learnt from its minute: the shares' past sessions split after as many
 // 5-minute bars as today has (the engine's --split), never today's or a later session.
 #include <sys/stat.h>
 
@@ -38,7 +39,10 @@ int main() {
   setenv("OFM_INTRADAY", bars5.c_str(), 1);
   std::ofstream(day / "ready") << "2026-12-09";
   std::ofstream(day / "args.json") << R"(["--csv","stocks.csv","--costs","UK","--capital","5000","--slots","3"])";
-  std::ofstream(day / "stocks.csv") << "date,ticker,open,high,low,close,volume,lowfirst\n2026-12-08,AAA,99,101,98,100,5000,0\n";
+  // the evening's bars through a link to one file holding a later session too (the replay's, for all its sessions):
+  // only the lines before the check's session read
+  std::ofstream(root / "all.csv") << "date,ticker,open,high,low,close,volume,lowfirst\n2026-12-08,AAA,99,101,98,100,5000,0\n2026-12-10,AAA,1,1,1,1,1,0\n";
+  fs::create_symlink(root / "all.csv", day / "stocks.csv");
   // the shares a check may discover: the evening's, each with its last close; none for a book buying in the opening
   // auction only (dayentry 0)
   expect(bridge::rescan::universe("UK", "2026-12-09") == std::map<std::string, double>{{"AAA", 100.0}}, "the market's shares to discover, with their last close");
@@ -56,7 +60,7 @@ echo '{"asOf":"2026-12-09","orders":[{"ticker":"AAA","limit":100.5}]}' > now.jso
   expect(out.is_object() && out["orders"].size() == 1 && out["orders"][0]["ticker"] == "AAA", "the engine's orders read back");
   const std::string seen = slurp(day / "seen.csv");
   expect(seen.find("2026-12-08,AAA,99,101,98,100,5000,0\n") != std::string::npos &&
-             seen.find("2026-12-09,AAA,100,102,99,101.5,0,1\n") != std::string::npos,
+             seen.find("2026-12-09,AAA,100,102,99,101.5,0,1\n") != std::string::npos && seen.find("2026-12-10") == std::string::npos,
          "the session so far one row: its open, high and low so far, last close, the low first: " + seen);
   const std::string args = slurp(day / "args.txt");
   expect(args.find("--csv now.csv --costs UK --capital 5000 --slots 3 --split split.csv --rescan now.txt --net net.bin --orders now.json") != std::string::npos &&
