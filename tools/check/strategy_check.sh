@@ -4,6 +4,9 @@
 #   back ends    every back end gives the same report, orders, trades and trace
 #   costs        the backtest is after costs; the final orders are in order of expected return, each with its costs
 #                and still expected to gain after them, each with a stop (held over the night: never unprotected)
+#   lead         every run with a lead market's moves (--lead), twice the market's own mean gap to its next open: the
+#                gap's beta on it learnt as 0.5, the orders set from the open it implies (the look-ahead and back end
+#                checks with them)
 # usage: sh tools/check/strategy_check.sh build/ofm_strategy
 set -eu
 BIN=${1:-build/ofm_strategy}
@@ -12,9 +15,17 @@ trap 'rm -rf "$W"' EXIT
 "$BIN" --synthetic "$W/full.csv"
 cut=$(tail -n +2 "$W/full.csv" | cut -d, -f1 | sort -u | tail -n 120 | head -n 1)
 awk -F, -v c="$cut" 'NR == 1 || $1 < c' "$W/full.csv" > "$W/cut.csv"
+# a lead market's moves (ofm_scan lead's file), one a session on the market's own dates: twice the shares' mean log gap
+# from that close to the next day's open (strat::leadRefs' gap: the market's next day only, each under 20%, a stale open
+# left out), so its beta is 0.5
+tail -n +2 "$W/full.csv" | cut -d, -f1 | sort -u | awk '{ print $1 "," NR }' > "$W/days.csv"
+{ echo "date,move"; sort -t, -k2,2 -k1,1 "$W/full.csv" | awk -F, 'NR == FNR { ix[$1] = $2; next } $1 != "date" {
+    if ($2 == tk && ix[$1] == ix[pd] + 1 && pc > 0 && $3 > 0 && $3 != pc) { g = log($3 / pc); if (g < 0.2 && g > -0.2) { s[pd] += g; n[pd]++ } }
+    tk = $2; pc = $6; pd = $1
+  } END { for (x in ix) printf "%s,%.10f\n", x, (n[x] >= 30 ? 2 * s[x] / n[x] : 0) }' "$W/days.csv" - | sort; } > "$W/lead.csv"
 backs=$("$BIN" --list | awk '/^back ends:/ { s = 1; next } s { print $1 }')
 # the live parameters (the traded value floor scaled to the generated market)
-LIVE="--param stopslip=0.1 --param staleopen=1 --param mcnnstep=5 --param mcesl=0.1 --param minvalue=1000 --param hold=2"
+LIVE="--param stopslip=0.1 --param staleopen=1 --param mcnnstep=5 --param mcesl=0.1 --param minvalue=1000 --param hold=2 --lead $W/lead.csv"
 # every run at once (each back end's, and the shorter market's): the checks take the longest run's time, not their sum
 pids=""
 for b in $backs; do
@@ -36,6 +47,8 @@ n=$(wc -l < "$W/cut.tr")
 [ "$n" -gt 10 ] || { echo "FAIL: only $n orders on the shorter market"; exit 1; }
 head -n "$n" "$W/$first.tr" | cmp -s - "$W/cut.tr" || { echo "FAIL: an order changed with later data (look-ahead)"; exit 1; }
 grep -q "held up to 2 sessions" "$W/$first.out" || { cat "$W/$first.out"; echo "FAIL: the held book did not run"; exit 1; }
+grep -q "the market's open moved 0.500 times the lead's move" "$W/$first.out" || { grep "lead:" "$W/$first.out"; echo "FAIL: the lead's beta not learnt (0.5)"; exit 1; }
+jq -e '.lead.beta > 0.4999 and .lead.beta < 0.5001 and .lead.after == .asOf' "$W/$first.orders" > /dev/null || { jq -c .lead "$W/$first.orders"; echo "FAIL: the orders file's lead"; exit 1; }
 jq -e '.costs.net == true and .costs.atEnd == true
        and ([.orders[] | .expected] as $e | $e == ($e | sort | reverse))
        and all(.orders[]; .cost > 0 and .expected > 0 and .fill > 0 and .fill <= 1

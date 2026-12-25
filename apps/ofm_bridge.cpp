@@ -44,6 +44,7 @@
 #include "bridge/steps.hpp"
 #include "bridge/store.hpp"
 #include "bridge/zoneinfo.hpp"
+#include "scan/lead.hpp"
 
 namespace {
 
@@ -370,6 +371,15 @@ class Bridge {
         Holds h(*ib, m, action, statePath, 1000.0, day);
         h.setOthers(others);
         h.setGuarded(Momentum::guarded(stateOf(momentumState(m)), m, day));
+        // a lead market's moves (APAC's the US) from its daily bars as the bridge keeps them, else the store's
+        h.setLead([&](const std::string& lm) {
+          const fs::path kept = history / ("ibkr-" + lm + ".csv");
+          std::vector<lead::Bar> b;
+          if (fs::exists(kept)) lead::bars(csv::read(kept.string()), b);
+          if (b.empty())
+            if (const auto s = store::getDaily(lm)) lead::bars(csv::parse(*s), b);
+          return lead::moves(std::move(b));
+        });
         h.setRescan([&](const rescan::Bars& bars, const std::map<std::string, long long>& held) { return rescan::run(m, day, bars, held); });
         h.setUniverse([&] { return rescan::universe(m, day); });
         const std::string summary = h.run(bk);

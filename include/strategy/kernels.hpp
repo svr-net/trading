@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <map>
+#include <string>
 #include <vector>
 
 #include "strategy/backend.hpp"
@@ -124,6 +126,54 @@ inline void fusedDay(Data& d, std::size_t t, const UniverseSpec& u, std::vector<
     if (seen[k] && std::isfinite(d.ret[k])) s += d.ret[k], n += 1;
   }
   d.mkt[t] = n > 0 ? s / n : 0.0;
+}
+
+// The lead market's move from the close of each day to the open of the next: its sessions between them (by date, on or
+// after the day's and before the next day's), summed. Asia-Pacific's lead is the US: its session falls after Sydney's
+// close and before its next open. The last day's: its own date's session (the scan runs after the lead's close); none
+// while that day is still trading (lastOpen: a 5-minute check, the lead's session after it not known yet).
+inline std::vector<double> leadMoves(const std::map<std::string, double>& moves, const std::vector<std::string>& days, bool lastOpen) {
+  std::vector<double> out(days.size(), 0.0);
+  for (std::size_t t = 0; t < days.size(); ++t) {
+    if (t + 1 == days.size() && lastOpen) break;
+    const auto e = t + 1 < days.size() ? moves.lower_bound(days[t + 1]) : moves.upper_bound(days[t]);
+    for (auto it = moves.lower_bound(days[t]); it != e; ++it) out[t] += it->second;
+  }
+  return out;
+}
+
+// A market with a lead opens where its lead's move takes it: the next session's orders are set from the open that move
+// implies, not the close, so a buy limit under it fills on the share's own fall, not on the whole market's (Asia-Pacific
+// after a US fall: its shares open lower and kept falling, -0.22% from the open in the third of sessions after the
+// US's worst, t -5.1). The market's open on its lead (beta, each day): the least-squares slope of its shares' mean gap
+// from the close to the next open (each |log| under 0.2, a stale open, exactly the close before, left out; 30 shares at
+// least) on the lead's move, over the `window` sessions before whose next open is known (60 at least, else 0); the
+// reference ref = Cf exp(beta lead). Each day's from the days before only.
+inline void leadRefs(Data& d, std::size_t window) {
+  const std::size_t T = d.T, N = d.N;
+  d.leadBeta.assign(T, 0.0), d.ref = d.Cf;
+  if (d.lead.size() != T) return d.ref.clear();
+  std::vector<double> gap(T, kNaN);  // gap[u]: the shares' mean log gap from the close of u to the open of u + 1
+  for (std::size_t u = 0; u + 1 < T; ++u) {
+    double s = 0;
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < N; ++i) {
+      const double c = d.C[u * N + i], o = d.O[(u + 1) * N + i];
+      if (!(c > 0 && o > 0) || o == c) continue;
+      const double g = std::log(o / c);
+      if (std::fabs(g) < 0.2) s += g, ++n;
+    }
+    if (n >= 30) gap[u] = s / double(n);
+  }
+  for (std::size_t t = 1; t < T; ++t) {
+    double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (std::size_t u = t > window ? t - window : 0; u < t; ++u)
+      if (std::isfinite(gap[u])) n += 1, sx += d.lead[u], sy += gap[u], sxx += d.lead[u] * d.lead[u], sxy += d.lead[u] * gap[u];
+    const double vx = sxx - sx * sx / std::max(n, 1.0);
+    d.leadBeta[t] = n >= 60 && vx > 0 ? (sxy - sx * sy / n) / vx : 0.0;
+    const double k = std::exp(d.leadBeta[t] * d.lead[t]);
+    for (std::size_t i = 0; i < N; ++i) d.ref[t * N + i] = d.Cf[t * N + i] * k;
+  }
 }
 
 // The kernels over the whole panel on a back end: shares in parallel, then days in parallel.

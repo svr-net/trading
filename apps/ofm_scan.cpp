@@ -48,6 +48,7 @@
 #include "scan/late.hpp"
 #include "strategy/spreads.hpp"
 #include "scan/momentum.hpp"
+#include "scan/lead.hpp"
 
 extern char** environ;
 
@@ -875,6 +876,10 @@ std::vector<std::string> withCapital(std::vector<std::string> a, double amount, 
   return a;
 }
 
+// The engine's arguments that name an input file or folder besides its bars (--csv): the checks' copies and the
+// replay's paths carry each.
+bool engineInput(const std::string& a) { return a == "--venues" || a == "--stamp-free" || a == "--spreads" || a == "--lead"; }
+
 // The bridge's 5-minute rescans (ofm_strategy --rescan): everything the evening's final run read, in one folder of the
 // store beside the learn cache (OFM_LEARN_CACHE/rescan): its arguments (args.json, every file they name copied in and
 // named relatively), its network (net.bin). The bridge runs the same engine on the same data, its last day the session
@@ -887,7 +892,7 @@ void writeRescan(std::vector<std::string> args, const std::string& net, int slot
   fs::create_directories(dir);
   for (std::size_t k = 0; k + 1 < args.size(); ++k) {
     const std::string& a = args[k];
-    if (a != "--csv" && a != "--venues" && a != "--stamp-free" && a != "--spreads") continue;
+    if (a != "--csv" && !engineInput(a)) continue;
     const fs::path from = args[k + 1], to = dir / a.substr(2);
     if (fs::is_directory(from)) fs::copy(from, to, fs::copy_options::recursive);
     else fs::copy_file(from, to);
@@ -1178,7 +1183,7 @@ int cmdRun(const std::vector<std::string>& args) {
       ra = checksArgs(engine, ra);
       for (std::size_t q = 0; q + 1 < ra.size(); ++q)
         if (ra[q] == "--csv") ra.erase(ra.begin() + long(q), ra.begin() + long(q) + 2), --q;
-        else if (ra[q] == "--venues" || ra[q] == "--stamp-free" || ra[q] == "--spreads") ra[q + 1] = fs::absolute(ra[q + 1]).string();
+        else if (engineInput(ra[q])) ra[q + 1] = fs::absolute(ra[q + 1]).string();
       writeFile("data/budget/rescan-args-" + K + ".json", ojson(ra).dump());
       std::vector<std::string> sessions;
       for (const auto& [d, v] : series[k]) sessions.push_back(d);
@@ -1448,6 +1453,7 @@ int cmdRun(const std::vector<std::string>& args) {
   // Each order's amount: the market's share over the orders actually made (at most the book's trades), so a day with
   // fewer signals than trades does not leave the rest of the share in cash.
   ojson book = readOJson("data/budget/orders-" + K + ".json");
+  if (book.contains("lead") && book["lead"].is_object() && mk.contains("lead")) book["lead"]["market"] = mk["lead"];  // whose daily bars the bridge reads
   // the pool: every share in the market's data, whose daily bars the bridge fetches from IBKR after each day's report.
   // Without it the bridge fetched only the last orders' shares, and each scan saw fewer: the UK fell from about 450
   // shares to 1 between 12 November and 1 December 2026.
@@ -2068,6 +2074,31 @@ int cmdCharts(const std::vector<std::string>& a) {
 }
 
 
+// The lead market's move each of its sessions (ofm_strategy --lead), from its daily bars in DAILY (the store's
+// ibkr/<LEAD>/daily month files: date,ticker,open,high,low,close,volume): the mean of its shares' moves from their last
+// close (each under 20%; a session with at least 30 shares), as a log move, "date,move" a line in OUT. Asia-Pacific's
+// lead is the US: its session falls after Sydney's close and before its next open.
+//   lead DAILY OUT
+int cmdLead(const std::vector<std::string>& a) {
+  if (a.size() < 3) die("lead DAILY OUT");
+  std::vector<lead::Bar> bars;
+  for (const auto& e : fs::directory_iterator(a[1])) {
+    if (e.path().extension() != ".csv") continue;
+    std::vector<std::vector<std::string>> rows;
+    std::istringstream in(readFile(e.path().string()));
+    for (std::string l; std::getline(in, l);) rows.push_back(split(l, ','));
+    lead::bars(rows, bars);
+  }
+  std::set<std::string> shares;
+  for (const auto& b : bars) shares.insert(std::get<1>(b));
+  const auto moves = lead::moves(std::move(bars));
+  std::string out = "date,move\n";
+  for (const auto& [day, m] : moves) out += day + "," + g(m) + "\n";
+  writeFile(a[2], out);
+  std::cout << "lead: " << moves.size() << " sessions of " << shares.size() << " shares (" << (moves.empty() ? "none" : moves.begin()->first + " to " + moves.rbegin()->first) << ") in " << a[2] << "\n";
+  return 0;
+}
+
 // The daily bars' real paths, from the share's 5-minute bars in INTRADAY (<EXCHANGE>/<SYMBOL>/<yyyy-mm>.json; the
 // ticker's own exchange, else the market's), two columns added to each day of STOCKS (date,ticker,open,high,low,close,
 // volume): lowfirst, whether its low came before its high (1 low first, 0 high first, empty where not known: no bars,
@@ -2184,6 +2215,24 @@ int cmdTest() {
     const auto a = checksArgs({"ofm_strategy", "--backend", "threads", "--param", "hold=2", "--param", "groups=4"}, {"--costs", "UK", "--capital", "2683"});
     const std::vector<std::string> want{"--backend", "threads", "--param", "hold=2", "--param", "groups=4", "--costs", "UK", "--capital", "2683"};
     check(a == want, "the checks' arguments are not the evening's model");
+  }
+  {  // the lead's moves: each session's mean move from the shares' last closes (a move of 20% or more left out, a session
+     // with under 30 shares none), from every month file, a bar twice counted once
+    const fs::path dir = fs::temp_directory_path() / ("ofm-lead-test-" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    std::string nov = "date,ticker,open,high,low,close,volume\n", dec = nov;
+    for (int k = 0; k < 40; ++k) {
+      const std::string t = "S" + std::to_string(k), up = k == 0 ? "150" : "102";  // S0 jumps 50%: left out
+      nov += "2026-11-30," + t + ",1,1,1,100,1\n";
+      dec += "2026-12-01," + t + ",1,1,1," + up + ",1\n" + "2026-12-01," + t + ",1,1,1," + up + ",1\n";
+      if (k < 20) dec += "2026-12-02," + t + ",1,1,1,103,1\n";  // 20 shares: too few
+    }
+    writeFile((dir / "2026-11.csv").string(), nov), writeFile((dir / "2026-12.csv").string(), dec);
+    cmdLead({"lead", dir.string(), (dir / "lead.csv").string()});
+    check(readFile((dir / "lead.csv").string()) == "date,move\n2026-12-01," + g(std::log1p(0.02)) + "\n",
+          "the lead's moves: not the mean move of the shares it counts, or a jump, a thin session or a twice-counted bar in it");
+    fs::remove_all(dir);
   }
   {  // the replays' check learning: the sessions no replay reaches let go, every other file kept
     const fs::path dir = fs::temp_directory_path() / ("ofm-checks-test-" + std::to_string(::getpid()));
@@ -2772,7 +2821,7 @@ int cmdMomentum(const std::vector<std::string>& a) {
 
 int main(int argc, char** argv) {
   std::vector<std::string> a(argv + 1, argv + argc);
-  if (a.empty()) die("usage: ofm_scan run|split|track|mail|index|desk|charts|lowfirst|late|momentum|test ...", 2);
+  if (a.empty()) die("usage: ofm_scan run|split|track|mail|index|desk|charts|lowfirst|lead|late|momentum|test ...", 2);
   try {
     if (a[0] == "run") return cmdRun(std::vector<std::string>(a.begin() + 1, a.end()));
     if (a[0] == "track") return cmdTrack(a);
@@ -2781,6 +2830,7 @@ int main(int argc, char** argv) {
     if (a[0] == "desk") return cmdDesk(a);
     if (a[0] == "charts") return cmdCharts(a);
     if (a[0] == "lowfirst") return cmdLowFirst(a);
+    if (a[0] == "lead") return cmdLead(a);
     if (a[0] == "late") return cmdLate(a);
     if (a[0] == "momentum") return cmdMomentum(a);
     if (a[0] == "split") return cmdSplit(a);

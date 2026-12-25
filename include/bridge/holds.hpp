@@ -309,6 +309,11 @@ class Holds {
   // may still be held, today's included): each asked as a position held from now, its learnt take-profit and stop kept
   // in this book's state (levels: symbol -> take, stop, at) for its own book to keep working at IBKR. Never this book's.
   void setGuarded(std::map<std::string, long long> g) { guarded_ = std::move(g); }
+  // A lead market's move each of its sessions (lead::moves, from its daily bars): the placing sets a book with a lead
+  // ("lead": its market, beta, the close it was set after, the move it used) from the open the lead's sessions since
+  // imply, as the engine learnt it (strat::leadRefs)
+  using LeadMoves = std::function<std::map<std::string, double>(const std::string&)>;
+  void setLead(LeadMoves f) { leadMoves_ = std::move(f); }
   const ojson& state() const { return st_; }
 
   void save() const {
@@ -337,6 +342,7 @@ class Holds {
   int dataDelay_ = -1;
   Rescan rescan_;
   Universe universe_;
+  LeadMoves leadMoves_;
   std::vector<std::string> ranked_;  // the newest scan's candidates by their rank (discovered first)
 
   ojson& map(const std::string& k) { return st_[k]; }
@@ -1196,8 +1202,35 @@ class Holds {
     }
   }
 
+  // The book's prices from the open its lead implies: exp(beta (move - used)), the move the lead's sessions since the
+  // book's close (its calendar's, before today) made, each in its daily bars; 1 (from the close, as the engine set them)
+  // without a lead, or with one of those sessions not in its bars yet. At most 10% either way.
+  double leadShift(const ojson& book) {
+    if (!book.contains("lead") || !book.at("lead").is_object() || !leadMoves_) return 1.0;
+    const ojson& l = book.at("lead");
+    const std::string lm = str(l, "market"), after = str(l, "after");
+    if (lm.empty() || after.size() != 10 || !has(l, "beta")) return 1.0;
+    const auto moves = leadMoves_(lm);
+    double move = 0;
+    std::string seen;
+    for (const auto& s : calendar::upcoming(lm, after, 10)) {
+      if (s.day >= today_) break;
+      const auto it = moves.find(s.day);
+      if (it == moves.end()) {
+        lines_.push_back(lm + "'s session of " + s.day + " not in its daily bars yet: the book set from the close");
+        return 1.0;
+      }
+      move += it->second, seen += (seen.empty() ? "" : ", ") + s.day;
+    }
+    const double k = std::exp(std::clamp(num(l, "beta") * (move - (has(l, "used") ? num(l, "used") : 0.0)), -0.1, 0.1));
+    lines_.push_back(lm + " since the book's close (" + (seen.empty() ? "no session" : seen) + "): " + std::format("{:+.2f}", 100 * std::expm1(move)) +
+                     "%; the book's limits and brackets set from the open it implies (" + std::format("{:+.2f}", 100 * (k - 1)) + "%, beta " + g(num(l, "beta")) + ")");
+    return k;
+  }
+
   void place(const ojson& book) {
     protect();
+    const double lk = leadShift(book);
     for (const auto& sym : keys(map("positions"))) {
       if (held_.count(sym)) continue;
       map("positions").erase(sym);
@@ -1281,7 +1314,7 @@ class Holds {
         lines_.push_back(sym + ": not found at IBKR");
         continue;
       }
-      const double px = has(o, "limit") && num(o, "limit") != 0 ? num(o, "limit") : num(o, "close");
+      const double px = (has(o, "limit") && num(o, "limit") != 0 ? num(o, "limit") : num(o, "close")) * lk;
       double qty = 0;
       if (px > 0) {
         ojson withPx = o;
@@ -1321,7 +1354,7 @@ class Holds {
         scale = sc;
         // the buy goes to c (SMART when that is where IBKR found it): its price on that venue's ticks, else the exit's
         const Ticks t = !c.exchange.empty() && c.exchange != c2.exchange ? ib_.ticks(c) : ib_.ticks(c2);
-        const double lim = roundTo(num(o, "limit") * scale, t.at(num(o, "limit") * scale), "down");
+        const double lim = roundTo(num(o, "limit") * scale * lk, t.at(num(o, "limit") * scale * lk), "down");
         if (openEntry && isTrue(o, "entryDay")) {  // entryDay: the auction, then the whole session, at most its limit
           order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY");
           how = "in the opening auction, then all day, at most its limit (a day order)";
@@ -1348,11 +1381,11 @@ class Holds {
       // held over several sessions (days > 1): the take-profit and the stop good till cancelled, working until one of
       // them sells or the close of its last session sells it (the 5-minute checks keep both working, protect)
       const long long holdDays = !has(o, "days") || num(o, "days") == 0 ? 5LL : (long long)num(o, "days");
-      const double takeAt = has(o, "bracketTake") && num(o, "bracketTake") > 0 ? num(o, "bracketTake") * scale : NAN;
-      double stopAt = has(o, "bracketStop") && num(o, "bracketStop") > 0 ? num(o, "bracketStop") * scale : NAN;
+      const double takeAt = has(o, "bracketTake") && num(o, "bracketTake") > 0 ? num(o, "bracketTake") * scale * lk : NAN;
+      double stopAt = has(o, "bracketStop") && num(o, "bracketStop") > 0 ? num(o, "bracketStop") * scale * lk : NAN;
       if (std::isnan(stopAt) && num(o, "close") > 0) {  // no stop learnt (an older orders file): the book's median distance
         const double pct = st_.contains("stopPct") && st_["stopPct"].is_number() ? st_["stopPct"].get<double>() : kStopPct;
-        stopAt = num(o, "close") * (1 - pct) * scale;
+        stopAt = num(o, "close") * (1 - pct) * scale * lk;
         how += " (no stop learnt: one added " + g(100 * pct) + "% under the close)";
       }
       const bool bracket = has(o, "bracketTake") || !std::isnan(stopAt);  // a stop always: a bracket always
