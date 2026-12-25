@@ -267,34 +267,34 @@
  "slots": [
   1
  ],
- "next": 1,
- "amount": 4751.886385426654,
+ "next": 3,
+ "amount": 1583.9621284755513,
  "chosen": {
-  "dayentry=0,learnsize=2048,mccost=1": 0,
-  "dayentry=0,learnsize=2048,mccost=0": 15,
-  "dayentry=0,learnsize=4096,mccost=1": 200,
-  "dayentry=0,learnsize=4096,mccost=0": 24,
-  "dayentry=0,learnsize=8192,mccost=1": 41,
-  "dayentry=0,learnsize=8192,mccost=0": 1958
+  "dayentry=0,learnsize=2048,mccost=1": 364,
+  "dayentry=0,learnsize=2048,mccost=0": 9,
+  "dayentry=0,learnsize=4096,mccost=1": 86,
+  "dayentry=0,learnsize=4096,mccost=0": 0,
+  "dayentry=0,learnsize=8192,mccost=1": 11,
+  "dayentry=0,learnsize=8192,mccost=0": 1768
  },
  "annual": {
-  "dayentry=0,learnsize=2048,mccost=1": -0.0024603440159378285,
-  "dayentry=0,learnsize=2048,mccost=0": -9.853559016000941e-05,
-  "dayentry=0,learnsize=4096,mccost=1": -0.0024603440159378285,
-  "dayentry=0,learnsize=4096,mccost=0": -0.0003811599375027862,
-  "dayentry=0,learnsize=8192,mccost=1": -0.0024603440159378285,
-  "dayentry=0,learnsize=8192,mccost=0": -0.0022380185595969534
+  "dayentry=0,learnsize=2048,mccost=1": 0.0006721206952118793,
+  "dayentry=0,learnsize=2048,mccost=0": 6.713353809278159e-05,
+  "dayentry=0,learnsize=4096,mccost=1": -0.000183434420559093,
+  "dayentry=0,learnsize=4096,mccost=0": -0.00032106560319629537,
+  "dayentry=0,learnsize=8192,mccost=1": -0.00012386938535708313,
+  "dayentry=0,learnsize=8192,mccost=0": -0.0001947649628978058
  },
  "auto": {
-  "annual": -0.0024603440159378285,
-  "cumulative": -0.021639553084126323,
-  "sharpe": -0.2666986424751377
+  "annual": -0.0006749306988488343,
+  "cumulative": -0.005978110644957674,
+  "sharpe": -0.344426507930714
  },
  "expected": {
-  "daily": -1.3005078939529369e-07,
-  "yearly": -3.277226402731426e-05,
-  "ordersPerDay": 0.028596961572832886,
-  "filled": 0.203125,
+  "daily": 2.306379133154603e-06,
+  "yearly": 0.0005813758047734652,
+  "ordersPerDay": 0.006702412868632708,
+  "filled": 0.4,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
