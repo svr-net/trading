@@ -39,7 +39,7 @@
      "groups": 4,
      "auctionpart": 0.2,
      "dayentry": 0.0,
-     "learnsize": 2048.0,
+     "learnsize": 1024.0,
      "mccost": 0.0
     }
    }
