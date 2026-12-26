@@ -1009,7 +1009,15 @@ static std::string otherBooks() {
 }
 
 int main() {
+  // the checks' day: today, or the next day every exchange they place on has a full session (a closed exchange's shares
+  // are not placed, and CI runs on weekends and holidays too: on 26 Dec, ASX's Boxing Day, APAC's placing found no buy)
   TODAY = std::format("{:%F}", floor<days>(system_clock::now()));
+  const auto allOpen = [](const std::string& d) {
+    for (const char* x : {"LSE", "ENX", "XETR", "NYSE", "ASX", "SGX"})
+      if (!bridge::calendar::exchangeSession(x, d) || !bridge::calendar::exchangeEarly(x, d).empty()) return false;
+    return true;
+  };
+  while (!allOpen(TODAY)) TODAY = dayPlus(TODAY, 1);
   dir = fs::temp_directory_path() / ("holds-check-" + std::to_string(::getpid()));
   fs::create_directories(dir);
   const bool quiet = std::getenv("QUIET") != nullptr;
