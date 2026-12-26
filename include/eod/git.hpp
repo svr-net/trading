@@ -174,30 +174,23 @@ inline git_oid replay(git_repository* r, const git_oid& ours, const git_oid& bas
   check(git_commit_tree(&baseTree, baseCommit), "tree");
   git_diff* diff = nullptr;
   check(git_diff_tree_to_tree(&diff, r, a, b, nullptr), "diff");
-  std::vector<git_tree_update> ups;
-  std::vector<std::string> paths;
+  // through an index of base's tree, the removals first: a file one side made a folder (or a folder a file) goes too
+  git_index* idx = nullptr;
+  check(git_index_new(&idx), "index");
+  check(git_index_read_tree(idx, baseTree), "base's tree");
   const std::size_t n = git_diff_num_deltas(diff);
-  paths.reserve(n);
+  for (std::size_t k = 0; k < n; ++k)
+    if (const git_diff_delta* dd = git_diff_get_delta(diff, k); dd->status == GIT_DELTA_DELETED) git_index_remove(idx, dd->old_file.path, 0);  // gone there already: fine
   for (std::size_t k = 0; k < n; ++k) {
     const git_diff_delta* dd = git_diff_get_delta(diff, k);
-    const bool gone = dd->status == GIT_DELTA_DELETED;
-    paths.push_back(gone ? dd->old_file.path : dd->new_file.path);
-  }
-  for (std::size_t k = 0; k < n; ++k) {
-    const git_diff_delta* dd = git_diff_get_delta(diff, k);
-    git_tree_update u{};
-    if (dd->status == GIT_DELTA_DELETED) {
-      u.action = GIT_TREE_UPDATE_REMOVE;
-    } else {
-      u.action = GIT_TREE_UPDATE_UPSERT;
-      u.id = dd->new_file.id;
-      u.filemode = git_filemode_t(dd->new_file.mode);
-    }
-    u.path = paths[k].c_str();
-    ups.push_back(u);
+    if (dd->status == GIT_DELTA_DELETED) continue;
+    git_index_entry e{};
+    e.path = dd->new_file.path, e.id = dd->new_file.id, e.mode = dd->new_file.mode;
+    check(git_index_add(idx, &e), "add on top");
   }
   git_oid treeId;
-  check(git_tree_create_updated(&treeId, r, baseTree, ups.size(), ups.data()), "tree on top");
+  check(git_index_write_tree_to(&treeId, idx, r), "tree on top");
+  git_index_free(idx);
   git_tree* t = nullptr;
   check(git_tree_lookup(&t, r, &treeId), "tree");
   git_signature* sig = nullptr;
@@ -297,7 +290,8 @@ inline std::string push(const std::string& dir, const std::string& message, int 
   for (std::size_t c = 0; c < parts; ++c) {
     for (std::size_t k = cut[c]; k < cut[c + 1]; ++k) {
       const fs::path f = fs::path(dir) / paths[k];
-      if (fs::exists(f)) check(git_index_add_bypath(idx, paths[k].c_str()), "add");
+      // a path that is a folder now (a file split into a month a file) goes as the file it was; its files are paths of their own
+      if (fs::exists(f) && !fs::is_directory(f)) check(git_index_add_bypath(idx, paths[k].c_str()), "add");
       else git_index_remove_bypath(idx, paths[k].c_str());
     }
     check(git_index_write(idx), "index write");
