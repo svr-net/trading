@@ -7,9 +7,10 @@
 //   eod_git_check --seed DIR                only the stand-in remote at DIR/origin.git (tests/bridge/e2e.sh uses it)
 #include <git2.h>
 
-#include <cstdio>
-#include <cstdlib>
 #include <sys/wait.h>
+
+#include <atomic>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -37,10 +38,17 @@ struct Out {
   int code;
   std::string out;
 };
+// A command's exit code and output, its input a file of its own (writers and readers run at once below); a shell that
+// cannot start: -1 and why.
 Out run(const std::string& cmd, const std::string& input = "") {
-  const std::string in = fs::temp_directory_path() / ("eodgit-in-" + std::to_string(std::rand()));
+  static std::atomic<int> count{0};
+  const std::string in = fs::temp_directory_path() / ("eodgit-in-" + std::to_string(count++));
   std::ofstream(in) << input;
   FILE* p = popen((cmd + " < " + in + " 2>/dev/null").c_str(), "r");
+  if (!p) {
+    std::perror("eod_git_check: popen");
+    return {-1, ""};
+  }
   std::string out;
   char buf[4096];
   for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, p)) > 0;) out.append(buf, n);
