@@ -115,27 +115,28 @@ static std::string holdBook() {
 }
 
 static std::string euBook() {
-  at("Europe/Paris", 8, 50);
+  at("Europe/Paris", 9, 5);
   FakeBroker b;
   const ojson bk = book("uk", 5, 5, ojson::array({order("PAR:MC", 500, 503, 0.01, 5, 6000, 8000)}));
   const std::string placed = run(b, "EU", "place", dir / "holds-EU.json", bk);
   T* buy = b.find("MC", "BUY");
   const auto u = until(buy->order.goodTill, "Europe/Paris");
   check(buy->order.tif == "GTD" && buy->order.limit == 503 && buy->order.qty == 11 && buy->share.exchange == "SBF", placed);
-  check(u.first == 9 && u.second == 2, "good till " + buy->order.goodTill);
+  check(u.first == 9 && u.second == 10, "good till " + buy->order.goodTill);
   {  // the market data delayed (a paper account without real-time data): the buy outlives the open by the delay
     FakeBroker bd;
     bd.delay = 20;
     const std::string pd = run(bd, "EU", "place", dir / "holds-EU-delayed.json", bk);
     const auto ud = until(bd.find("MC", "BUY")->order.goodTill, "Europe/Paris");
-    check(ud.first == 9 && ud.second == 22 && contains(pd, "20 minutes longer"), "delayed data: good till " + bd.find("MC", "BUY")->order.goodTill + "; " + pd);
+    check(ud.first == 9 && ud.second == 30 && contains(pd, "20 more"), "delayed data: good till " + bd.find("MC", "BUY")->order.goodTill + "; " + pd);
   }
   at("Europe/Paris", 10, 30);
   FakeBroker b2;
   const std::string late = run(b2, "EU", "place", dir / "holds-EU-late.json", bk);
   T* buy2 = b2.find("MC", "BUY");
-  check(buy2->order.tif == "DAY" && buy2->order.limit == 503 && contains(late, "the opening auction is over"), late);
-  at("Europe/Paris", 8, 50);
+  const auto ul = until(buy2->order.goodTill, "Europe/Paris");
+  check(buy2->order.tif == "GTD" && buy2->order.limit == 503 && ul.first == 10 && ul.second == 35, "placed late: good for the bar it goes in: " + late);
+  at("Europe/Paris", 9, 5);
   FakeBroker b3;
   ojson od = order("PAR:MC", 500, 503, 0.01, 5, 6000, 8000);
   od["entryDay"] = true;
@@ -251,68 +252,25 @@ static std::string liquidateBook() {
   return liq;
 }
 
-// The opening auction's check: an auction-only buy that did not buy though the share opened under its limit is
-// placed again as a limit buy at the same limit with its bracket (once); one that opened over its limit is left.
-static std::string auctionFallbackCheck() {
-  std::string out;
-  for (const std::string kase : {"under", "over", "bought", "quote"}) {
-    at("America/New_York", 9, 20);
-    FakeBroker b;
-    const fs::path st = dir / ("holds-US-fallback-" + kase + ".json");
-    ojson o = bracketOrder();
-    o["days"] = 2;
-    run(b, "US", "place", st, book("uk", 2, 5, ojson::array({o})));
-    T* buy = b.find("BRK B", "BUY");
-    check(buy->order.tif == "GTD", "an auction-only buy: " + buy->order.tif);
-    if (kase == "bought") b.fill(buy, buy->order.qty, 483);
-    else buy->status = "Cancelled";  // expired with the auction, not bought
-    if (kase == "quote") b.opens["BRK B"] = 482.0;  // no 5-minute bars for the market: its quote's open
-    else b.bars5["BRK B"] = {{kase == "over" ? 486.0 : 482.0, 487, 481, 485}};
-    at("America/New_York", 9, 31);  // the auction-only buy still good: nothing yet
-    const std::string early = run(b, "US", "protect", st, ojson());
-    check(!contains(early, "auction"), "while the auction-only buy is good, no check: " + early);
-    at("America/New_York", 9, 35);
-    const std::string prot = run(b, "US", "protect", st, ojson());
-    const auto buys = b.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "BUY"; });
-    if (kase == "under" || kase == "quote") {
-      const T* again = buys.back();
-      const auto children = b.where([&](const T& t) { return t.order.parentId == again->id; });
-      const auto u = until(again->order.goodTill, "America/New_York");
-      check(buys.size() == 2 && again->order.type == "LMT" && again->order.limit == buy->order.limit && again->order.qty == buy->order.qty && children.size() == 2 &&
-                u.first == 10 && u.second == 5 && contains(prot, "bought again"),
-            "opened under its limit: bought again at the limit, its bracket with it, good 30 minutes: " + prot);
-    } else if (kase == "over") {
-      check(buys.size() == 1 && contains(prot, "over its limit"), "opened over its limit: not bought, as the model: " + prot);
-    } else {
-      check(buys.size() == 1 && !contains(prot, "bought again"), "bought in the auction: nothing more: " + prot);
-    }
-    const std::string again = run(b, "US", "protect", st, ojson());
-    check(b.where([](const T& t) { return t.share.symbol == "BRK B" && t.order.action == "BUY"; }).size() == buys.size() && !contains(again, "bought again"),
-          "once a share a day: " + again);
-    out += prot + "\n";
-  }
-  return out;
-}
-
 static std::string usBook() {
-  at("America/New_York", 9, 20);
+  at("America/New_York", 9, 35);
   FakeBroker b;
   const std::string placed = run(b, "US", "place", dir / "holds-US.json", book("uk", 5, 5, ojson::array({order("BRK.B", 480, 484, 0.004, 5, 10000, 20000)})));
   T* buy = b.find("BRK B", "BUY");
   const auto u = until(buy->order.goodTill, "America/New_York");
   check(buy->order.tif == "GTD" && buy->order.limit == 484 && buy->order.qty == 20 && buy->share.exchange == "SMART", placed);
-  check(u.first == 9 && u.second == 32, "good till " + buy->order.goodTill);
+  check(u.first == 9 && u.second == 40, "good till " + buy->order.goodTill);
   return placed;
 }
 
 static std::string apacBook() {
-  at("Australia/Sydney", 9, 45);
+  at("Australia/Sydney", 10, 15);
   FakeBroker b;
   const std::string placed = run(b, "APAC", "place", dir / "holds-APAC.json",
                                  book("uk", 5, 5, ojson::array({order("ASX:BHP", 45, 45.5, 0.01, 5, 5000, 9000), order("SGX:D05", 50, 50.4, 0.01, 5, 6000, 9000)})));
   const auto bhp = until(b.find("BHP", "BUY")->order.goodTill, "Australia/Sydney");
   const auto d05 = until(b.find("D05", "BUY")->order.goodTill, "Asia/Singapore");
-  check(bhp.first == 10 && bhp.second == 12 && d05.first == 9 && d05.second == 2, placed);
+  check(bhp.first == 10 && bhp.second == 20 && d05.first == 9 && d05.second == 10, "Sydney's for the bar it goes in, Singapore's (not open yet) for its own first: " + placed);
   check(b.find("D05", "BUY")->order.qty == 100, "D05 in round lots");
   return placed;
 }
@@ -350,12 +308,12 @@ static std::string apacLead() {
 }
 
 static std::string indexBook() {
-  at("Europe/Berlin", 8, 46);
+  at("Europe/Berlin", 9, 5);
   FakeBroker b;
   const std::string placed = run(b, "INDEX", "place", dir / "holds-INDEX.json", book("uk", 5, 5, ojson::array({order("FRA:SPY", 600, 603, 0.003, 5, 7000, 1e9)})));
   T* buy = b.find("SPY", "BUY");
   const auto u = until(buy->order.goodTill, "Europe/Berlin");
-  check(buy->share.exchange == "IBIS" && buy->order.qty == 11 && u.first == 9 && u.second == 2, placed);
+  check(buy->share.exchange == "IBIS" && buy->order.qty == 11 && u.first == 9 && u.second == 10, placed);
   return placed;
 }
 
@@ -656,7 +614,7 @@ static std::string flattenCheck() {
 
 // The 5-minute rescan (the engine run again on the session so far): its book is the book now. A held position it
 // keeps gets its new bracket, one it drops is sold; an order not bought that it keeps is bought at its new limit when
-// the price is there, into a free slot, with its stop (not one learnt for the opening auction only); nothing changes
+// the price is there, into a free slot, with its stop (not one learnt only as the day's buys go in); nothing changes
 // when it does not answer, nor near the close.
 static std::string rescanCheck() {
   at("Europe/London", 7, 45);
@@ -668,7 +626,7 @@ static std::string rescanCheck() {
   bk["watch"] = ojson::array({d});
   const std::string placed = run(b, "UK", "place", st, bk);
   b.fill(b.find("AAA", "BUY"), 2, 349.0);
-  b.find("EEE", "BUY")->status = "Cancelled";  // the auction missed it
+  b.find("EEE", "BUY")->status = "Cancelled";  // the entry missed it
   b.bars5["AAA"] = {{349.0, 352, 348, 351}}, b.bars5["EEE"] = {{51.0, 51.5, 50.5, 50.8}}, b.bars5["DDD"] = {{101.0, 101, 100, 100.5}};
   ojson answer;  // what the engine answers (null: no answer)
   std::vector<std::map<std::string, std::vector<std::array<double, 4>>>> asked;
@@ -714,16 +672,16 @@ static std::string rescanCheck() {
   check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; }).empty() && contains(droppedBuy, "the rescan no longer buys it"),
         "a share the rescan no longer holds: its buy cancelled: " + droppedBuy);
   answer = ojson{{"orders", ojson::array({{{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}, {"entryDay", false}}})}};
-  const std::string auctionOnly = check5(9, 25), again = check5(9, 30);
+  const std::string entryOnly = check5(9, 25), again = check5(9, 30);
   std::string dddLeft;
   for (const T* t : b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; })) dddLeft += " " + t->status;
   check(dddLeft.empty() &&
-            contains(auctionOnly, "the opening auction's only") && !contains(again, "the opening auction's only"),
-        "a trade the engine learnt for the auction only: not bought once the auction is over, said once:" + dddLeft + " " + auctionOnly + again);
+            contains(entryOnly, "only as the day's buys go in") && !contains(again, "only as the day's buys go in"),
+        "a trade the engine learnt only as the buys go in: not bought later, said once:" + dddLeft + " " + entryOnly + again);
   answer = ojson{{"orders", ojson::array({{{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
   const std::string late = check5(16, 10);
   check(b.where([](const T& t) { return t.share.symbol == "DDD" && t.order.action == "BUY" && t.status != "Cancelled"; }).empty(), "30 minutes before the close: no buy: " + late);
-  return placed + none + acted + dropped + moved + droppedBuy + auctionOnly + late;
+  return placed + none + acted + dropped + moved + droppedBuy + entryOnly + late;
 }
 
 // A share's opening (learnt by the scan from its bars: openUntil, openDrop): its stop rests that much further down
@@ -888,7 +846,7 @@ static std::string unfundedCheck() {
 // The checks discover beyond the day's plans: the market's other shares in turn (the newest scan's candidates first),
 // each priced at IBKR as the evening's close says (pence or pounds), asked with the plans; a discovered share the rescan
 // buys from the price now becomes one of today's plans (judged by the later checks, never dropped as unlisted); an
-// auction-only trade, a share whose IBKR price is not the evening's, and the book's own plans are not discovered.
+// entry-only trade, a share whose IBKR price is not the evening's, and the book's own plans are not discovered.
 static std::string discoveryCheck() {
   at("Europe/London", 7, 45);
   FakeBroker b;
@@ -930,7 +888,7 @@ static std::string discoveryCheck() {
             s["plans"]["EEE"].value("ticker", "") == "EEE" && !s["plans"]["EEE"].contains("dropped") && s["plans"]["EEE"].contains("exitAbove") && s["plans"]["EEE"]["exitAbove"].is_null(),
         "one of today's plans from its buy (its bracket its only exit: never offered at the close beside it), never dropped as unlisted: " + s["plans"].dump());
   check(asked[1].count("EEE") && !s["plans"].contains("CCC") && b.where([](const T& t) { return t.share.symbol == "CCC"; }).empty(),
-        "judged by the next check as a plan; an auction-only trade neither bought nor planned");
+        "judged by the next check as a plan; an entry-only trade neither bought nor planned");
   check(s["rescan"].value("discovered", -1) == 1 && s["discover"].value("day", "") == TODAY, "the discovered shares counted, the turn kept for the session: " + s["rescan"].dump());
   {  // bought, held two sessions: at the close it is held under its bracket alone (the replay sold DSCV twice, 16-17 Apr, its close offer
      // beside its bracket: the take-profit sold the whole buy again the next morning)
@@ -1028,12 +986,12 @@ int main() {
   show(closeCatchUp(), "the close missed: caught up in the evening (the day's buy recorded, nothing offered; once when run again); OK");
   show(adoptAcrossDates(), "APAC across dates: what IBKR holds that the book bought is recorded (from its plan, or its fills); a share bought by hand is not; OK");
   show(ukNoPrice(), "UK without IBKR's price: the buy skipped with its reason; OK");
-  show(holdBook(), "hold book: bought in the opening auction only; offered at each close at or above its exit level; sold at any price on its last day; OK");
+  show(holdBook(), "hold book: bought as it goes in, 5 minutes after the open; offered at each close at or above its exit level; sold at any price on its last day; OK");
   show(todayNoStop(), "never without a stop: a buy of today found without one at a check, 15% down, given one under the price now with its take-profit, one cancelling the other, once; OK");
   show(guardRechecks(), "the guard asks IBKR again before it protects: a position its stop sold since gets no second stop; OK");
   show(noStopGuarded(), "never without a stop: a day's trade bought without one, already 15% down, given one under the price now, for the day; OK");
   show(strategyBook(), "strategy book: held with no exit level; OK");
-  show(euBook(), "Europe: an EXCHANGE:CODE order in euros, good only through Paris's opening auction; OK");
+  show(euBook(), "Europe: an EXCHANGE:CODE order in euros, good only for the bar it goes in; OK");
   show(bracketBook(), "intraday bracket: the buy the parent, a take-profit limit and a stop its day-order children, the last transmitting all; OK");
   show(bracketHold(), "held over two sessions: its bracket good till cancelled, kept at the first close, placed again by the 5-minute protection when it stopped working, sold at the second close; OK");
   check(bridge::tickerOf({7, "WKL", "SMART", "AEB", "EUR"}, "EU") == "AMS:WKL" && bridge::tickerOf({8, "IFX", "IBIS", "IBIS", "EUR"}, "INDEX") == "FRA:IFX" &&
@@ -1044,12 +1002,11 @@ int main() {
   show(fundedLaterCheck(), "a market given money during the session: its money from the newest split at the next check, its book's shares watched, the rescan buys; OK");
   show(unfundedCheck(), "a market the newest split gives nothing: a tiny leftover of money taken to 0, its kept-apart orders never watched or bought; OK");
   show(rescanCheck(), "the 5-minute rescan: its book is the book now: a held position's new bracket, a dropped one sold; a buy working at each new limit with its stop, moved with it, cancelled when dropped; nothing without an answer or near the close; OK");
-  show(auctionFallbackCheck(), "the opening auction's check: an auction-only buy not bought though the share opened under its limit placed again at the limit with its bracket, once; over its limit, or bought, left; OK");
   show(liquidateBook(), "leftovers: an earlier day's position sold at the next price, its stops cancelled, once; the day's buy in its slot and money; OK");
-  show(usBook(), "US: BRK.B as BRK B, routed SMART, good only through New York's opening auction; OK");
+  show(usBook(), "US: BRK.B as BRK B, routed SMART, good only for the bar it goes in; OK");
   show(apacBook(), "Asia-Pacific: ASX until 10:12 Sydney, SGX until 09:02 Singapore in round lots; OK");
   show(apacLead(), "a book with a lead: its limit and bracket set from the open the US's session since its close implies; from the close while that session is not in the bars; OK");
-  show(indexBook(), "INDEX: a Xetra ETF on IBIS, good only through Frankfurt's opening auction; OK");
+  show(indexBook(), "INDEX: a Xetra ETF on IBIS, good only for the bar it goes in; OK");
   show(legacyPositions(), "hold book: an earlier book's positions do not take the live book's slots; OK");
   show(unsoldProtected(), "hold book: a last-day sale IBKR refuses leaves the position under its stop and take-profit (good till cancelled), kept by the next checks; OK");
   show(closeOrders(), "hold book: no closing-auction order: the exit level offered by a day limit in its bracket's group (on its own when refused), the last day sold at market before the close; OK");

@@ -125,7 +125,7 @@
 <rect x="828" y="66" width="124" height="12" rx="3"/>
 </g>
 <g fill="currentColor" font-size="12">
-<text x="228" y="60">buy at the open</text>
+<text x="228" y="60">buy 5 min after the open</text>
 <text x="398" y="117">held up to 2 sessions: sold at take-profit, stop or the 2nd close</text>
 </g>
 <rect class="a" x="250" y="160" width="695" height="18" rx="4"/>
@@ -143,7 +143,7 @@
     </figure>
     <div class="how-books">
       <div><b class="name">Multi-day book</b><p>The scan's trades. Each buy gets a take-profit and a stop that work at IBKR from the fill.</p>
-        <dl><dt>Buys</dt><dd>In the opening auction (UK), or at its limit during the day</dd><dt>Sells</dt><dd>At the take-profit, the stop, or the close of its last session (up to 2)</dd><dt>Markets</dt><dd>UK, EU, US, APAC, INDEX</dd></dl></div>
+        <dl><dt>Buys</dt><dd>5 minutes after the open, or at its limit during the day</dd><dt>Sells</dt><dd>At the take-profit, the stop, or the close of its last session (up to 2)</dd><dt>Markets</dt><dd>UK, EU, US, APAC, INDEX</dd></dl></div>
       <div><b class="name">Weekly momentum</b><p>Ranks every US share by its gain from 126 to 21 sessions back and buys the top 10 in equal parts.</p>
         <dl><dt>Buys</dt><dd>Week's first session, 10:00 New York, at market</dd><dt>Sells</dt><dd>Closing auction of the week's last session</dd><dt>Stops</dt><dd>None, by design</dd></dl></div>
       <div><b class="name">Last half-hour</b><p>Ranks US shares by how their last half-hour usually goes and by how far they have moved since the open (moves often turn back by the close).</p>
@@ -156,16 +156,16 @@
     <p>All times are UTC (London time in winter). The bars show when each market trades. The marks show when the scan runs and when the bridge places orders.</p>
     <figure>
       <div class="scroll">
-<svg id="day-svg" viewBox="0 0 1000 400" role="img" aria-label="A weekday in UTC: APAC trades overnight, the UK and Europe from 08:00 to 16:30, the US from 14:30 to 21:00; scans run at 05:30, 10:00, 18:30, 19:00, 21:30 and 22:30; the bridge places each market's orders just before its open."></svg>
+<svg id="day-svg" viewBox="0 0 1000 400" role="img" aria-label="A weekday in UTC: APAC trades overnight, the UK and Europe from 08:00 to 16:30, the US from 14:30 to 21:00; scans run at 05:30, 10:00, 18:30, 19:00, 21:30 and 22:30; the bridge places each market's orders 5 minutes after its open."></svg>
       </div>
-      <figcaption>The 05:30 scan writes the UK and Europe orders the bridge places at 07:45. The US scan at 22:30 writes the next day's US orders. The bridge stays logged in to IBKR in back-to-back shifts of about 90 minutes.</figcaption>
+      <figcaption>The 05:30 scan writes the UK and Europe orders the bridge places at 08:05. The US scan at 22:30 writes the next day's US orders. The bridge stays logged in to IBKR in back-to-back shifts of about 90 minutes.</figcaption>
     </figure>
   </section>
 
   <section class="card how-split" id="checks" aria-labelledby="checks-title">
     <div>
       <div class="card-head"><h2 id="checks-title">Every 5 minutes, the bridge checks</h2></div>
-      <p>While a market is open, the bridge reruns the model on the session so far: its buys, its brackets and its sales. Each check learns from its own time of day: how each share's past sessions went from that minute on. It looks at the day's plans and about 40 more of the market's shares in turn, so a buy can come from any share during the session. A market that the evening scan finds pays only in the opening auction (the UK now) buys nothing at its checks and only keeps adjusting its positions' brackets. It also keeps every take-profit and stop working at IBKR, and downloads the day's 5-minute bars for the next scan.</p>
+      <p>While a market is open, the bridge reruns the model on the session so far: its buys, its brackets and its sales. Each check learns from its own time of day: how each share's past sessions went from that minute on. It looks at the day's plans and about 40 more of the market's shares in turn, so a buy can come from any share during the session. A market that the evening scan finds pays only 5 minutes after the open (the UK now) buys nothing at its checks and only keeps adjusting its positions' brackets. It also keeps every take-profit and stop working at IBKR, and downloads the day's 5-minute bars for the next scan.</p>
       <p>Between gateway shifts the bridge saves its state (each book's file and the day's steps). The next shift picks up where the last one stopped. A newer bridge can be swapped in during a shift without logging out of IBKR.</p>
     </div>
     <figure>
@@ -301,7 +301,7 @@
     { name: 'US', note: 'New York', spans: [[14.5, 21]], accent: true }
   ];
   const scans = [[5.5, 'scan UK, EU'], [10, 'scan APAC'], [18.5, 'scan EU'], [19, 'scan UK'], [21.5, 'scan UK, EU'], [22.5, 'scan US']];
-  const places = [[0, 22.75, 'place 22:45'], [1, 7.75, 'place 07:45'], [2, 7.75, 'place 07:45'], [3, 14.33, 'place 14:20']];
+  const places = [[0, 23.25, 'place 23:15'], [1, 8.08, 'place 08:05'], [2, 8.08, 'place 08:05'], [3, 14.58, 'place 14:35']];
   const extra = [[3, 15, 'momentum (Mon)'], [3, 20.5, 'last half-hour']];
   const top = 70, rh = 52;
   let s = '';

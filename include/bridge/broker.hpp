@@ -144,8 +144,6 @@ class Broker {
   virtual std::vector<std::array<double, 4>> todayBars(const Share&, int /*minutes*/) { return {}; }
   // The session before today's last close, as the share's last todayBars read it (asks IBKR nothing); NaN: not read.
   virtual double lastClose(const Share&) { return NAN; }
-  // The share's opening price today from its quote (delayed allowed; NaN: none), where its 5-minute bars are not given.
-  virtual double openToday(const Share&) { return NAN; }
   // Many shares' quotes at once (delayed allowed), each its fields by name (open, last, close, bid, ask ...; empty: no
   // answer), in the shares' order: the last half-hour's prices at 15:30 (bridge/late.hpp). None by default.
   virtual std::vector<std::map<std::string, double>> quotes(const std::vector<Share>& shares) { return std::vector<std::map<std::string, double>>(shares.size()); }

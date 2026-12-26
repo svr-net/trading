@@ -19,7 +19,13 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   open's gap on the move over the 250 sessions before (walk-forward, `strat::leadRefs`); the bridge sets the book the
   same way at its placing, from the US session's daily bars (`include/scan/lead.hpp`, the scan's and the bridge's
   move alike). On the last year it cut APAC's backtest loss from −7.9% to −0.3% a year at 2,048 a trade.
-- **Each trade's buy and bracket:** its buy limit (in the opening auction or all day), take-profit and stop are learnt
+- **The price a buy is learnt at:** the one 5 minutes after its opening auction (`Data::Entry`, `opening::entryMinute`:
+  London 08:05, New York 09:35, Paris and Amsterdam 09:05, Sydney 10:15), from the 5-minute store, never the opening
+  print: too little trades at it to fill an order, and most of the UK's gain was in it (+2.47% a buy at the print,
+  +0.77% 5 minutes later). A session without 5-minute bars is neither bought nor learnt from, so the learning starts
+  where a market's bars do. A market with none (INDEX: IBKR gives no 5-minute bars of Xetra's funds) is still on the
+  day's open.
+- **Each trade's buy and bracket:** its buy limit (as it goes in 5 minutes after the open, or all day), take-profit and stop are learnt
   on its own share's last 250 sessions, replayed after the trade's round-trip costs; the all-day order is the engine's
   choice per share where its own history pays.
 - **Each order's expected return:** what the behaviour (`neural.hpp`) forecasts its trade makes after its costs,
@@ -29,12 +35,12 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   −0.11% each after costs, the worst +0.02%, the best of a share's days being the most volatile shares' luck. Every
   run reports its orders' forecasts against what they made (`its forecasts:`).
 - **Each market's own settings (`live.learn` in `config/markets.json`):** the settings a market lists (buying during the
-  day or only in the opening auction, `dayentry`; the order size its trades are learnt at, `learnsize`; how much of each
+  day or only 5 minutes after the open, `dayentry`; the order size its trades are learnt at, `learnsize`; how much of each
   order's round trip the simulation charges, `mccost`) are learnt per market: every combination is run and replayed at
   each scan and chosen walk-forward on the market's own replayed record, each day the one whose year before was best,
   so they move with its results. The chosen record starts at its first choice (60 days in), with no stand-in setting's
-  days before it. Every market's auction fills are judged at
-  most 20% of the opening 5-minute bar (`auctionpart`, not learnt: the yardstick every combination is judged by).
+  days before it. Every market's buys fill, as they go in, at
+  most 20% of their first 5-minute bar (`entrypart`, not learnt: the yardstick every combination is judged by).
 - **Held up to 2 sessions (`hold`), each trade its own period:** learnt with its buy and bracket (1 or 2 sessions,
   scored per session held); the bracket is fixed at the buy and, held overnight, always has a stop; it works at IBKR from the
   fill (good till cancelled, kept working by the bridge's checks); the trade sells at the take-profit, the stop, or the
@@ -47,7 +53,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   check's time of day: every candidate's past sessions split after as many 5-minute bars as today has (the price then,
   the rest of the session its first held one; `--split`, from the 5-minute store), so a buy is learnt as bought now
   and works during the session (fills as IBKR and the replay give them: whole when the next bar opens at or under
-  its limit). A market whose learnt setting buys in the opening auction only (`dayentry` 0: the UK's, its checks' buys
+  its limit). A market whose learnt setting buys only as its orders go in (`dayentry` 0: the UK's, its checks' buys
   about nothing after costs in the replayed year) buys nothing at its checks and discovers nothing; its checks still
   learn every position's bracket from their minute. Its answer is the book now: a position it keeps gets its newly
   learnt bracket, one it drops is sold, a share it holds that is not bought yet is bought at its new limit with its
@@ -118,7 +124,7 @@ Locally: `docker buildx build -f docker/native/Dockerfile --target tools -t ofm-
 ## The bridge (`apps/ofm_bridge`)
 
 The bridge (C++, on IBKR's C++ client) runs with IB Gateway in one container on GitHub Actions (`.github/workflows/bridge-gateway.yml`, the image
-from `bridge-image.yml`). It places each market's book at IBKR: buys in the opening auction, and each
+from `bridge-image.yml`). It places each market's book at IBKR: buys 5 minutes after the open, and each
 morning sells at the open what the strategy dropped (the orders file's `updates`). A position with no exit
 level (`exitAbove: null`) is held until the strategy drops it. See [docs/ibkr.md](docs/ibkr.md).
 

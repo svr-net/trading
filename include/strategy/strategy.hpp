@@ -33,7 +33,21 @@ struct Data {
   std::vector<std::string> days, tickers;
   std::vector<double> O, H, L, C, V;  // the bars (NaN: no bar), row-major [day * N + share]
   std::vector<double> LF;             // the day's low before its high (1), after it (0), unknown (NaN): its real path
-  std::vector<double> V5;             // the value traded in the session's first 5 minutes, the opening auction with them (NaN: unknown)
+  // What a buy placed in session t trades on: the session from the minute the buys go in (scan/opening.hpp: 5 minutes
+  // after the open), its open the price then, and the value its first 5-minute bar trades. Learnt, simulated and
+  // backtested from there: at the opening print too little trades to fill an order (UK, 26 Dec: its gain at the print,
+  // +2.47% a buy, was +0.77% 5 minutes later). O NaN: that session's 5-minute bars not known (not bought, not learnt
+  // from); no entries at all (a market without 5-minute bars): the whole session from its open.
+  struct Entry {
+    double O = kNaN, H = kNaN, L = kNaN, V = kNaN, first = kNaN;
+    bool highFirst = false;
+  };
+  std::vector<Entry> entry;
+  std::size_t entryFrom = 0;          // the first session whose entries most shares have
+  Entry entryAt(std::size_t t, std::size_t i) const {
+    const std::size_t x = t * N + i;
+    return entry.empty() ? Entry{O[x], H[x], L[x], V[x], kNaN, highFirst(t, i)} : entry[x];
+  }
   // a day whose high came before its low (its 5-minute bars say so): a stop and a take-profit both reached, the
   // take-profit first
   bool highFirst(std::size_t t, std::size_t i) const { return !LF.empty() && LF[t * N + i] == 0.0; }

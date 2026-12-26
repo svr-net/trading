@@ -1,7 +1,7 @@
 // The multi-day book: its own orders (orderRef ofm-<MARKET>H-<date>) and its positions kept in the
 // hold-state file (the bridge's history folder).
 //   place    the positions no longer held are dropped (sold); the daily update sells what the model no longer holds;
-//            each order for a share not held is placed (a limit buy in the opening auction, or all day: entryDay),
+//            each order for a share not held is placed (a limit buy for the bar it goes in, or all day: entryDay),
 //            with its bracket (a take-profit and a stop, one cancelling the other) as its children
 //   protect  every 5 minutes: a held position's bracket kept working (guard), today's buys under the learnt rule
 //   close    today's fills become positions; today's unfilled buys are cancelled; each position is sold at market
@@ -31,6 +31,7 @@
 
 #include "bridge/broker.hpp"
 #include "bridge/calendar.hpp"
+#include "scan/opening.hpp"
 
 namespace bridge {
 
@@ -50,12 +51,7 @@ inline const std::map<std::string, Venue>& exchangeVenue() {
       {"FRA", {"IBIS", "EUR"}},   {"OSL", {"OSE", "NOK"}},    {"ASX", {"ASX", "AUD"}},      {"SGX", {"SGX", "SGD"}}};
   return v;
 }
-inline const std::map<std::string, OpenAt>& auctionEnd() {
-  static const std::map<std::string, OpenAt> v{{"ASX", {"Australia/Sydney", 10, 12}}, {"SGX", {"Asia/Singapore", 9, 2}}};
-  return v;
-}
-constexpr int kAuctionMinutes = 2;
-constexpr int kFallbackMinutes = 30;
+
 // The rescan buys until this long before the session's close (a buy at the very end has no session left for its
 // bracket).
 constexpr int kLateCutoffMinutes = 30;
@@ -64,7 +60,7 @@ constexpr int kLateCutoffMinutes = 30;
 constexpr std::size_t kDiscoverPerCheck = 40;
 // A stop for a trade that came without one (an orders file from before every trade had one, or a position bought so):
 // the book's own median learnt stop under the close; a book with none, the UK backtest's median (6.5%, 8 Dec 2026)
-constexpr double kStopPct = 0.065;  // a buy placed again after the auction (the share opened under its limit): good this long
+constexpr double kStopPct = 0.065;
 inline int boardLot(const std::string& ex) { return ex == "SGX" ? 100 : 1; }
 
 // The clock (the checks set their own day and time).
@@ -175,14 +171,15 @@ inline std::chrono::sys_seconds localToday(const std::string& zone, int h, int m
   return floor<seconds>(tz->to_sys(day + hours(h) + minutes(m)));
 }
 
-// The end of the share's opening auction, and `delay` minutes more (its market data that far behind: a paper account
-// fills from it, so on delayed data an auction-only buy must outlive the open by that much to see it at all).
-inline std::string auctionEndUtc(const std::string& market, const std::string& ticker, int delay = 0) {
+// Until when a buy placed now works: the bar it goes in (the model's: what does not fill there is not bought), and `delay`
+// minutes more (its market data that far behind: a paper account fills from it). A share whose exchange opens later than its
+// market's placing (Singapore, with Sydney's): until that bar of its own.
+inline std::string entryEndUtc(const std::string& market, const std::string& ticker, int delay = 0) {
+  const auto now = clock()();
   const auto k = ticker.find(':');
-  const auto a = auctionEnd().find(k == std::string::npos ? "" : ticker.substr(0, k));
-  if (a != auctionEnd().end()) return utcStamp(localToday(a->second.zone, a->second.hour, a->second.minute) + std::chrono::minutes(delay));
-  const auto& o = marketOpen().at(market);
-  return utcStamp(localToday(o.zone, o.hour, o.minute) + std::chrono::minutes(kAuctionMinutes + delay));
+  const auto* x = calendar::listOf(calendar::exchangeOf(market, ticker));
+  const int e = k == std::string::npos ? opening::entryOf(market) : opening::entryMinute(ticker.substr(0, k));
+  return utcStamp((x ? std::max(now, localToday(x->zone, e / 60, e % 60)) : now) + std::chrono::minutes(opening::kEntryBar + delay));
 }
 
 inline std::string said(const std::vector<std::string>& msgs) {
@@ -492,7 +489,6 @@ class Holds {
   }
 
   void protect() {
-    auctionFallback();
     rescanStep();
     stopToday();
     guard();
@@ -641,7 +637,7 @@ class Holds {
                   {"bracketTake", has(o, "bracketTake") && num(o, "bracketTake") > 0 ? ojson(num(o, "bracketTake") * scale) : ojson()},
                   {"bracketStopAt", has(o, "bracketStop") && num(o, "bracketStop") > 0 ? ojson(num(o, "bracketStop") * scale) : ojson()},
                   {"scale", scale}, {"exit", "up"}, {"exitAbove", ojson()}, {"days", has(o, "days") && num(o, "days") > 0 ? (long long)num(o, "days") : 1LL},
-                  {"expected", has(o, "expected") ? num(o, "expected") : 0.0}, {"watch", true}, {"fallback", "watching"}, {"placed", today_}};
+                  {"expected", has(o, "expected") ? num(o, "expected") : 0.0}, {"watch", true}, {"placed", today_}};
     if (has(o, "sigma") && num(o, "sigma") > 0) plan["sigma"] = num(o, "sigma");
     carryOpening(o, plan);
     map("plans")[sym] = plan;
@@ -961,15 +957,15 @@ class Holds {
       const auto cd = cands.find(tk);
       if (cd == cands.end() || cd->second.held || bought.count(cd->second.sym) || !bars.count(tk) || !(num(o, "limit") > 0)) continue;
       const Cand& c = cd->second;
-      // a trade the engine learnt as the opening auction's only (entryDay false): its auction is over, so it is not the
+      // a trade the engine learnt only as the day's buys go in (entryDay false): that is over, so it is not the
       // trade learnt; a limit resting through the session fills mostly as the share falls through it (the UK's replayed
-      // year: the rescan's buys lost after costs in both halves, its auction buys gained). Said once a session.
+      // year: the rescan's buys lost after costs in both halves, its buys near the open gained). Said once a session.
       if (has(o, "entryDay") && !isTrue(o, "entryDay")) {
         if (c.where == "discover") continue;
         ojson& p = map("plans")[c.sym];
-        if (str(asMap(p), "auctionOnly") != today_) {
-          p["auctionOnly"] = today_;
-          lines_.push_back(c.sym + ": the rescan's trade is the opening auction's only (the auction is over): not bought");
+        if (str(asMap(p), "entryOnly") != today_) {
+          p["entryOnly"] = today_;
+          lines_.push_back(c.sym + ": the rescan's trade is bought only as the day's buys go in (that is over): not bought");
         }
         continue;
       }
@@ -1156,52 +1152,6 @@ class Holds {
     return id;
   }
 
-  // The opening auction's check, at the first check after it: an auction-only buy of today that did not buy, though
-  // the share opened at or under its limit (the trade the model made: bought at the open), is placed again as a limit
-  // buy at the same limit, with its bracket, good for kFallbackMinutes (and the market data's delay); a share that
-  // opened over its limit is left (the model would not have bought it). Once a share a day.
-  void auctionFallback() {
-    const std::string now = utcStamp(clock()());
-    std::set<std::string> working;
-    bool asked = false;
-    for (const auto& sym : keys(map("plans"))) {
-      ojson& p = map("plans")[sym];
-      if (!p.is_object() || str(p, "placed") != today_ || !has(p, "auctionUntil") || has(p, "fallback")) continue;
-      if (str(p, "dropped") == today_ && !held_.count(sym)) continue;  // the newest scan no longer lists it
-      if (now < str(p, "auctionUntil")) continue;  // the auction-only buy still working
-      if (held_.count(sym)) {
-        p["fallback"] = "bought in the auction";
-        continue;
-      }
-      if (!asked) {
-        for (const auto& t : ib_.openOrders())
-          if (t.ref == ref_ && t.action == "BUY" && !t.dead()) working.insert(t.share.symbol);
-        asked = true;
-      }
-      if (working.count(sym)) continue;
-      const Share c0 = shareOf(str(p, "ticker"), market_);
-      const Share c = c0.valid() ? ib_.qualify(c0) : Share{};
-      if (!c.valid()) continue;
-      // the opening price: the session's first 5-minute bar, else (no 5-minute data for the market) its quote's open
-      const auto bars = ib_.todayBars(c, 5);
-      const double open = !bars.empty() && bars[0][0] > 0 ? bars[0][0] : ib_.openToday(c), lim = num(p, "limit");
-      if (!(open > 0)) continue;  // not known yet: the next check
-      if (!(open <= lim)) {
-        p["fallback"] = "opened over its limit";
-        lines_.push_back(sym + ": not bought in the auction; opened at " + g(open) + ", over its limit " + g(lim) + ": not bought (as the model)");
-        continue;
-      }
-      if (dataDelay_ < 0) dataDelay_ = ib_.dataDelayMinutes(c);
-      const NewOrder order = NewOrder::of("BUY", "LMT", num(p, "qty"), lim, 0, ref_, "GTD").until(utcStamp(clock()() + std::chrono::minutes(kFallbackMinutes + dataDelay_)));
-      std::string how = "at most its limit, good " + std::to_string(kFallbackMinutes + dataDelay_) + " minutes";
-      const long long holdDays = has(p, "days") ? (long long)num(p, "days") : 5LL;
-      const Fate f = ib_.fate(placeBuy(c, order, num(p, "qty"), isTrue(p, "bracket"), num(p, "bracketTake"), num(p, "bracketStopAt"), holdDays, how), 20);
-      p["fallback"] = today_;
-      if (!map("pending").contains(sym)) map("pending")[sym] = p;
-      lines_.push_back(sym + ": not bought in the auction though it opened at " + g(open) + ", at or under its limit " + g(lim) + ": bought again " + how + ": " + f.fate + said(f.messages));
-    }
-  }
-
   // The book's prices from the open its lead implies: exp(beta (move - used)), the move the lead's sessions since the
   // book's close (its calendar's, before today) made, each in its daily bars; 1 (from the close, as the engine set them)
   // without a lead, or with one of those sessions not in its bars yet. At most 10% either way.
@@ -1355,25 +1305,21 @@ class Holds {
         // the buy goes to c (SMART when that is where IBKR found it): its price on that venue's ticks, else the exit's
         const Ticks t = !c.exchange.empty() && c.exchange != c2.exchange ? ib_.ticks(c) : ib_.ticks(c2);
         const double lim = roundTo(num(o, "limit") * scale * lk, t.at(num(o, "limit") * scale * lk), "down");
-        if (openEntry && isTrue(o, "entryDay")) {  // entryDay: the auction, then the whole session, at most its limit
+        if (openEntry && isTrue(o, "entryDay")) {  // entryDay: now, then the rest of the session, at most its limit
           order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY");
-          how = "in the opening auction, then all day, at most its limit (a day order)";
-        } else if (openEntry) {  // the auction only, at most its limit
+          how = "now, then all day, at most its limit (a day order)";
+        } else if (openEntry) {  // as it goes in only, at most its limit
           if (dataDelay_ < 0) dataDelay_ = ib_.dataDelayMinutes(c);  // once a placing: the market's data, real time or delayed
-          order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "GTD").until(auctionEndUtc(market_, ticker, dataDelay_));
-          how = dataDelay_ > 0 ? "in the opening auction, at most its limit (good " + std::to_string(dataDelay_) + " minutes longer: the market data is delayed)"
-                               : "in the opening auction, at most its limit";
-          if (order.goodTill <= utcStamp(clock()())) {
-            order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY");  // placed by hand after the auction
-            how = "at most its limit (a day order: the opening auction is over)";
-          }
+          order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "GTD").until(entryEndUtc(market_, ticker, dataDelay_));
+          how = "as it goes in, at most its limit (good " + std::to_string(opening::kEntryBar) + " minutes" +
+                (dataDelay_ > 0 ? ", and " + std::to_string(dataDelay_) + " more: the market data is delayed)" : ")");
         } else {
           order = NewOrder::of("BUY", "LMT", qty, lim, 0, ref_, "DAY");
           how = "at its limit";
         }
       } else {
         order = NewOrder::of("BUY", "MKT", qty, 0, 0, ref_, "DAY");
-        how = "in the opening auction";
+        how = "at market";
       }
       // The intraday bracket (bracketTake, bracketStop: the engine's levels, fixed from the decision's close): the buy
       // as the parent (not transmitted yet), then a take-profit limit and a stop, day orders, children of it; the last
@@ -1393,14 +1339,14 @@ class Holds {
         ojson plan = {{"conId", (long long)c.conId}, {"ticker", ticker}, {"limit", order.limit}, {"qty", qty}, {"bracket", bracket},
                       {"bracketTake", std::isnan(takeAt) ? ojson() : ojson(takeAt)}, {"bracketStopAt", std::isnan(stopAt) ? ojson() : ojson(stopAt)},
                       {"scale", scale}, {"exit", has(o, "exit") ? o.at("exit") : ojson("up")}, {"exitAbove", has(o, "exitAbove") ? ojson(num(o, "exitAbove")) : ojson()},
-                      {"days", holdDays}, {"expected", has(o, "expected") ? num(o, "expected") : 0.0}, {"rank", watched}, {"watch", true}, {"fallback", "watching"}, {"placed", today_}};
+                      {"days", holdDays}, {"expected", has(o, "expected") ? num(o, "expected") : 0.0}, {"rank", watched}, {"watch", true}, {"placed", today_}};
         if (has(o, "sigma") && num(o, "sigma") > 0) plan["sigma"] = num(o, "sigma");
         carryOpening(o, plan);
         map("plans")[sym] = plan;
         ++watched;
         continue;
       }
-      bool auctionOnly = order.tif == "GTD";
+
       // its stop placed down through its opening when bought in it (openingStops puts it back at its level after)
       const double childStop = !std::isnan(stopAt) && inOpening(o) ? stopAt * (1 - num(o, "openDrop")) : stopAt;
       const int id = placeBuy(c, order, qty, bracket, takeAt, childStop, holdDays, how);
@@ -1415,7 +1361,6 @@ class Holds {
         if (tifRefused) {
           f = ib_.fate(ib_.place(c, NewOrder::of("BUY", "LMT", qty, order.limit, 0, ref_, "DAY")), 20);
           how += " (a day order: IBKR refused the good-till time)";
-          auctionOnly = false;
         }
       }
       ojson plan = ojson::object();
@@ -1426,9 +1371,7 @@ class Holds {
         plan["bracketStopAt"] = std::isnan(stopAt) ? ojson() : ojson(stopAt);
       }
       plan["qty"] = qty;
-      if (auctionOnly) {  // the opening auction's check after the open (auctionFallback): what to place again
-        plan["limit"] = order.limit, plan["auctionUntil"] = order.goodTill, plan["bracket"] = bracket;
-      }
+
       plan["exit"] = has(o, "exit") ? o.at("exit") : ojson("up");
       plan["exitAbove"] = has(o, "exitAbove") ? ojson(num(o, "exitAbove")) : ojson();
       plan["days"] = !has(o, "days") || num(o, "days") == 0 ? 5LL : (long long)num(o, "days");

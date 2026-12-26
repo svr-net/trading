@@ -141,7 +141,7 @@ Options parse(int argc, char** argv) {
 // The data: date,ticker,open,high,low,close,volume (a header naming the columns, any order).
 
 // lf: the day's low before its high (1), after it (0), unknown (NaN); v5: the value its opening 5-minute bar traded
-struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf, v5; };
+struct Bar { std::uint32_t d, i; double o, h, l, c, v, lf; strat::Data::Entry entry; };
 
 struct Raw {
   std::vector<std::string> days, tickers;
@@ -162,7 +162,7 @@ std::string slurp(const std::string& path) {
 Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
   std::string text = slurp(path);
   text.push_back('\n');
-  int col[9] = {0, 1, 2, 3, 4, 5, 6, -1, -1};
+  int col[14] = {0, 1, 2, 3, 4, 5, 6, -1, -1, -1, -1, -1, -1, -1};
   std::size_t body = 0;
   {  // the header: which column is which
     const std::size_t e = text.find('\n');
@@ -176,9 +176,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
       a = c + 1;
     }
     // lowfirst (optional): which of the day's low and high came first, from its 5-minute bars (the scan's)
-    // val5 (optional): the value the session's opening 5-minute bar traded (its opening print with it), the scan's
-    const char* want[9] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst", "val5"};
-    for (int k = 0; k < 9; ++k)
+    // entry... (optional): the session from the minute the buys go in (strat::Data::Entry), the scan's
+    const char* want[14] = {"date", "ticker", "open", "high", "low", "close", "volume", "lowfirst", "entry", "entryhigh", "entrylow", "entryvolume", "entryfirst", "entryvalue"};
+    for (int k = 0; k < 14; ++k)
       for (std::size_t j = 0; j < names.size(); ++j)
         if (names[j] == want[k]) col[k] = int(j);
     body = e + 1;
@@ -229,10 +229,9 @@ Raw readBars(const std::string& path, const strat::Backend* b = nullptr) {
         if (di.second) out.days.push_back(day);
         auto ti = tIx.emplace(tk, std::uint32_t(out.tickers.size()));
         if (ti.second) out.tickers.push_back(tk);
-        const bool hasLf = col[7] >= 0 && col[7] < int(nf) && fe[col[7]] > f[col[7]];
-        const bool hasV5 = col[8] >= 0 && col[8] < int(nf) && fe[col[8]] > f[col[8]];
+        const auto opt = [&](int k) { return col[k] >= 0 && col[k] < int(nf) && fe[col[k]] > f[col[k]] ? num(f[col[k]], fe[col[k]]) : kNaN; };
         Bar bar{di.first->second, ti.first->second, num(f[col[2]], fe[col[2]]), num(f[col[3]], fe[col[3]]), num(f[col[4]], fe[col[4]]),
-                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), hasLf ? num(f[col[7]], fe[col[7]]) : kNaN, hasV5 ? num(f[col[8]], fe[col[8]]) : kNaN};
+                num(f[col[5]], fe[col[5]]), num(f[col[6]], fe[col[6]]), opt(7), {opt(8), opt(9), opt(10), opt(11), opt(13), opt(12) == 0.0}};
         if (bar.o > 0 && bar.h > 0 && bar.l > 0 && bar.c > 0 && bar.h >= bar.l) out.bars.push_back(bar);
       }
     }
@@ -273,10 +272,18 @@ void toPanel(const Raw& r, strat::Data& d) {
   for (std::uint32_t k = 0; k < tOrd.size(); ++k) tAt[tOrd[k]] = k, d.tickers.push_back(r.tickers[tOrd[k]]);
   d.T = d.days.size(), d.N = d.tickers.size();
   const std::size_t n = d.T * d.N;
-  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN), d.V5.assign(n, kNaN);
+  d.O.assign(n, kNaN), d.H.assign(n, kNaN), d.L.assign(n, kNaN), d.C.assign(n, kNaN), d.V.assign(n, kNaN), d.LF.assign(n, kNaN);
+  if (std::any_of(r.bars.begin(), r.bars.end(), [](const Bar& b) { return b.entry.O > 0; })) d.entry.assign(n, {});
   for (const auto& b : r.bars) {
     const std::size_t k = std::size_t(dAt[b.d]) * d.N + tAt[b.i];
-    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf, d.V5[k] = b.v5;
+    d.O[k] = b.o, d.H[k] = b.h, d.L[k] = b.l, d.C[k] = b.c, d.V[k] = b.v, d.LF[k] = b.lf;
+    if (!d.entry.empty()) d.entry[k] = b.entry;
+  }
+  // the first session most shares traded have their entries: before it nothing can be bought (nor learnt)
+  for (; !d.entry.empty() && d.entryFrom < d.T; ++d.entryFrom) {
+    std::size_t bars = 0, known = 0;
+    for (std::size_t k = d.entryFrom * d.N; k < (d.entryFrom + 1) * d.N; ++k) bars += d.C[k] > 0, known += d.entry[k].O > 0;
+    if (known > 0 && 2 * known >= bars) break;
   }
 }
 
@@ -294,7 +301,10 @@ std::size_t repairUnits(strat::Data& d) {
         if (q > 50 && q < 200) scale /= 100;
         else if (q < 0.02 && q > 0.005) scale *= 100;
       }
-      if (scale != 1.0) d.O[k] *= scale, d.H[k] *= scale, d.L[k] *= scale, d.C[k] *= scale, ++fixed;
+      if (scale != 1.0) {
+        d.O[k] *= scale, d.H[k] *= scale, d.L[k] *= scale, d.C[k] *= scale, ++fixed;
+        if (!d.entry.empty()) d.entry[k].O *= scale, d.entry[k].H *= scale, d.entry[k].L *= scale;
+      }
       next = d.C[k];
     }
   }
@@ -307,7 +317,10 @@ std::size_t repairUnits(strat::Data& d) {
 // day's own bar only: nothing later decides it (no look-ahead).
 std::size_t rollOutliers(strat::Data& d) {
   std::size_t n = 0;
-  const auto drop = [&](std::size_t k) { d.O[k] = d.H[k] = d.L[k] = d.C[k] = d.V[k] = kNaN, ++n; };
+  const auto drop = [&](std::size_t k) {
+    d.O[k] = d.H[k] = d.L[k] = d.C[k] = d.V[k] = kNaN, ++n;
+    if (!d.entry.empty()) d.entry[k] = {};
+  };
   for (std::size_t i = 0; i < d.N; ++i) {
     for (std::size_t t = 0; t < d.T; ++t) {
       const std::size_t k = t * d.N + i;
@@ -601,16 +614,15 @@ int main(int argc, char** argv) {
   // correlation over the volatility's window, as many groups as the book has slots) and places one order per group,
   // its representative: the Monte Carlo's choice within it; the rest of each group goes to the watchlist
   P.emplace("groups", 0.0);
-  // dayentry: 0 buys in the opening auction only (each trade's all-day mode never learnt: its limit order resting
-  // through the session fills mostly as the share falls through it, the replay's 5-minute fills after the auction
-  // lost after costs in both halves of the UK's year while the auction's gained); 1: the learner may choose the
-  // auction then the whole session
+  // dayentry: 0 buys only as its order goes in, 5 minutes after the open (strat::Data::Entry; the all-day mode never
+  // learnt: a limit resting through the session fills mostly as the share falls through it); 1: the learner may
+  // choose that, then the rest of the session
   P.emplace("dayentry", 1.0);
-  // auctionpart: the most of the session's opening 5-minute bar an order buys in the auction (1: all of it); an order
-  // as large as the whole opening print would set the price itself, not trade at it
-  P.emplace("auctionpart", 1.0);
+  // entrypart: the most of its first 5-minute bar an order buys as it goes in (1: all of it); an order as large as the
+  // whole bar would set the price itself, not trade at it
+  P.emplace("entrypart", 1.0);
   // learnsize: the order size every trade is learnt at, in the market's money (what a take-profit's session must trade,
-  // the auction's part); 0: the slot's amount to its power of two, so the learning moved with the scan's slot count (the
+  // its entry's part); 0: the slot's amount to its power of two, so the learning moved with the scan's slot count (the
   // UK, 17 Dec: learnt at 2,048 it replayed +15.3% a year at 20% of the opening bar, at 4,096 +8.9%; sized to each
   // share's own auction, +4.5% to +8.3%, and its orders capped there +4.7%)
   P.emplace("learnsize", 0.0);
@@ -696,13 +708,17 @@ int main(int argc, char** argv) {
   // --split: the rescan's day learnt from the check's minute. Each candidate's past sessions as they stood then: the
   // price at the minute, the high and low after it (in the session's own prices: over its close, times the engine's),
   // which came first, and the part of the session's volume after it. None: the evening's frame (the close before).
-  std::vector<std::array<double, 6>> splitV;  // the price then, the high and low after, the high first, the volume after, the next open
+  struct Split {
+    double price = kNaN;       // the price then
+    strat::Data::Entry bar;    // and the session after it
+  };
+  std::vector<Split> splitV;
   std::vector<char> splitHas;  // the shares with any session split (the others learnt in the evening's frame)
   if (rescan && !o.split.empty()) {
     std::unordered_map<std::string, std::size_t> ti, di;
     for (std::size_t i = 0; i < N; ++i) ti[d.tickers[i]] = i;
     for (std::size_t q = 0; q < T; ++q) di[d.days[q]] = q;
-    splitV.assign(T * N, {kNaN, kNaN, kNaN, kNaN, kNaN, kNaN});
+    splitV.assign(T * N, {});
     splitHas.assign(N, 0);
     std::istringstream sf(slurp(o.split));
     std::size_t nSplit = 0;
@@ -715,7 +731,7 @@ int main(int argc, char** argv) {
       const double base = d.C[q->second * N + i->second];
       const double p = std::atof(c[2].c_str()), h = std::atof(c[3].c_str()), lw = std::atof(c[4].c_str()), f = std::atof(c[6].c_str()), no = std::atof(c[7].c_str());
       if (!(base > 0 && p > 0 && h >= lw && lw > 0 && f > 0 && f <= 1 && no >= lw && no <= h)) continue;
-      splitV[q->second * N + i->second] = {p * base, h * base, lw * base, c[5] == "1" ? 1.0 : c[5] == "0" ? 0.0 : kNaN, f, no * base};
+      splitV[q->second * N + i->second] = {p * base, {no * base, h * base, lw * base, d.V[q->second * N + i->second] * f, kNaN, c[5] == "1"}};
       splitHas[i->second] = 1;
       ++nSplit;
     }
@@ -753,7 +769,8 @@ int main(int argc, char** argv) {
   }
 
   // ------------------------------------------------------------------ the walk-forward backtest, before costs
-  const std::size_t start = warm;
+  // after the warm-up, counted from the first session with entries: the trades are learnt on `tradewindow` of them
+  const std::size_t start = std::min(T - 1, d.entryFrom + warm);
   const double stopSlip = P["stopslip"];
   const auto slipAt = [&](std::size_t u, std::size_t i) {  // stopslip: the fraction of a stop's level it sells at
     if (!(stopSlip > 0)) return 1.0;
@@ -789,7 +806,6 @@ int main(int argc, char** argv) {
     if (!(V > 0)) return 1e300;
     return H > Lw ? V * (std::min(H, lim) - Lw) / (H - Lw) * lim / unit : V * lim / unit;
   };
-  const auto valueUnder = [&](std::size_t u, std::size_t i, double lim) { return valueUnderBar(d.H[u * N + i], d.L[u * N + i], d.V[u * N + i], lim); };
   // The grids, in the trade's daily volatilities: the buy's limit from the close (and whether it works through the
   // day after the auction); the take-profit over the buy's limit and the stop under it (0: none), the bracket measured
   // from the price the order is placed at, so every buy risks its own stop's distance (measured from the close, a deep
@@ -836,11 +852,11 @@ int main(int argc, char** argv) {
   std::string lcPath, checksPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
-    const std::string ver = "tradelv-17";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs; 16: at the order size's power of two; 17: a buy during the day fills only on the value traded under its limit
+    const std::string ver = "tradelv-18";  // 12: the bracket from the buy's limit; 13: auction fills at most the opening bar; 14: learnt before costs; 16: at the order size's power of two; 17: a buy during the day fills only on the value traded under its limit; 18: bought on the session's entry, not its opening print
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P)
       // learnsize: in learnCap, below; mccost: the simulation's books only, not the trades learnt here
-      if (!((pk == "dayentry" || pk == "auctionpart") && pv == 1) && pk != "learnsize" && pk != "mccost")
+      if (!((pk == "dayentry" || pk == "entrypart") && pv == 1) && pk != "learnsize" && pk != "mccost")
         lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);  // at their defaults: the caches before them
     lcGlobal = fnv(fnv(lcGlobal, &learnCap, sizeof learnCap), &unit, sizeof unit);
     char hx[32];
@@ -869,28 +885,44 @@ int main(int argc, char** argv) {
         std::fclose(f);
       }
   }
+  // The fingerprint of everything a day's learning reads: its bar, its real path's order, its entry and, with a lead, the
+  // reference its move set.
+  const auto entryPrint = [](std::uint64_t h, const strat::Data::Entry& e) {
+    const double v[6] = {e.O, e.H, e.L, e.V, e.first, e.highFirst ? 1.0 : 0.0};
+    return fnv(h, v, sizeof v);
+  };
+  const auto dayPrint = [&](std::uint64_t h, std::size_t x) {
+    const double v[8] = {d.O[x], d.H[x], d.L[x], d.C[x], d.Cf[x], d.V[x], d.sigma[x], d.LF.empty() ? kNaN : d.LF[x]};
+    h = fnv(h, v, sizeof v);
+    if (!d.entry.empty()) h = entryPrint(h, d.entry[x]);
+    return d.ref.empty() ? h : fnv(h, &d.ref[x], sizeof(double));
+  };
   const auto lcKey = [&](std::size_t t, std::size_t i) {
     std::uint64_t h = lcGlobal;
     const std::size_t q0 = t + 1 > tradeW + 2 ? t - tradeW - 2 : 0;
     for (std::size_t q = q0; q <= t; ++q) {
       const std::size_t x = q * N + i;
-      // everything a day's learning reads: its bar, its real path's order and its opening bar's value with it
-      const double v[9] = {d.O[x], d.H[x], d.L[x], d.C[x], d.Cf[x], d.V[x], d.sigma[x], d.LF.empty() ? kNaN : d.LF[x], d.V5.empty() ? kNaN : d.V5[x]};
-      h = fnv(h, v, sizeof v);
-      if (!d.ref.empty()) h = fnv(h, &d.ref[x], sizeof(double));  // with a lead: the reference its move set
-      if (!splitV.empty() && t + 1 == T) h = fnv(h, splitV[x].data(), sizeof splitV[x]);  // the sessions split at the check's minute
+
+      h = dayPrint(h, x);
+      if (!splitV.empty() && t + 1 == T) h = entryPrint(fnv(h, &splitV[x].price, sizeof(double)), splitV[x].bar);  // the sessions split at the check's minute
     }
     h = fnv(h, d.days[q0].data(), 4);
     h = fnv(h, d.days[t].data(), d.days[t].size());
     return fnv(h, &tradeW, sizeof tradeW);
   };
-  // The part of an order the opening auction fills: at most what the session's opening 5-minute bar traded (a thin
-  // share's opening print is often a few shares at the day's extreme: an order of thousands does not fill there; the
-  // replay's rule, ofm_replay); unknown: whole.
-  const double auctionShare = std::clamp(P["auctionpart"], 1e-6, 1.0);
-  const auto auctionPart = [&](std::size_t q, std::size_t i, double amount = 0) {
-    const double v = d.V5.empty() ? kNaN : d.V5[q * N + i], a = amount > 0 ? amount : learnCap;
-    return std::isfinite(v) && a > 0 ? std::min(1.0, auctionShare * v / unit / a) : 1.0;
+  // The part of an order that fills as it goes in: at most `entrypart` of what its first 5-minute bar trades (the
+  // replay's rule, ofm_replay); unknown (a market without 5-minute bars): whole.
+  const double entryShare = std::clamp(P["entrypart"], 1e-6, 1.0);
+  const auto entryPart = [&](const strat::Data::Entry& e, double amount) {
+    return std::isfinite(e.first) && amount > 0 ? std::min(1.0, entryShare * e.first / unit / amount) : 1.0;
+  };
+  // A session's entry as a buy trades on it; O NaN: not bought (its 5-minute bars unknown; without any, staleopen's day
+  // whose open is exactly the close before: no known open).
+  const bool staleOpen = P["staleopen"] > 0;
+  const auto buyBar = [&](std::size_t q, std::size_t i) {
+    auto e = d.entryAt(q, i);
+    if (d.entry.empty() && staleOpen && e.O == d.C[(q - 1) * N + i]) e.O = kNaN;
+    return e;
   };
   // A share's learner is an actor of its own: its scratch (the grid's sums, kept from one decision to the next) and
   // the share's own days, read only; it writes nothing another share reads, so every share learns at once (below,
@@ -907,14 +939,9 @@ int main(int argc, char** argv) {
     std::vector<Next> next;
     std::vector<char> tkOpen, tkHit;
   };
-  // the session a trade is bought in: its open (with --split the price at the check's minute), high, low, close, the
-  // value it traded and whether its high came first (after the minute)
-  struct DayBar {
-    double O, H, L, C, V;
-    bool highFirst;
-  };
+
   const double halfLife = P["halflife"];
-  const bool staleOpenLv = P["staleopen"] > 0;
+
   const double stopMax = P["stopmax"];
   const bool downside = P["downside"] > 0, recovery = P["recovery"] > 0, dayEntryOk = P["dayentry"] > 0;
   // The learners as virtual actors in the 5-minute checks (OFM_ACTORS, a folder: the bridge gives each session its own).
@@ -936,9 +963,7 @@ int main(int argc, char** argv) {
     const std::size_t q0 = t + 1 > tradeW + 2 ? t - tradeW - 2 : 0;
     for (std::size_t q = q0; q < t; ++q) {  // today's bar left out: the state never reads it
       const std::size_t x = q * N + i;
-      const double v[9] = {d.O[x], d.H[x], d.L[x], d.C[x], d.Cf[x], d.V[x], d.sigma[x], d.LF.empty() ? kNaN : d.LF[x], d.V5.empty() ? kNaN : d.V5[x]};
-      h = fnv(h, v, sizeof v);
-      if (!d.ref.empty()) h = fnv(h, &d.ref[x], sizeof(double));  // with a lead: the reference its move set
+      h = dayPrint(h, x);
     }
     h = fnv(h, d.days[q0].data(), d.days[q0].size());
     return fnv(h, d.days[t - 1].data(), d.days[t - 1].size());
@@ -1009,14 +1034,14 @@ int main(int argc, char** argv) {
     // traded over it covers the order); the last session's close otherwise. Only the periods whose last session is at
     // most t (no later data).
     // lim: the buy's limit, the bracket's base (its take-profit and stop measured from the price the order is placed at)
-    // bar: the session the trade is bought in (the whole session; with --split its rest after the check's minute)
+    // bar, C: the session the trade is bought in, from its entry (with --split: from the check's minute), and its close
     // The fused kernel: what does not depend on the bracket once a call (the sessions after the buy, their slip and
     // order of high and low), what depends on the take-profit alone once a take-profit (its level, its fill on the buy's
     // day and on each session after: a division each), and the log of each exit once while the brackets in turn exit at
     // the same price (most do: no bracket reached is the close). Each number computed exactly as bracket by bracket,
     // so the same results, bit for bit.
-    const auto holdVec = [&](std::size_t q, const DayBar& bar, double lim, double s, double E, bool late, std::vector<double>& y, std::vector<double>& y2, std::vector<double>& held) {
-      const double O = bar.O, H = bar.H, Lw = bar.L, C = bar.C, sl0 = slipAt(q, i);
+    const auto holdVec = [&](std::size_t q, const strat::Data::Entry& bar, double C, double lim, double s, double E, bool late, std::vector<double>& y, std::vector<double>& y2, std::vector<double>& held) {
+      const double O = bar.O, H = bar.H, Lw = bar.L, sl0 = slipAt(q, i);
       const std::size_t nJ = std::min(nH - 1, tEnd >= q ? tEnd - q : 0);  // the sessions after the buy known at tEnd
       auto& nx = w.next;
       nx.resize(nJ);
@@ -1082,21 +1107,12 @@ int main(int argc, char** argv) {
     for (std::size_t q = q1; q <= tEnd; ++q) {
       if (q == qBase + 1 && !actorPath.empty()) actorSave(actorPath, w), actorPath.clear(), ++actorsWritten;
       const double s = d.sigma[(q - 1) * N + i];
-      const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i];
-      if (!(d.Cf[(q - 1) * N + i] > 0 && std::isfinite(s) && s > 0 && O > 0 && H > 0 && Lw > 0 && C > 0)) continue;
-      // the session bought in, and the price the buy's limit is set from: the whole session from the close before
-      // (the evening's), or its rest after the check's minute from the price then (the rescan's, --split), opening at
-      // the next bar's open: an order placed at the check trades from it
-      DayBar day{O, H, Lw, C, d.V[q * N + i], d.highFirst(q, i)};
-      double c = d.refAt((q - 1) * N + i);
-      if (splitOn) {
-        const auto& sp = splitV[q * N + i];
-        if (!(sp[0] > 0)) continue;  // no 5-minute bars that session
-        day = {sp[5], sp[1], sp[2], C, d.V[q * N + i] * sp[4], sp[3] == 1.0};
-        c = sp[0];
-      } else if (staleOpenLv && O == d.C[(q - 1) * N + i]) {
-        continue;  // no known open that day
-      }
+      const double C = d.Cf[q * N + i];
+      // the session bought in, and the price the buy's limit is set from: from its entry, set from the close before (the
+      // evening's), or from the check's minute, set from the price then (the rescan's, --split)
+      const auto day = splitOn ? splitV[q * N + i].bar : buyBar(q, i);
+      const double c = splitOn ? splitV[q * N + i].price : d.refAt((q - 1) * N + i);
+      if (!(d.Cf[(q - 1) * N + i] > 0 && std::isfinite(s) && s > 0 && day.O > 0 && day.H > 0 && day.L > 0 && C > 0)) continue;
       const double wq = halfLife > 0 ? std::exp(-0.6931471805599453 * double(t - q) / halfLife) : 1.0;  // the day's weight
       const std::size_t fold = q % 2, fo = fold * G, ff = fold * GF;  // the day's fold
       // the day into one (mode, limit)'s sums: each holding period whose last session is known, its brackets in one
@@ -1117,24 +1133,23 @@ int main(int argc, char** argv) {
         }
       };
       if (holdFrom) {  // held from the session's start (or the check's minute): no buy, the whole position, its bracket from then
-        holdVec(q, day, day.O, s, day.O, false, yB, qB, dB);
+        holdVec(q, day, C, day.O, s, day.O, false, yB, qB, dB);
         add(0, yB, qB, dB, 1.0);
       }
-      // the part the opening auction fills (from the check's minute: a buy at or over the next open fills whole)
-      const double fa = splitOn ? 1.0 : auctionPart(q, i);
+      const double fa = entryPart(day, learnCap);  // the part that fills as it goes in
       for (std::size_t e = 0; e < nEn && !holdFrom; ++e) {
         const double lim = c * (1 + tE[e] * s);
-        // all day: the order (or the part the auction left) fills at its limit only on the value traded under it; from
+        // all day: the order (or the part its entry left) fills at its limit only on the value traded under it; from
         // the check's minute: bought at the next bar's open when its limit is at or over it, else at its limit later (as
         // IBKR and the replay fill it: learnt as bought at the price then, a check's buys at it lost, filled on the falls
         // and missing the rises)
-        const bool inAuction = day.O <= lim, later = day.L < lim && valueUnderBar(day.H, day.L, day.V, lim) >= (inAuction ? 1 - fa : 1.0) * learnCap;
-        if (inAuction) holdVec(q, day, lim, s, day.O, false, yB, qB, dB);  // bought in the auction (or now), its part
-        if (later && (!inAuction || fa < 1)) holdVec(q, day, lim, s, lim, true, yL, qL, dL);  // all day: (the rest) at its limit
+        const bool atOnce = day.O <= lim, later = day.L < lim && valueUnderBar(day.H, day.L, day.V, lim) >= (atOnce ? 1 - fa : 1.0) * learnCap;
+        if (atOnce) holdVec(q, day, C, lim, s, day.O, false, yB, qB, dB);  // bought as it goes in, its part
+        if (later && (!atOnce || fa < 1)) holdVec(q, day, C, lim, s, lim, true, yL, qL, dL);  // all day: (the rest) at its limit
         for (std::size_t md = 0; md < 2; ++md) {
           const std::size_t off = (md * nEn + e) * nXH;
-          if (inAuction) add(off, yB, qB, dB, fa);
-          if (md == 1 && later && (!inAuction || fa < 1)) add(off, yL, qL, dL, inAuction ? 1 - fa : 1.0);
+          if (atOnce) add(off, yB, qB, dB, fa);
+          if (md == 1 && later && (!atOnce || fa < 1)) add(off, yL, qL, dL, atOnce ? 1 - fa : 1.0);
           // else not bought: the day (or the order's unfilled part) counts as nothing (0)
         }
       }
@@ -1149,7 +1164,7 @@ int main(int argc, char** argv) {
     const auto scoreOf = [&](std::size_t kq, std::size_t f) -> double {
       const std::size_t hq = kq % nXH / nX, bq = kq % nX % nB;
       if (holdFrom && (kq / nXH != 0 || hq >= holdFrom)) return -1e300;  // a position: held from now, its sessions left
-      // dayentry 0: the opening auction only: the evening's buys in it alone, the checks' (from their minute) none; their
+      // dayentry 0: at its entry only: the evening's buys then alone, the checks' (from their minute) none; their
       // positions judged all the same (learnt per market by the scan's replays: the UK's year, 22 Dec, its checks' buys
       // about nothing after their costs, its auction's +1% of the money in)
       if (!dayEntryOk && (splitOn ? !holdFrom : kq / nXH / nEn == 1)) return -1e300;
@@ -1223,7 +1238,7 @@ int main(int argc, char** argv) {
   // the trade's learnt holding period (sessions; 1: sold the day it is bought)
   const auto holdOf = [&](std::size_t t, std::size_t i) -> std::size_t { return tradeLv(t, i)[5] >= 0 ? std::size_t(tradeLv(t, i)[8]) : 1; };
   // The chosen buy and bracket's probabilities on the same replayed days (cost: the order's round trip, applied only
-  // here, at the end): {days, filled, in the auction, take-profit, stop, gain, gain over the cost, the summed return
+  // here, at the end): {days, filled, as it goes in, take-profit, stop, gain, gain over the cost, the summed return
   // of the filled days}, on the trade's first session. Each event weighed by its chance (a day that reached both
   // levels: the stop).
   const auto tradeProbs = [&](std::size_t t, std::size_t i, double cost) {
@@ -1234,20 +1249,20 @@ int main(int argc, char** argv) {
     const std::size_t nB = tB.size(), a = kx / nB, b = kx % nB;
     for (std::size_t q = t + 1 - tradeW; q <= t; ++q) {
       const double c = d.refAt((q - 1) * N + i), s = d.sigma[(q - 1) * N + i];
-      const double O = d.O[q * N + i], H = d.H[q * N + i], Lw = d.L[q * N + i], C = d.Cf[q * N + i];
+      const auto bar = buyBar(q, i);
+      const double O = bar.O, H = bar.H, Lw = bar.L, C = d.Cf[q * N + i];
       if (!(c > 0 && std::isfinite(s) && s > 0 && O > 0 && H > 0 && Lw > 0 && C > 0)) continue;
-      if (P["staleopen"] > 0 && O == d.C[(q - 1) * N + i]) continue;
       r[0] += 1;
       const double lim = c * (1 + tE[e] * s);
       double E;
       bool late;
       if (O <= lim) E = O, late = false;
-      else if (md == 1 && Lw < lim && valueUnder(q, i, lim) >= learnCap) E = lim, late = true;
+      else if (md == 1 && Lw < lim && valueUnderBar(H, Lw, bar.V, lim) >= learnCap) E = lim, late = true;
       else continue;  // not bought that day
       const double tk = tA[a] > 0 ? lim * (1 + tA[a] * s) : 0.0, sl = tB[b] > 0 && tB[b] * s < 1 ? lim * (1 - tB[b] * s) : 0.0;
-      const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOver(q, i, tk) >= learnCap));
-      const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || d.highFirst(q, i)));
-      const double fw = late ? 1.0 : auctionPart(q, i);  // the part of the order filled
+      const bool tH = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (H >= tk && valueOverBar(H, Lw, bar.V, tk) >= learnCap));
+      const bool stopped = sl > 0 && Lw <= sl && !(tH && !late && (O >= tk || bar.highFirst));
+      const double fw = late ? 1.0 : entryPart(bar, learnCap);  // the part of the order filled
       r[1] += fw, r[2] += late ? 0.0 : fw;
       const auto add = [&](double w, double ret, bool isTake, bool isStop) {
         r[3] += isTake ? w : 0.0, r[4] += isStop ? w : 0.0;
@@ -1301,19 +1316,19 @@ int main(int argc, char** argv) {
     r.pSig = kNaN;
   };
   const auto dayOutcome = [&](std::size_t u, std::size_t i, double E, double tk, double sl, double value) {
-    const double O = d.O[u * N + i], Lw = d.L[u * N + i], C = d.Cf[u * N + i] > 0 ? d.Cf[u * N + i] : E;
+    const auto bar = buyBar(u, i);
+    const double O = bar.O, Lw = bar.L, C = d.Cf[u * N + i] > 0 ? d.Cf[u * N + i] : E;
     // a buy during the day (at a limit under the open): its take-profit counted only when the day closed at or over it
     // (the day's high may have come before the buy); a stop under the buy reached after it (the price came down
     // through the buy first)
     const bool late = O > 0 && E < O - 1e-12;
     const bool sH = sl > 0 && Lw > 0 && Lw <= sl;
-    bool tH = tk > 0 && (late ? tk > E && C >= tk : d.H[u * N + i] >= tk);
-    if (tH && valueOver(u, i, tk) < value && !(O >= tk)) { tH = false; ++nTakeThin; }
-    const bool stopped = sH && !(tH && (O >= tk || (!late && d.highFirst(u, i))));
+    bool tH = tk > 0 && (late ? tk > E && C >= tk : bar.H >= tk);
+    if (tH && valueOverBar(bar.H, Lw, bar.V, tk) < value && !(O >= tk)) { tH = false; ++nTakeThin; }
+    const bool stopped = sH && !(tH && (O >= tk || (!late && bar.highFirst)));
     const double X = stopped ? std::min(sl, E) * slipAt(u, i) : tH ? std::max(tk, E) : C;
     return X / E - 1;
   };
-  const bool staleOpen = P["staleopen"] > 0;
   std::size_t nStale = 0;
   // --money: the book's number of orders learnt each evening, so an order's amount: the money over it (else --capital)
   std::vector<std::size_t> countAt(T, 0);
@@ -1819,7 +1834,7 @@ int main(int argc, char** argv) {
   if (!o.books.empty()) std::filesystem::create_directories(o.books);
   // The model learns through the warm-up's days too (walk-forward: each day only what was known by its close), so it
   // trades from the first day on what the data's first year taught it, not from nothing.
-  for (std::size_t t = strat::kNnFirst; t < start && !rescan; ++t) learn(t, 2);
+  for (std::size_t t = std::max(strat::kNnFirst, d.entryFrom); t < start && !rescan; ++t) learn(t, 2);
   for (std::size_t t = start; t + 1 < T && !rescan; ++t) {
     decide(t);
     // the evening's book as the bridge would have had it (the calibration's refits left to the backtest's own days)
@@ -1890,25 +1905,23 @@ int main(int argc, char** argv) {
         calibrate(r);
       }
       if (trace) std::fprintf(trace, "%s,%s,%.6g,%.8g,%zu\n", d.days[t].c_str(), d.tickers[i].c_str(), r.limit / d.Cf[t * N + i] - 1, r.expected, rank);
-      const double O = d.O[u * N + i], C = d.Cf[u * N + i], Lo = d.L[u * N + i];
-      // bought at the open under the limit; entryday: else at the limit once the day's low reaches it
-      // staleopen: a day whose open is exactly the previous close (the data's open missing, the close carried) has no
-      // known opening price: not bought (nor learnt from)
-      const bool noOpen = staleOpen && O > 0 && O == d.C[t * N + i];
-      if (noOpen) ++nStale;
-      // during the day: only on the value traded under the limit (valueUnder), at the order's size, as its take-profit
-      const double E = noOpen ? 0.0 : O > 0 && O <= r.limit ? O : dayEntry && O > 0 && Lo > 0 && Lo < r.limit && valueUnder(u, i, r.limit) >= o.capital ? r.limit : 0.0;
+      const auto bar = buyBar(u, i);
+      const double O = bar.O, C = d.Cf[u * N + i], Lo = bar.L;
+      // bought at the entry's price under the limit; entryday: else at the limit once the rest of the day reaches it, only on
+      // the value traded under it, at the order's size, as its take-profit
+      nStale += d.O[u * N + i] > 0 && !(O > 0);
+      const double E = !(O > 0) ? 0.0 : O <= r.limit ? O : dayEntry && Lo > 0 && Lo < r.limit && valueUnderBar(bar.H, Lo, bar.V, r.limit) >= o.capital ? r.limit : 0.0;
       if (E > 0 && E < O) ++tradeDayEntries;
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
         r.frac = fracOf(t, i);
-        if (E == O) r.frac = std::min(r.frac, auctionPart(u, i, amountAt(t)));  // bought in the auction: at most what it traded
+        if (E == O) r.frac = std::min(r.frac, entryPart(bar, amountAt(t) > 0 ? amountAt(t) : learnCap));  // as it goes in: at most what that bar traded
         r.trip = tripOf(t, i) * r.frac;
         free -= wNew;
         {  // under its bracket, fixed from the decision's close when the order is made (the very prices the bridge places):
           // sold at the first level touched, else at the close of its last session. A day that touched both counts the stop
           // (a daily bar does not say which came first). A stop the open is already through sells at the open (its slip).
-          const double Hi = d.H[u * N + i];
+          const double Hi = bar.H;
           const double tk = takeOf(t, i), sl = stopOf(t, i);
           if (sl > 0) tradeStops.push_back(100 * (1 - sl / E));
           if (d.sigma[t * N + i] > 0) {
@@ -1924,8 +1937,8 @@ int main(int argc, char** argv) {
           const std::size_t hz = holdOf(t, i);
           r.hold = hz;
           tradeHs.push_back(hz);
-          const bool late = E < O - 1e-12, Hi2 = d.H[u * N + i] > 0;
-          const bool tHit = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (Hi2 && d.H[u * N + i] >= tk && valueOver(u, i, tk) >= o.capital));
+          const bool late = E < O - 1e-12;
+          const bool tHit = tk > 0 && (late ? tk > E && C >= tk : O >= tk || (Hi >= tk && valueOverBar(Hi, Lo, bar.V, tk) >= o.capital));
           const bool sHit = sl > 0 && Lo > 0 && Lo <= sl;
           if (hz > 1 && !tHit && !sHit && C > 0) {
             day += (C / E - 1) * r.frac * r.w, dayCost += r.trip * r.w;
@@ -2095,10 +2108,10 @@ int main(int argc, char** argv) {
     return "median " + at(0.5) + " (10-90%: " + at(0.1) + " to " + at(0.9) + ")";
   };
   if (staleOpen)
-    std::printf("strategy:   orders not bought for want of a known open (the day's open exactly the previous close): %zu\n", nStale);
+    std::printf("strategy:   orders not bought for want of a known price as they went in: %zu\n", nStale);
   std::printf("strategy:   share-days left out as one share costs more than an order (%.0f): %zu\n", o.capital, nPricey);
   std::printf("strategy:   take-profits not counted for want of volume over them (the value traded over the level under the order's): %zu\n", nTakeThin);
-  std::printf("strategy:   each trade's own buy and bracket, learnt from its share's last %zu sessions in its own daily volatility (buy limit, auction or all day, take-profit and stop as one choice): buy limit %s vol from the close, %zu bought during the day at it; take-profit %s vol over the close, stop %s vol under (0: none); the stop under the price paid (%%) %s\n",
+  std::printf("strategy:   each trade's own buy and bracket, learnt from its share's last %zu sessions in its own daily volatility (buy limit, at its entry or all day, take-profit and stop as one choice): buy limit %s vol from the close, %zu bought during the day at it; take-profit %s vol over the close, stop %s vol under (0: none); the stop under the price paid (%%) %s\n",
                 tradeW, tradeEs.empty() ? "none" : bracketSpread(tradeEs).c_str(), tradeDayEntries, tradeAs.empty() ? "none" : bracketSpread(tradeAs).c_str(), tradeBs.empty() ? "none" : bracketSpread(tradeBs).c_str(), tradeStops.empty() ? "none" : bracketSpread(tradeStops).c_str());
   if (holding)
   {
@@ -2110,7 +2123,7 @@ int main(int argc, char** argv) {
                 holdN, nTakes, nStopsDay, learntH.empty() ? "none" : learntH.c_str());
   }
   else
-    std::printf("strategy:   intraday: every share bought in the opening auction and sold the same day (%s); nothing held overnight\n",
+    std::printf("strategy:   intraday: every share bought as the session's buys go in and sold the same day (%s); nothing held overnight\n",
                 (std::to_string(nTakes) + " at the take-profit, " + std::to_string(nStopsDay) + " at the stop-loss, the rest in the closing auction").c_str());
   {
     std::printf("strategy: nested Monte Carlo: %.0f resets on the real market, %zu futures of %zu sessions each (blocks of %zu real days from the %zu before); "
@@ -2194,7 +2207,7 @@ int main(int argc, char** argv) {
     for (const auto& x : final) {
       const auto& r = x.pr;
       const double fl = r[1] > 0 ? r[1] : 1;
-      std::printf("strategy:   %-12s P(net gain) %4.1f%% = P(fill) %5.1f%% (in the auction %5.1f%%) x P(net gain | fill) %5.1f%%; | fill: take-profit %5.1f%%, stop %5.1f%%, gain %5.1f%%, mean %+.2f%%; %0.f days\n",
+      std::printf("strategy:   %-12s P(net gain) %4.1f%% = P(fill) %5.1f%% (as it goes in %5.1f%%) x P(net gain | fill) %5.1f%%; | fill: take-profit %5.1f%%, stop %5.1f%%, gain %5.1f%%, mean %+.2f%%; %0.f days\n",
                   d.tickers[x.i].c_str(), 100 * finalP(x), r[0] > 0 ? 100 * r[1] / r[0] : 0.0, 100 * r[2] / fl, 100 * r[6] / fl, 100 * r[3] / fl, 100 * r[4] / fl,
                   100 * r[5] / fl, 100 * r[7] / fl, r[0]);
     }

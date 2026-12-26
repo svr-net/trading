@@ -74,6 +74,46 @@ inline std::string folderOf(const std::string& root, const std::string& market, 
   return "";
 }
 
+// The minute (its exchange's own time) a share's evening buys go in: 5 minutes after its opening auction is over (the
+// ASX's: staggered, over by 10:10), at the start of a 5-minute bar. The opening print itself trades too little to
+// fill an order, so nothing is learnt, tested or bought at it.
+inline int entryMinute(const std::string& exchange) {
+  static const std::map<std::string, int> opened{{"LSE", 480}, {"LIS", 480}, {"NYSE", 570}, {"NASDAQ", 570}, {"AMEX", 570}, {"ARCA", 570}, {"BATS", 570}, {"ASX", 610}};
+  const auto it = opened.find(exchange);
+  return (it == opened.end() ? 540 : it->second) + 5;
+}
+
+// The market's: its main exchange's, when the bridge places its buys.
+inline int entryOf(const std::string& market) { return entryMinute(market == "UK" ? "LSE" : market == "US" ? "NYSE" : market == "APAC" ? "ASX" : ""); }
+constexpr int kEntryBar = 5;  // a buy fills in its first bar, these minutes
+
+// A session from the minute `cut` on: the price then (the last bar's before it), its first bar's open, the high and low
+// after it and which came first, the part of the session's volume after it, and the value its first bar traded (0 when
+// no bar starts at `cut`: nothing traded as an order went in). Not ok: no bars after it. price 0: none before it.
+struct Rest {
+  bool ok = false;
+  double price = 0, open = 0, high = 0, low = 0, part = 0, first = 0;
+  int order = 0;  // 1 the high first, -1 the low, 0 both in one bar
+};
+inline Rest rest(const std::vector<Bar>& v, int cut) {
+  Rest r;
+  const auto at = std::find_if(v.begin(), v.end(), [&](const Bar& b) { return b.minute >= cut; });
+  if (at == v.end()) return r;
+  auto hi = at, lo = at;
+  double before = 0, after = 0;
+  for (auto b = v.begin(); b != at; ++b) before += b->v;
+  for (auto b = at; b != v.end(); ++b) {
+    if (b->h > hi->h) hi = b;
+    if (b->l < lo->l) lo = b;
+    after += b->v;
+  }
+  r.price = at == v.begin() ? 0 : std::prev(at)->c, r.open = at->o, r.high = hi->h, r.low = lo->l, r.order = hi < lo ? 1 : lo < hi ? -1 : 0;
+  r.part = before + after > 0 ? after / (before + after) : double(v.end() - at) / double(v.size());
+  r.first = at->minute == cut ? at->v * (at->h + at->l + at->c) / 3 : 0;
+  r.ok = r.open > 0 && r.low > 0;
+  return r;
+}
+
 // The outliers' fence of a sample (Tukey's: its upper quartile and one and a half times its spread between quartiles
 // over it): a value over it is an outlier among the rest.
 inline double fence(std::vector<double> v) {

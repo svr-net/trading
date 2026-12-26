@@ -18,17 +18,14 @@
 // the evening run's, without --csv), that evening's network (the books' <date>.net) and the learn cache; every
 // MINUTES (5) the session so far is added and the engine decides again.
 //
-// The simulated IBKR fills as the exchange does, on the bars it has, never more than a bar traded: an auction buy at
-// the session's opening price when its limit is at or over it, at most the opening bar's volume (a thin share's opening
-// print is often a few shares at the day's extreme: an order of thousands does not fill there); a limit order through
-// the session at a bar's open when the bar opens through it (at most the bar's volume), else at its limit on the shares
+// The simulated IBKR fills as the exchange does, on the bars it has, never more than a bar traded: a limit buy, from the
+// minute it is placed (opening::entryOf: 5 minutes after the open), at a bar's open when the bar opens through it (at most the bar's volume), else at its limit on the shares
 // the bar traded beyond it (the bar's volume spread evenly over its range: a bar that only touches the limit fills
 // nothing, the order resting behind the queue); a stop on the first bar that trades at or under it (at its level, or at the bar's open when the open is under
 // it); a market order at the next bar's open; at the close, at the session's last price. A bracket's legs work once
 // their buy has filled, one filling cancels the other. A share with no bars that session trades nothing.
-// --participation: an order takes at most that part of a bar's volume (its auction's, or what traded beyond its limit):
-// an order as large as the whole opening print would set the price itself, not trade at it (the UK's auction buys
-// took half of their opening bar at the median, the larger orders all of it). Costs: each
+// --participation: an order takes at most that part of a bar's volume (or of what traded beyond its limit):
+// an order as large as the whole bar would set the price itself, not trade at it. Costs: each
 // order's own round trip from its book (IBKR's commission, the spread, stamp duty), half on each side.
 #include <algorithm>
 #include <chrono>
@@ -195,10 +192,6 @@ class Sim : public bridge::Broker {
       if (endOf(b) <= now()) r.push_back({b.o, b.h, b.l, b.c});
     return r;
   }
-  double openToday(const bridge::Share& s) override {
-    const auto& v = session(s.symbol);
-    return !v.empty() && endOf(v.front()) <= now() ? v.front().o : NAN;
-  }
 
   // The session's last price (the close's sales), the end of day: day orders cancelled, the day's fills kept.
   double last(const std::string& sym) {
@@ -300,7 +293,7 @@ class Sim : public bridge::Broker {
         for (auto& tp : trades) {
           T& t = *tp;
           if (t.share.symbol != sym || !live(t) || !active(t) || t.placedAt > start) continue;
-          if (t.order.tif == "GTD" && !t.order.goodTill.empty() && k > 0) {  // an auction order: the opening auction only
+          if (t.order.tif == "GTD" && t.order.goodTill <= bridge::utcStamp(std::chrono::sys_seconds(seconds(start)))) {
             t.status = "Cancelled";
             continue;
           }
@@ -446,6 +439,8 @@ int main(int argc, char** argv) {
     }
     if (!rescanArgs.empty()) prepare(d, days[x - 1]);
     std::size_t before = sim.fillList.size();
+    const int entry = opening::entryOf(market);
+    for (int m = open + 5; m < entry; m += 5) run("protect", ojson(), m);
     {  // the book's money, as the scan gives it the bridge (its budget): no buy beyond it
       ojson b = bk->second;
       b["budget"] = {{"total", total}};
@@ -458,9 +453,9 @@ int main(int argc, char** argv) {
             const auto w = opening::of(*s, d, openingSessions);
             if (w.until >= 0) o["openUntil"] = opening::hhmm(w.until), o["openDrop"] = w.drop;
           }
-      run("place", b, open - 15);
+      run("place", b, entry);
     }
-    for (int m = open + 5; m < open + len - 10; m += 5) run("protect", ojson(), m);
+    for (int m = entry + 5; m < open + len - 10; m += 5) run("protect", ojson(), m);
     run("close", ojson(), open + len - 10);
     setClock(open + len);  // the session's last bars: the close step's sales at market (and day limits) fill on them
     sim.closeSession();

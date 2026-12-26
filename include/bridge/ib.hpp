@@ -93,7 +93,6 @@ class Ib : public Broker {
   // IBKR's delayed data is 15 to 20 minutes behind (the exchanges' rules): the longest unless IBKR says the share's
   // data is real time (no subscription: no answer at all, taken as delayed).
   int dataDelayMinutes(const Share& s) override;
-  double openToday(const Share& s) override;
   std::vector<std::map<std::string, double>> quotes(const std::vector<Share>& shares) override;
   // IBKR's clock (its servers' time, seconds since 1970), or 0 when it does not answer within `seconds`.
   long long serverTime(int seconds);

@@ -940,7 +940,7 @@ std::pair<std::uintmax_t, std::size_t> pruneChecks(const fs::path& dir, const st
 
 // A market's learnt settings (its live.learn: {"dayentry": [0, 1], "learnsize": [1024, 2048, 4096]}): every combination of
 // their values, each its label ("dayentry=0,learnsize=2048") and its --param overrides (after the live params, so
-// they win); no learn: one, the live params alone. Not auctionpart (the fills every combination is judged by), at
+// they win); no learn: one, the live params alone. Not entrypart (the fills every combination is judged by), at
 // most 8 combinations (each a budget run and a replay every scan).
 struct Variant {
   std::string label;              // its settings, said (none: the live params alone)
@@ -952,7 +952,7 @@ std::vector<Variant> learnVariants(const ojson& live, const std::string& market)
   if (!live.contains("learn")) return variants;
   if (!live["learn"].is_object()) die(market + ": bad learn");
   for (auto it = live["learn"].begin(); it != live["learn"].end(); ++it) {
-    if (!std::regex_match(it.key(), std::regex("^[a-z][a-z0-9_]{0,30}$")) || it.key() == "auctionpart" || !it.value().is_array() || it.value().empty()) die(market + ": bad learn");
+    if (!std::regex_match(it.key(), std::regex("^[a-z][a-z0-9_]{0,30}$")) || it.key() == "entrypart" || !it.value().is_array() || it.value().empty()) die(market + ": bad learn");
     std::vector<Variant> next;
     for (const auto& v : variants)
       for (const auto& x : it.value()) {
@@ -1002,9 +1002,9 @@ int cmdRun(const std::vector<std::string>& args) {
       engine.push_back("--param"), engine.push_back(it.key() + "=" + g(it.value().get<double>()));
       params += (params.empty() ? "" : " ") + it.key() + "=" + g(it.value().get<double>());
     }
-  // the replay's fills at most the part of a bar the engine learns an auction buy takes (auctionpart): judged on the
-  // same market it learnt on, not on whole opening prints it could not have bought
-  const double replayPart = s.contains("params") && s["params"].contains("auctionpart") && s["params"]["auctionpart"].is_number() ? s["params"]["auctionpart"].get<double>() : 1.0;
+  // the replay's fills at most the part of a bar the engine learns a buy takes as it goes in (entrypart): judged on the
+  // same market it learnt on, not on whole bars it could not have bought
+  const double replayPart = s.contains("params") && s["params"].contains("entrypart") && s["params"]["entrypart"].is_number() ? s["params"]["entrypart"].get<double>() : 1.0;
   const std::string describe = std::string("the model") + (params.empty() ? "" : " (" + params + ")") + (s.contains("backend") ? " on " + s["backend"].get<std::string>() : "");
   std::map<std::string, std::string> senv;
   if (s.contains("env"))
@@ -1017,7 +1017,7 @@ int cmdRun(const std::vector<std::string>& args) {
   // live.learn: the settings a market learns for itself, each with its candidate values ({"dayentry": [0, 1], "learnsize":
   // [1024, 2048, 4096]}): every combination run (a budget run each, replayed as the others) and chosen walk-forward with the number
   // of trades, each day the one whose year before was best (its replay's shrunk mean), the live book the chosen one's. So
-  // every market has its own settings, chosen again every scan on its own record. Not auctionpart: the replay's fills
+  // every market has its own settings, chosen again every scan on its own record. Not entrypart: the replay's fills
   // (the yardstick every combination is judged by) stay the live params'.
   const std::vector<Variant> variants = learnVariants(s, market);
   fs::create_directories("report");
@@ -2111,94 +2111,72 @@ int cmdLead(const std::vector<std::string>& a) {
   return 0;
 }
 
-// The daily bars' real paths, from the share's 5-minute bars in INTRADAY (<EXCHANGE>/<SYMBOL>/<yyyy-mm>.json; the
-// ticker's own exchange, else the market's), two columns added to each day of STOCKS (date,ticker,open,high,low,close,
-// volume): lowfirst, whether its low came before its high (1 low first, 0 high first, empty where not known: no bars,
-// or both in one 5-minute bar), so the engine takes a day that reached a stop and a take-profit in their real order;
-// val5, the value traded in the session's first 5 minutes (the opening auction with them: volume times typical price,
-// empty where not known), the most an opening buy could have filled. STOCKS rewritten in place.
+// What the daily bars do not say, from the share's 5-minute bars in INTRADAY (<EXCHANGE>/<SYMBOL>/<yyyy-mm>.json), as
+// columns added to each day of STOCKS (date,ticker,open,high,low,close,volume), empty where not known:
+//   lowfirst     whether its low came before its high (1 low first, 0 high first), so the engine takes a day that
+//                reached a stop and a take-profit in their real order
+//   entry...     the session from the minute its buys go in (opening::entryMinute): the price then, the high, low and
+//                volume after it, which came first (as lowfirst), and the value its first 5-minute bar traded, the most
+//                a buy could have filled. In the day's own prices: over the session's first bar's open, times the day's
+//                open (a share split since its bars were fetched has its daily bars in the new units).
+// STOCKS rewritten in place.
 //   lowfirst STOCKS INTRADAY MARKET
 int cmdLowFirst(const std::vector<std::string>& a) {
   if (a.size() < 4) die("lowfirst STOCKS INTRADAY MARKET");
-  const std::string path = a[1], ix = a[2], market = a[3];
-  const std::map<std::string, std::vector<std::string>> exchanges{
-      {"UK", {"LSE"}}, {"EU", {"AMS", "PAR", "BRU"}}, {"US", {"NASDAQ", "NYSE"}}, {"APAC", {"ASX", "SGX"}}, {"INDEX", {"FRA", "INDEX", "EUREX"}}};
-  const std::vector<std::string> mine = exchanges.count(market) ? exchanges.at(market) : std::vector<std::string>{};
-  std::istringstream in(readFile(path));
-  std::string header;
-  std::getline(in, header);
-  if (!header.empty() && header.back() == '\r') header.pop_back();
-  // the columns from lowfirst on there already (from an earlier run): dropped and made again
-  const std::size_t keep = header.find(",lowfirst") == std::string::npos ? std::string::npos : std::size_t(std::count(header.begin(), header.begin() + long(header.find(",lowfirst")), ',') + 1);
-  // a share's months (its folder found once), each month's days: the bar index of its low and of its high
-  std::map<std::string, fs::path> dirOf;
-  // (symbol, yyyy-mm) -> date -> {lowfirst (-1 unknown), the first 5-minute bar's value traded (0 unknown)}
-  std::map<std::pair<std::string, std::string>, std::map<std::string, std::pair<int, double>>> monthOf;
-  const auto folder = [&](const std::string& ticker) -> fs::path {
-    if (const auto it = dirOf.find(ticker); it != dirOf.end()) return it->second;
-    std::string sym = ticker.substr(ticker.find(':') == std::string::npos ? 0 : ticker.find(':') + 1);
-    std::replace(sym.begin(), sym.end(), ' ', '.');
-    std::vector<std::string> tries;
-    if (ticker.find(':') != std::string::npos) tries.push_back(ticker.substr(0, ticker.find(':')));
-    for (const auto& e : mine) tries.push_back(e);
-    fs::path got;
-    for (const auto& e : tries)
-      if (fs::exists(fs::path(ix) / e / sym)) {
-        got = fs::path(ix) / e / sym;
-        break;
-      }
-    return dirOf[ticker] = got;
+  const std::string path = a[1], root = a[2], market = a[3];
+  const auto cells = [](const std::string& l) {
+    std::vector<std::string> v;
+    std::istringstream in(l);
+    for (std::string c; std::getline(in, c, ',');) v.push_back(c);
+    return v;
   };
-  std::string out = (keep != std::string::npos ? header.substr(0, header.find(",lowfirst")) : header) + ",lowfirst,val5\n";
-  std::size_t rows = 0, known = 0;
-  for (std::string l; std::getline(in, l);) {
+  std::istringstream in(readFile(path));
+  std::string l;
+  std::getline(in, l);
+  std::vector<std::vector<std::string>> rows;            // each day's first 7 cells (an earlier run's columns dropped)
+  std::map<std::string, std::vector<std::size_t>> of;    // each share's rows: its bars read once, and let go after them
+  while (std::getline(in, l)) {
     if (!l.empty() && l.back() == '\r') l.pop_back();
-    if (l.empty()) continue;
-    if (keep != std::string::npos) {  // the row's first `keep` fields
-      std::size_t at = 0;
-      for (std::size_t k = 0; k < keep && at != std::string::npos; ++k) at = l.find(',', at + (k ? 1 : 0));
-      if (at != std::string::npos) l.resize(at);
-    }
-    ++rows;
-    const auto c1 = l.find(','), c2 = l.find(',', c1 + 1);
-    std::string lf, v5;
-    if (c1 != std::string::npos && c2 != std::string::npos) {
-      const std::string date = l.substr(0, std::min<std::size_t>(10, c1)), ticker = l.substr(c1 + 1, c2 - c1 - 1);
-      const fs::path dir = folder(ticker);
-      if (!dir.empty() && date.size() >= 7) {
-        auto& m = monthOf[{dir.string(), date.substr(0, 7)}];
-        if (m.empty()) {
-          m[""] = {-1, 0.0};  // read once
-          ojson j;
-          if (tryOJson((dir / (date.substr(0, 7) + ".json")).string(), j) && j.contains("days") && j["days"].is_object())
-            for (auto& [day, bars] : j["days"].items()) {
-              int lo = -1, hi = -1;
-              double L = 1e300, H = -1e300;
-              int k = 0;
-              std::vector<std::pair<std::string, std::array<double, 4>>> v;  // high, low, close, volume
-              for (const auto& b : bars)
-                if (b.is_array() && b.size() >= 4 && b[1].is_number() && b[2].is_number() && b[3].is_number())
-                  v.push_back({b[0].get<std::string>(), {b[1].get<double>(), b[2].get<double>(), b[3].get<double>(), b.size() > 5 && b[5].is_number() ? b[5].get<double>() : 0.0}});
-              std::sort(v.begin(), v.end());
-              for (const auto& [tm, hlc] : v) {
-                if (hlc[0] > H) H = hlc[0], hi = k;
-                if (hlc[1] < L) L = hlc[1], lo = k;
-                ++k;
-              }
-              const double val = v.empty() ? 0.0 : v[0].second[3] * (v[0].second[0] + v[0].second[1] + v[0].second[2]) / 3;
-              m[day] = {lo < 0 || hi < 0 || lo == hi ? -1 : lo < hi ? 1 : 0, val};
-            }
-        }
-        if (const auto it = m.find(date); it != m.end()) {
-          if (it->second.first >= 0) lf = std::to_string(it->second.first), ++known;
-          if (it->second.second > 0) v5 = f("%.6g", it->second.second);
-        }
+    auto c = cells(l);
+    if (c.size() < 7) continue;
+    c.resize(7), of[c[1]].push_back(rows.size()), rows.push_back(std::move(c));
+  }
+  std::vector<std::string> added(rows.size(), ",,,,,,,");
+  std::size_t ordered = 0, entries = 0;
+  for (const auto& [ticker, mine] : of) {
+    const std::string dir = opening::folderOf(root, market, ticker);
+    if (dir.empty()) continue;
+    const int cut = opening::entryMinute(fs::path(dir).parent_path().filename().string());
+    const auto days = opening::loadBars(dir);
+    for (const std::size_t k : mine) {
+      const auto d = days.find(rows[k][0].substr(0, 10));
+      if (d == days.end() || d->second.empty()) continue;
+      const auto& v = d->second;
+      const auto [lo, hi] = std::pair{std::min_element(v.begin(), v.end(), [](const auto& x, const auto& y) { return x.l < y.l; }),
+                                      std::max_element(v.begin(), v.end(), [](const auto& x, const auto& y) { return x.h < y.h; })};
+      std::string s = "," + std::string(lo < hi ? "1" : hi < lo ? "0" : "");
+      ordered += lo != hi;
+      const auto r = opening::rest(v, cut);
+      const double u = v[0].o > 0 ? std::atof(rows[k][2].c_str()) / v[0].o : 0;
+      if (r.ok && u > 0) {
+        s += "," + f("%.8g", r.open * u) + "," + f("%.8g", r.high * u) + "," + f("%.8g", r.low * u) + "," + f("%.8g", r.part * std::atof(rows[k][6].c_str())) + "," +
+             (r.order > 0 ? "0" : r.order < 0 ? "1" : "") + "," + f("%.6g", r.first);
+        ++entries;
+      } else {
+        s += ",,,,,,";
       }
+      added[k] = s;
     }
-    out += l + "," + lf + "," + v5 + "\n";
+  }
+  std::string out = "date,ticker,open,high,low,close,volume,lowfirst,entry,entryhigh,entrylow,entryvolume,entryfirst,entryvalue\n";
+  for (std::size_t k = 0; k < rows.size(); ++k) {
+    for (std::size_t c = 0; c < 7; ++c) out += (c ? "," : "") + rows[k][c];
+    out += added[k] + "\n";
   }
   writeFile(path, out);
-  std::printf("lowfirst %s: %zu of %zu days with their real order from the 5-minute bars (%.0f%%)\n", market.c_str(), known, rows, rows ? 100.0 * double(known) / double(rows) : 0.0);
+  const double n = double(std::max<std::size_t>(1, rows.size()));
+  std::printf("lowfirst %s: of %zu days, %zu with their real order (%.0f%%) and %zu with the price their buys go in at (%.0f%%), from the 5-minute bars\n", market.c_str(), rows.size(),
+              ordered, 100 * double(ordered) / n, entries, 100 * double(entries) / n);
   return 0;
 }
 
@@ -2244,6 +2222,21 @@ int cmdTest() {
     cmdLead({"lead", dir.string(), (dir / "lead.csv").string()});
     check(readFile((dir / "lead.csv").string()) == "date,move\n2026-12-01," + g(std::log1p(0.02)) + "\n",
           "the lead's moves: not the mean move of the shares it counts, or a jump, a thin session or a twice-counted bar in it");
+    fs::remove_all(dir);
+  }
+  {  // a session from its entry: the UK's 08:05 bar's open, the high, low and volume from it on, in the daily bar's own
+     // units (a 2 for 1 split since: half the 5-minute bars'); no trade at 08:05: a price, nothing filled; no bars: empty
+    const fs::path dir = fs::temp_directory_path() / ("ofm-entry-test-" + std::to_string(::getpid()));
+    fs::create_directories(dir / "LSE" / "AAA");
+    writeFile((dir / "LSE" / "AAA" / "2026-12.json").string(),
+              R"({"days":{"2026-12-01":[["08:00",12,10,11,10,50],["08:05",11,9,10,11,30],["08:10",13,10,12,10,20]],"2026-12-02":[["08:00",10,10,10,10,60],["08:10",12,8,9,9,40]]}})");
+    const std::string daily = "date,ticker,open,high,low,close,volume\n2026-12-01,AAA,5,6.5,4.5,6,1000\n2026-12-02,AAA,10,12,8,9,100\n2026-12-03,AAA,9,9,9,9,1\n";
+    writeFile((dir / "s.csv").string(), daily);
+    cmdLowFirst({"lowfirst", (dir / "s.csv").string(), dir.string(), "UK"});
+    check(readFile((dir / "s.csv").string()) ==
+              "date,ticker,open,high,low,close,volume,lowfirst,entry,entryhigh,entrylow,entryvolume,entryfirst,entryvalue\n"
+              "2026-12-01,AAA,5,6.5,4.5,6,1000,1,5.5,6.5,4.5,500,1,300\n2026-12-02,AAA,10,12,8,9,100,,9,12,8,40,,0\n2026-12-03,AAA,9,9,9,9,1,,,,,,,\n",
+          "a session from its entry: not its price, range, volume, order or first bar's value: " + readFile((dir / "s.csv").string()));
     fs::remove_all(dir);
   }
   {  // the checks' daily bars a month a file in the store and back: the bridge's file the scan's byte for byte

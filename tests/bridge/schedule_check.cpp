@@ -81,17 +81,17 @@ int main() {
   auto0.holdBook = true;
   // a Wednesday in London (winter)
   const Day uk = walk("UK", "2026-12-02", auto0);
-  expect(uk.first("leftovers", "UK") == "07:15" && uk.count("leftovers") == 1, "UK: the leftovers 30 minutes before the placing (" + uk.first("leftovers", "UK") + ")");
-  expect(uk.first("place", "UK") == "07:45" && uk.first("hold-place", "UK") == "07:45" && uk.count("hold-place") == 1,
-         "UK: the day's orders checked at 07:45, the multi-day book placed once right after (" + uk.first("hold-place", "UK") + ")");
-  expect(uk.count("hold-protect") >= 100 && uk.count("hold-protect") <= 104, "UK: the book protected every 5 minutes from the placing to the close (" + std::to_string(uk.count("hold-protect")) + " times)");
+  expect(uk.first("leftovers", "UK") == "07:35" && uk.count("leftovers") == 1, "UK: the leftovers 30 minutes before the placing (" + uk.first("leftovers", "UK") + ")");
+  expect(uk.first("place", "UK") == "08:05" && uk.first("hold-place", "UK") == "08:05" && uk.count("hold-place") == 1,
+         "UK: the day's orders checked at 08:05, the multi-day book placed once right after (" + uk.first("hold-place", "UK") + ")");
+  expect(uk.count("hold-protect") >= 100 && uk.count("hold-protect") <= 104, "UK: the book protected every 5 minutes from before the open to the close (" + std::to_string(uk.count("hold-protect")) + " times)");
   expect(uk.first("close", "UK") == "16:20" && uk.first("hold-close", "UK") == "16:20" && uk.count("close") == 1 && uk.count("hold-record") == 0,
          "UK: the close and the book's close at 16:20, once; no catch-up");
   expect(uk.first("flat", "UK") == "16:50" && uk.first("report", "UK") == "16:45" && uk.first("bars", "UK") == "17:00" && uk.first("intraday", "UK") == "17:15",
          "UK: the report 16:45, the daily bars 17:00, the 5-minute bars 17:15, the flat check 16:50");
   // New York (the same day: its own clock)
   const Day us = walk("US", "2026-12-02", auto0);
-  expect(us.first("place", "US") == "09:20" && us.first("close", "US") == "15:40", "US: New York's own times (place 09:20, close 15:40)");
+  expect(us.first("place", "US") == "09:35" && us.first("close", "US") == "15:40", "US: New York's own times (place 09:35, close 15:40)");
   // a Saturday: only the weekly bars; a Sunday: nothing
   const Day sat = walk("UK", "2026-12-05", auto0), sun = walk("UK", "2026-12-06", auto0);
   expect(sat.first("bars", "UK") == "06:00" && sat.starts.size() == 1 && sun.starts.empty(), "Saturday: the weekly bars at 06:00 only; Sunday: nothing");
@@ -108,7 +108,7 @@ int main() {
          "the book's close failing: tried 3 times, caught up at 16:30 by hold-record");
   // the leftovers failing: the placing still follows once they were tried (not done, not running)
   const Day lf = walk("UK", "2026-12-02", auto0, {"leftovers"});
-  expect(lf.count("leftovers") == 3 && lf.first("place", "UK") == "07:45", "the leftovers failing: tried 3 times, 5 minutes apart; the placing not held back");
+  expect(lf.count("leftovers") == 3 && lf.first("place", "UK") == "08:05", "the leftovers failing: tried 3 times, 5 minutes apart; the placing not held back");
   // buying off: no placing, the book still protected and closed
   sch::World off = auto0;
   off.buysOn = false;
@@ -138,14 +138,14 @@ int main() {
              ed.first("report", "US") == "13:10" && ed.first("bars", "US") == "13:25" && ed.first("intraday", "US") == "13:40",
          "an early close: the close and the book's close at 12:40, the flat check and the report 13:10, the daily bars 13:25, the 5-minute bars 13:40 (" +
              ed.first("close", "US") + ", " + ed.first("flat", "US") + ", " + ed.first("bars", "US") + ")");
-  expect(ed.first("hold-protect", "US") == "09:20" && ed.last("hold-protect", "US") == "12:35" && ed.first("place", "US") == "09:20",
-         "an early close: the book placed at 09:20 and protected every 5 minutes until the close's step, none after it (the last " + ed.last("hold-protect", "US") + ")");
+  expect(ed.first("hold-protect", "US") == "09:15" && ed.last("hold-protect", "US") == "12:36" && ed.first("place", "US") == "09:35",
+         "an early close: the book placed at 09:35, protected from 09:15 every 5 minutes until the close's step, none after it (the last " + ed.last("hold-protect", "US") + ")");
   // London's half day (31 Dec: the closing process from 12:30): the close at 12:20, the report at 12:45
   sch::World half = auto0;
   half.closesAt = cal::earlyClose("UK", "2026-12-31");
   const Day hf = walk("UK", "2026-12-31", half);
-  expect(half.closesAt == "12:30" && hf.first("close", "UK") == "12:20" && hf.last("hold-protect", "UK") == "12:15" && hf.first("report", "UK") == "12:45",
-         "London's half day: the close at 12:20, the book protected until 12:15, the report at 12:45 (" + hf.first("close", "UK") + ", " +
+  expect(half.closesAt == "12:30" && hf.first("close", "UK") == "12:20" && hf.last("hold-protect", "UK") == "12:16" && hf.first("report", "UK") == "12:45",
+         "London's half day: the close at 12:20, the book protected until 12:16, the report at 12:45 (" + hf.first("close", "UK") + ", " +
              hf.last("hold-protect", "UK") + ", " + hf.first("report", "UK") + ")");
   {  // the exchanges' calendars, as each published them
     const auto days = [](const std::string& m, std::initializer_list<const char*> ds) {
