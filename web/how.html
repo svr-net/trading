@@ -198,16 +198,16 @@
   <section class="card how-split" id="money" aria-labelledby="money-title">
     <div>
       <div class="card-head"><h2 id="money-title">How the money is split</h2></div>
-      <p>The account's money is shared between the markets, and each market's share sets its order sizes. Normally a market gets money only when its own replayed record shows an edge. On the paper account two overrides apply:</p>
-      <p>The UK is funded on its record whatever the rule. EU, US, APAC and INDEX each get a fixed 10% share, so their trades run on paper and build a real record.</p>
-      <p class="muted small">The UK's share moves with its record, so it is drawn here without a fixed size.</p>
+      <p>The account's money is shared between the markets, and each market's share sets its order sizes. The shares are learnt again at every scan, from each market's own daily results after costs.</p>
+      <p>On the paper account every market keeps at least 5%, so its trades keep building a real record. It gets more only while its results show an edge that is still gaining, and at most 50%. Money no market has earned stays in cash.</p>
+      <p class="muted small">The bars show each share's range, the same for every market.</p>
     </div>
     <div class="how-money">
-      <div><b>UK</b><span class="track"><i style="width:100%"></i></span><span class="muted small">by its record (always funded)</span></div>
-      <div><b>EU</b><span class="track"><i style="width:10%"></i></span><span class="muted small">10%</span></div>
-      <div><b>US</b><span class="track"><i style="width:10%"></i></span><span class="muted small">10%</span></div>
-      <div><b>APAC</b><span class="track"><i style="width:10%"></i></span><span class="muted small">10%</span></div>
-      <div><b>INDEX</b><span class="track"><i style="width:10%"></i></span><span class="muted small">10%</span></div>
+      <div><b>UK</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
+      <div><b>EU</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
+      <div><b>US</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
+      <div><b>APAC</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
+      <div><b>INDEX</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
     </div>
   </section>
 

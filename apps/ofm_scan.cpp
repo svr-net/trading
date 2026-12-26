@@ -63,8 +63,8 @@ const std::size_t SPLIT_WINDOW = 250;  // the split's memory: a year of after-co
                                        // a Sharpe from 20 days is noise, and a weak month shut out the one market with an edge)
 const double HALF_LIFE = 60;           // a day this many sessions old counts half as much as the last
 // The split's filter state a book carries counts only from a scan that stamped it with this (the books before it were
-// the old engine's: their split learnt from its records, no start for the fixed engine's).
-const int SPLIT_STATE = 2;
+// the old engine's, or 26 Dec's, the UK's share funded whatever its record: no start for a split learnt on every market's).
+const int SPLIT_STATE = 3;
 // the least share of the account's money a split gives a market: under it none (the bridge's and the page's rule too)
 const double SPLIT_FLOOR = 1e-6;
 const std::map<std::string, std::string> CURRENCY{{"UK", "GBP"}, {"EU", "EUR"}, {"US", "USD"}, {"APAC", "AUD"}, {"INDEX", "EUR"}, {"FOREX", "USD"}};
@@ -466,25 +466,12 @@ Record recordOf(const ojson& r) {
   return out;
 }
 
-// fund (the account's): a market's funding apart from the edge rule (fund_t): "always", money on its record whatever the
-// rule; "never", none (its record left out of the split, the others' shares as if it were not there); a number, that fixed
-// share of the account's limit, outside the learnt split (fixedShareOf). Not listed: the rule.
-std::string fundingOf(const ojson& acc, const std::string& m) {
-  if (!acc.contains("fund") || !acc["fund"].is_object() || !acc["fund"].contains(m) || !acc["fund"][m].is_string()) return "";
-  return acc["fund"][m].get<std::string>();
-}
-// A market's fixed share (fund's number, 0 to 1), whatever its record; < 0: none, its money learnt.
-double fixedShareOf(const ojson& acc, const std::string& m) {
-  if (!acc.contains("fund") || !acc["fund"].is_object() || !acc["fund"].contains(m) || !acc["fund"][m].is_number()) return -1.0;
-  return std::clamp(acc["fund"][m].get<double>(), 0.0, 1.0);
-}
-
-// fund_t (the account's): a market gets money only while its own record shows an edge, judged on its realised trades
-// alone (a day with none, nothing proposed or nothing filled, is no evidence): those days' mean result at least fund_t
-// standard errors over nothing (t = mean / sd * sqrt(days), 60 days at least) and still gaining, its cumulative growth over
-// its last 120 such days above nothing (an edge that has gone: the US, 18 Dec, replayed +22% a year, +61% to June, -7%
-// since). One that does not is left out of the split as one not funded. No fund_t: every market's record counts. The
-// reason, said: t, the days, the cumulative growth and the recent one.
+// fund_t (the account's): a market gets more than its floor (paper_floor) only while its own record shows an edge, judged
+// on its realised trades alone (a day with none, nothing proposed or nothing filled, is no evidence): those days' mean
+// result at least fund_t standard errors over nothing (t = mean / sd * sqrt(days), 60 days at least) and still gaining,
+// its cumulative growth over its last 120 such days above nothing (an edge that has gone: the US, 18 Dec, replayed +22% a
+// year, +61% to June, -7% since). No fund_t: every market's record counts. The reason, said: t, the days, the cumulative
+// growth and the recent one.
 bool edgeShown(const Record& r, double tMin, std::string* why = nullptr) {
   std::vector<double> v;
   for (const auto& [d, x] : r)
@@ -671,35 +658,19 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
   std::string moved, splitRule, splitEdges;
   const auto pub = publishedBudgets(config);
   std::map<std::string, Record> recs;
-  std::map<std::string, double> held;
-  std::map<std::string, double> fixed;  // fund's numbers: the shares the account fixes, outside the learnt split
-  double fixedSum = 0;
-  for (auto it = config["markets"].begin(); it != config["markets"].end(); ++it)
-    if (const double v = fixedShareOf(acc, it.key()); v >= 0) fixed[it.key()] = v, fixedSum += v;
   const bool byEdge = acc.contains("fund_t") && acc["fund_t"].is_number();
   std::string edges;  // fund_t: each market's case, said
-  const auto edgeOk = [&](const std::string& m, const Record& r) {  // true: its record in the learnt split
-    if (!byEdge && !fixed.count(m)) return true;
+  const auto evidence = [&](const std::string& m, const Record& r) {  // the record the split learns from: none without an edge (the floor alone)
+    if (!byEdge) return r;
     std::string why;
-    const bool shown = byEdge && edgeShown(r, acc["fund_t"].get<double>(), &why), always = fundingOf(acc, m) == "always";
-    if (always && !shown) why += "; the account funds it always";
-    if (fixed.count(m)) why += (why.empty() ? "" : "; ") + f("the account funds it at a fixed %.0f%%", 100 * fixed.at(m));
-    edges += std::string(edges.empty() ? "" : "; ") + m + (shown || always || fixed.count(m) ? " funded (" : " not funded (") + why + ")";
-    return (shown || always) && !fixed.count(m);
+    const bool shown = edgeShown(r, acc["fund_t"].get<double>(), &why);
+    edges += std::string(edges.empty() ? "" : "; ") + m + (shown ? " an edge (" : " the floor alone (") + why + ")";
+    return shown ? r : Record{};
   };
-  for (const auto& [m, bb] : pub) {
-    if (m == market || !fresh(bb) || fundingOf(acc, m) == "never") continue;
-    if (bb.contains("record") && bb["record"].is_object() && !bb["record"].empty()) {
-      if (Record r = recordOf(bb["record"]); edgeOk(m, r)) recs[m] = r;
-    } else if (!fixed.count(m)) {
-      held[m] = bb.value("share", 0.0);
-    }
-  }
-  if (fundingOf(acc, market) != "never" && edgeOk(market, record)) recs[market] = record;  // a market not funded: no share (its record still published)
+  for (const auto& [m, bb] : pub)
+    if (m != market && fresh(bb)) recs[m] = evidence(m, recordOf(bb.value("record", ojson::object())));
+  recs[market] = evidence(market, record);
   if (!edges.empty()) splitEdges = edges;
-  double room = 1.0;
-  for (const auto& [m, v] : held) room -= v;
-  room = std::max(0.0, room);
   floor_ = paper ? acc.value("paper_floor", 0.05) : 0.0;
   std::map<std::string, double> floors;  // paper_floors: a market's own floor on paper ({"US": 0.3, "UK": 0.1})
   if (paper && acc.contains("paper_floors") && acc["paper_floors"].is_object())
@@ -709,7 +680,6 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
   {  // the split moved from the newest published one (its filter's state) toward this scan's by this scan's evidence
     const auto noise = splitNoise(recs, cap, floor_, &floors, ls.w);
     filterState = priorSplit(config);
-    for (const auto& [m, v] : fixed) filterState.erase(m);  // a fixed share carries no learnt state
     const bool had = !filterState.empty();
     const auto w = filterSplit(ls.w, noise, filterState);
     std::string each;
@@ -717,16 +687,7 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
       each += std::string(each.empty() ? "" : ", ") + m + " " + f("%.1f%%", 100 * v) + " (this scan's " + f("%.1f%%", 100 * (ls.w.count(m) ? ls.w.at(m) : 0.0)) + ", its noise " +
               f("%.1f", 100 * std::sqrt(noise.count(m) ? noise.at(m) : 0.0)) + " points)";
     moved = std::string("budget:   the split moved ") + (had ? "from the newest published one toward this scan's by its evidence" : "to this scan's (no earlier state)") + ": " + each;
-    for (const auto& [m, v] : w) alloc[m] = v * room;
-  }
-  {  // the fixed shares beside the learnt ones: taken from what the learnt split leaves free, the learnt shares shrunk only
-     // as far as the whole needs (20 Dec: the UK's learnt 38% kept beside four fixed 10%)
-    double learnt = 0;
-    for (const auto& [m, v] : alloc) learnt += v;
-    const double fit = fixedSum > room ? room / fixedSum : 1.0;
-    const double scale = learnt > 0 && learnt + fixedSum > room ? std::max(0.0, room - fixedSum) / learnt : 1.0;
-    for (auto& [m, v] : alloc) v *= scale;
-    for (const auto& [m, v] : fixed) alloc[m] = v * fit;
+    for (const auto& [m, v] : w) alloc[m] = v;
   }
   {
     std::string each;
@@ -1279,7 +1240,7 @@ int cmdRun(const std::vector<std::string>& args) {
   double share = 1.0, floor_ = 0.0;
   std::map<std::string, double> alloc;
   std::string splitRule;  // the split's rule learnt, said
-  std::string splitEdges;  // fund_t: each market's case for money, said
+  std::string splitEdges;  // fund_t: each market's case for more than its floor, said
   if (daily > 0) {  // this market's share of the account's limit, on the records as this scan finds them: its orders'
                     // money. The published split is made again at publishing, on every market's newest record (split).
     const Split sp = splitOf(config, market, record, daily, rates, paper);
@@ -1356,7 +1317,7 @@ int cmdRun(const std::vector<std::string>& args) {
     lines.push_back("budget:   the split (the learnt rule on their records after costs, the replay's, over the last " + std::to_string(SPLIT_WINDOW) + " sessions; at most " +
                     f("%.0f", 100 * acc.value("market_cap", 0.5)) + "% a market" + (paper ? ", at least " + f("%.0f", 100 * floor_) + "% each on paper" : "") +
                     (acc.contains("fund") && acc["fund"].is_object() && !acc["fund"].empty() ? "; the account's own funding " + acc["fund"].dump() : "") + "): " + split_);
-    if (!splitEdges.empty()) lines.push_back("budget:   money only on a record's edge (t at least " + g(acc["fund_t"].get<double>()) + ", still gaining over its last 120 days): " + splitEdges);
+    if (!splitEdges.empty()) lines.push_back("budget:   more than the floor only on a record's edge (t at least " + g(acc["fund_t"].get<double>()) + ", still gaining over its last 120 days): " + splitEdges);
   }
   // A book no larger than the money allows: each order at least the smallest, else fewer and larger positions.
   if (!learnt && total > 0 && total / nxt < MIN_ORDER) {
@@ -1626,7 +1587,7 @@ int cmdSplit(const std::vector<std::string>& a) {
   std::string each;
   for (const auto& [m, v] : sorted) each += (each.empty() ? "" : ", ") + m + " " + f("%.1f%%", 100 * v);
   std::cout << sp.moved << "\n";
-  if (!sp.edges.empty()) std::cout << "budget:   money only on a record's edge: " << sp.edges << "\n";
+  if (!sp.edges.empty()) std::cout << "budget:   more than the floor only on a record's edge: " << sp.edges << "\n";
   std::cout << "split: " << market << " at publishing, on every market's newest record (" << stamp.value("at", std::string("-")) << "): " << each << "; " << market << " "
             << thousands(total) << " " << mcur << "\n";
   return 0;
@@ -2367,12 +2328,8 @@ int cmdTest() {
     std::cout << "the split across scans: each scan's noise from the records' own error (" << f("%.1f", secs) << " s), the shares moved by the evidence: steady under noise (moved "
               << f("%.0f%%", 100 * filtMove / rawMove) << " of the scans' moves), following a real change; OK\n";
   }
-  {  // fund: a market funded always, one never, one at a fixed share, the others by the edge rule
-    const ojson acc = ojson::parse(R"({"fund": {"UK": "always", "US": "never", "EU": 0.1}})");
-    check(fundingOf(acc, "UK") == "always" && fundingOf(acc, "US") == "never" && fundingOf(acc, "EU").empty() && fundingOf(ojson::object(), "UK").empty() &&
-              fixedShareOf(acc, "EU") == 0.1 && fixedShareOf(acc, "UK") < 0 && fixedShareOf(acc, "APAC") < 0,
-          "the account's funding");
-    {  // fund_t: money only on a record's edge, and only while it still gains
+  {  // the split on evidence
+    {  // fund_t: more than the floor only on a record's edge, and only while it still gains
       Record steady, faded, flat;
       std::mt19937 gen7(7);
       std::normal_distribution<double> noise(0.0, 0.01);
@@ -2383,7 +2340,7 @@ int cmdTest() {
       }
       std::string why;
       check(edgeShown(steady, 1.0, &why) && !edgeShown(faded, 1.0) && !edgeShown(flat, 1.0) && !edgeShown(Record{{"2026-01-01", 0.01}}, 1.0),
-            "money only on a record's edge (" + why + "), none once it has gone or without one");
+            "more than the floor only on a record's edge (" + why + "), none once it has gone or without one");
     }
     {  // the split made again at publishing (split), on every market's newest published record, stamped now: a record
        // published since the scan began moves it (19 Dec: the US's split gave APAC 10% on APAC's record of the day before)
@@ -2413,10 +2370,10 @@ int cmdTest() {
       };
       const ojson edge = splitWith(rec["EU"]), gone = splitWith(rec["APAC"]);  // EU's newest record: an edge, then none
       const ojson budgetJ = readOJson("report/budget.json"), page = readOJson("report/ofm.json")["budget"];
-      writeFile("config.json", R"({"markets": {"UK": {}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0, "market_cap": 1, "fund_t": 1, "fund": {"EU": 0.1}}})");
-      const ojson fixedB = splitWith(rec["APAC"]);  // EU's newest record without an edge, its share fixed by the account
+      writeFile("config.json", R"({"markets": {"UK": {}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0.05, "market_cap": 1, "fund_t": 1}})");
+      const ojson edgeB = splitWith(rec["EU"]), floorB = splitWith(Record{});  // EU's newest record an edge, then without one
       const bool carried = said.find("from the newest published one") != std::string::npos;
-      writeFile("config.json", R"({"markets": {"UK": {}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0, "market_cap": 0.6, "fund_t": 1, "fund": {"EU": 0.1}}})");
+      writeFile("config.json", R"({"markets": {"UK": {}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0.05, "market_cap": 0.6, "fund_t": 1}})");
       const ojson capB = splitWith(rec["APAC"]);  // the cap changed: the filter's state, learnt under the old one, not carried
       const bool fresh_ = said.find("(no earlier state)") != std::string::npos;
       fs::current_path(home);
@@ -2426,10 +2383,10 @@ int cmdTest() {
                 page["split"] == gone["split"] && page["at"] == gone["at"] && std::fabs(gone.value("total", 0.0) - 17000.0 * budgetJ.value("share", 0.0)) < 1e-6,
             "the split made again at publishing, on every market's newest record: EU " + f("%.0f%%", 100 * e1) + " on its record with an edge, " + f("%.0f%%", 100 * e2) +
                 " once its newest has none; the book, the page and the budget alike");
-      const double fe = fixedB["split"].value("EU", 0.0), fu = fixedB["split"].value("UK", 0.0);
-      check(std::fabs(fe - 0.1) < 1e-12 && fu > 0 && fe + fu <= 1 + 1e-12 && !fixedB["filter"].contains("EU"),
-            "a fixed share: EU " + f("%.0f%%", 100 * fe) + " whatever its record, outside the learnt split (UK " + f("%.0f%%", 100 * fu) + ")");
-      check(carried && fresh_ && std::fabs(fixedB.value("splitCap", 0.0) - 1.0) < 1e-12 && std::fabs(capB.value("splitCap", 0.0) - 0.6) < 1e-12 && capB["split"].value("UK", 1.0) <= 0.6 + 1e-12,
+      const double fe = floorB["split"].value("EU", 0.0), fu = floorB["split"].value("UK", 0.0);
+      check(edgeB["split"].value("EU", 0.0) > fe + 0.05 && fe >= 0.05 - 1e-12 && fu >= 0.05 - 1e-12 && fe + fu <= 1 + 1e-12,
+            "the split by evidence: EU " + f("%.0f%%", 100 * edgeB["split"].value("EU", 0.0)) + " on its edge, moving to its floor without one (" + f("%.0f%%", 100 * fe) + "; UK " + f("%.0f%%", 100 * fu) + ")");
+      check(carried && fresh_ && std::fabs(floorB.value("splitCap", 0.0) - 1.0) < 1e-12 && std::fabs(capB.value("splitCap", 0.0) - 0.6) < 1e-12 && capB["split"].value("UK", 1.0) <= 0.6 + 1e-12,
             "the split's filter carried under the same cap and started afresh at a new one (UK " + f("%.0f%%", 100 * capB["split"].value("UK", 0.0)) + " at a cap of 60%)");
     }
     {  // each market's learnt settings: every combination, the later setting fastest; none without learn
@@ -2446,7 +2403,7 @@ int cmdTest() {
     check(r.size() == 2 && r.at("2026-06-05") == 0.01 && !r.count("2026-06-08"), "a published record's day without a number left out");
   }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
-            << SPLIT_WINDOW << " sessions only; the account's own funding, fixed shares too; the walk-forward choice; each market's learnt settings, every combination; OK\n";
+            << SPLIT_WINDOW << " sessions only; more than the floor only on an edge; the walk-forward choice; each market's learnt settings, every combination; OK\n";
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
     const auto L = jsonLines(
         R"({"kind":"placed","date":"2026-11-20","market":"UK","orders":[{"ticker":"LSE:BBB"},{"ticker":"LSE:BT A"}]})"
