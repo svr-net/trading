@@ -661,7 +661,7 @@ inline bool nnPaths(const Data& d, std::size_t t, std::size_t i, const McSpec& s
   std::uint64_t key = 1469598103934665603ULL;  // the share's own (its ticker's FNV-1a): its draws the same whatever
   for (const char ch : d.tickers[i]) key = (key ^ std::uint8_t(ch)) * 1099511628211ULL;  // other shares the data holds
   for (std::size_t p = 0; p < kNP; ++p) {
-    mcDays(t, d.T, s, mcMix(0xD1FF ^ mcMix(t * 1000003ULL + key + p)), false, days);
+    mcDays(t, d.T, s, mcMix(0xD1FF ^ mcMix(std::uint64_t(dayNum(d.days[t])) * 1000003ULL + key + p)), false, days);
     double x = 0;
     for (std::size_t q : days) {
       const double r = d.ret[q * N + i];
@@ -708,16 +708,13 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
 
 // The behaviour's trades in a file (the learn cache's behaviour.bin), for the other markets to learn from: each known
 // trade's outcome day (yyyymmdd), its traits (the ranks, then the trade's own) and its result after its costs (nv).
-inline int nnDay(const std::string& day) {  // "yyyy-mm-dd" as yyyymmdd
-  return day.size() >= 10 ? std::atoi(day.substr(0, 4).c_str()) * 10000 + std::atoi(day.substr(5, 2).c_str()) * 100 + std::atoi(day.substr(8, 2).c_str()) : 0;
-}
 inline bool nnSaveTrades(const std::string& path, const std::vector<NnSample>& all, const std::vector<std::string>& days) {
   std::ofstream f(path, std::ios::binary);
   const std::uint32_t head[2] = {0x424D464FU, std::uint32_t(NnProfile::kT)};  // "OFMB", the traits a trade has
   f.write(reinterpret_cast<const char*>(head), sizeof head);
   for (const NnSample& s : all)
     if (s.trade && s.own && s.ready < days.size()) {
-      const std::int32_t day = nnDay(days[s.ready]);
+      const std::int32_t day = dayNum(days[s.ready]);
       float r[NnProfile::kT + 1];
       for (std::size_t k = 0; k < NnProfile::kT; ++k) r[k] = k < kNR ? s.f[k] : s.tf[k - kNR];
       r[NnProfile::kT] = s.nv;
@@ -733,7 +730,7 @@ inline std::vector<NnSample> nnLoadTrades(const std::string& path, const std::ve
   std::uint32_t head[2] = {};
   if (!f.read(reinterpret_cast<char*>(head), sizeof head) || head[0] != 0x424D464FU || head[1] != NnProfile::kT) return out;
   std::vector<int> own(days.size());
-  for (std::size_t t = 0; t < days.size(); ++t) own[t] = nnDay(days[t]);
+  for (std::size_t t = 0; t < days.size(); ++t) own[t] = dayNum(days[t]);
   std::int32_t day = 0;
   float r[NnProfile::kT + 1];
   while (f.read(reinterpret_cast<char*>(&day), sizeof day) && f.read(reinterpret_cast<char*>(r), sizeof r)) {

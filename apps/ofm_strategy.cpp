@@ -1549,7 +1549,7 @@ int main(int argc, char** argv) {
       strat::McReset rr;
       scalesFor(t, cand, sc);
       const double cs = clock();
-      strat::mcRun(d, t, cand, ords, k, mc, t, *backend, rr, sc);
+      strat::mcRun(d, t, cand, ords, k, mc, *backend, rr, sc);
       prof.select += clock() - cs;
       for (std::size_t j = 0; j < cand.size(); ++j) {
         double m = 0;
@@ -1662,7 +1662,7 @@ int main(int argc, char** argv) {
       strat::McReset rr;
       std::vector<strat::McShape> sc;
       scalesFor(L, target, sc);
-      strat::mcRun(d, L, target, ords, k, mc, L, *backend, rr, sc);
+      strat::mcRun(d, L, target, ords, k, mc, *backend, rr, sc);
       for (auto& x : orders) {
         const std::size_t j = std::size_t(std::find(target.begin(), target.end(), x.i) - target.begin());
         std::vector<double> v(rr.share.begin() + long(j * mc.paths), rr.share.begin() + long((j + 1) * mc.paths));
@@ -2028,7 +2028,7 @@ int main(int argc, char** argv) {
       if (t0 + mc.horizon >= T || list.empty()) continue;
       std::vector<strat::McOrder> ords;
       for (std::size_t i : list) ords.push_back(orderOf(t0, i, mcCost));
-      strat::mcRun(d, t0, list, ords, k, mc, t0, *backend, rr, resetSc[x]);
+      strat::mcRun(d, t0, list, ords, k, mc, *backend, rr, resetSc[x]);
       const double real = strat::mcReal(d, t0, list, ords, k, mc);
       double below = 0, m = 0;
       for (double b : rr.book) below += b < real ? 1.0 : b == real ? 0.5 : 0.0, m += b;

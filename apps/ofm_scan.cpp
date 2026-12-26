@@ -417,6 +417,8 @@ Record daysOf(const std::string& path) {  // a run's daily results (X_TRADELOG.d
   return out;
 }
 
+inline constexpr std::size_t kReplayed = 250;  // the sessions replayed: the split's year (the last 250)
+
 // A run's record with the replay's days in place of the engine's (ofm_replay --out: date,ret,bars): each session
 // the replay traded (bars > 0: its book's orders had 5-minute bars) is the live system's own result, the bridge's code
 // on the real bars; a session without bars keeps the engine's day. used: the days taken from the replay.
@@ -1175,6 +1177,7 @@ int cmdRun(const std::vector<std::string>& args) {
       int code = -1;
     };
     std::vector<ReplayJob> rp;
+    std::string first = "9999";  // the first session replayed (the checks' learning before it let go below)
     for (std::size_t ci = 0; ci < cands.size(); ++ci) {
       const int k = int(ci);
       const std::string K = cands[ci].id;
@@ -1187,8 +1190,12 @@ int cmdRun(const std::vector<std::string>& args) {
         if (ra[q] == "--csv") ra.erase(ra.begin() + long(q), ra.begin() + long(q) + 2), --q;
         else if (engineInput(ra[q])) ra[q + 1] = fs::absolute(ra[q + 1]).string();
       writeFile("data/budget/rescan-args-" + K + ".json", ojson(ra).dump());
+      // the split's year only (its last 250 sessions; the days before keep the engine's own): a replay's work is its
+      // sessions' checks, every session with 5-minute bars, and on the 10-year history (25 Dec) those were 790 in the
+      // UK and 756 in the US, past the scan's 300 minutes
       std::vector<std::string> sessions;
-      for (const auto& [d, v] : series[k]) sessions.push_back(d);
+      for (auto it = series[k].size() > kReplayed ? std::prev(series[k].end(), long(kReplayed)) : series[k].begin(); it != series[k].end(); ++it) sessions.push_back(it->first);
+      if (!sessions.empty()) first = std::min(first, sessions.front());
       const std::size_t inBlock = (sessions.size() + blocks - 1) / std::max<std::size_t>(1, blocks);
       for (std::size_t bl = 0; bl * inBlock < sessions.size(); ++bl) {
         const std::string B = K + "-" + std::to_string(bl);
@@ -1238,9 +1245,6 @@ int cmdRun(const std::vector<std::string>& args) {
                 << replayed[k] << " sessions, in " << blocks << " blocks (at most " << blocks << " replays at once)" << (lcDir ? "" : " (no learn cache: without the checks)") << "\n";
     }
     if (checksDir && *checksDir && fs::is_directory(checksDir)) {
-      std::string first = "9999";
-      for (std::size_t ci = 0; ci < cands.size(); ++ci)
-        if (!series[int(ci)].empty()) first = std::min(first, series[int(ci)].begin()->first);
       const auto [kept, gone] = pruneChecks(checksDir, first);
       std::cout << "budget:   the checks' learning kept for the next night: " << g(double(kept) / 1048576.0) << " MB (" << gone << " sessions before " << first << " let go)\n";
     }
