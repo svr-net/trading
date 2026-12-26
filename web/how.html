@@ -144,7 +144,7 @@
     <div class="how-books">
       <div><b class="name">Multi-day book</b><p>The scan's trades. Each buy gets a take-profit and a stop that work at IBKR from the fill.</p>
         <dl><dt>Buys</dt><dd>5 minutes after the open, or at its limit during the day</dd><dt>Sells</dt><dd>At the take-profit, the stop, or the close of its last session (up to 2)</dd><dt>Markets</dt><dd>UK, EU, US, APAC, INDEX</dd></dl></div>
-      <div><b class="name">Weekly momentum</b><p>Ranks every US share by its gain from 126 to 21 sessions back and buys the top 10 in equal parts.</p>
+      <div><b class="name">Weekly momentum</b><p>Ranks every US share by its gain from 126 to 21 sessions back and buys up to the top 10 in equal parts.</p>
         <dl><dt>Buys</dt><dd>Week's first session, 10:00 New York, at market</dd><dt>Sells</dt><dd>Closing auction of the week's last session</dd><dt>Stops</dt><dd>None, by design</dd></dl></div>
       <div><b class="name">Last half-hour</b><p>Ranks US shares by how their last half-hour usually goes and by how far they have moved since the open (moves often turn back by the close).</p>
         <dl><dt>Trades</dt><dd>15:30 New York: buys the top, shorts the bottom</dd><dt>Closes</dt><dd>All of it in that day's closing auction</dd><dt>Held</dt><dd>Never overnight</dd></dl></div>
@@ -199,7 +199,7 @@
     <div>
       <div class="card-head"><h2 id="money-title">How the money is split</h2></div>
       <p>The account's money is shared between the markets, and each market's share sets its order sizes. The shares are learnt again at every scan, from each market's own daily results after costs.</p>
-      <p>On the paper account every market keeps at least 5%, so its trades keep building a real record. It gets more only while its results show an edge that is still gaining, and at most 50%. Money no market has earned stays in cash.</p>
+      <p>On the paper account every market, and each of the two extra US books, keeps at least 5%, so its trades keep building a real record. It gets more only while its results show an edge that is still gaining, and at most 50%. Money no market has earned stays in cash.</p>
       <p class="muted small">The bars show each share's range, the same for every market.</p>
     </div>
     <div class="how-money">
@@ -208,6 +208,8 @@
       <div><b>US</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
       <div><b>APAC</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
       <div><b>INDEX</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
+      <div><b>US momentum</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
+      <div><b>US last half-hour</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
     </div>
   </section>
 

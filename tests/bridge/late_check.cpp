@@ -24,7 +24,7 @@ static void expect(bool ok, const std::string& what) {
 }
 
 static ojson signalFile(const std::string& asOf) {
-  ojson b = {{"asOf", asOf}, {"kind", "late"}, {"market", "US"}, {"names", 2}, {"side", 10000}, {"minPrice", 50}, {"shares", ojson::array()}};
+  ojson b = {{"asOf", asOf}, {"kind", "late"}, {"market", "US"}, {"names", 2}, {"money", 20000}, {"minPrice", 50}, {"shares", ojson::array()}};
   for (const auto& [t, h] : std::vector<std::pair<std::string, double>>{{"NYSE:AAA", 0.002}, {"NYSE:BBB", -0.002}, {"NYSE:CCC", 0.0}, {"NASDAQ:DDD", 0.001},
                                                                          {"NYSE:EEE", -0.001}, {"NYSE:XXX", 0.01}, {"NYSE:SPY", 0.0}})
     b["shares"].push_back({{"ticker", t}, {"hks", h}, {"days", 40}});

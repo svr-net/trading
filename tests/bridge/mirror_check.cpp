@@ -128,7 +128,13 @@ int main() {
   for (const char* m : {"ORDERS_FILE_US", "ORDERS_FILE_APAC", "ORDERS_FILE_INDEX"}) ::setenv(m, (root / "none.json").c_str(), 1);
   const auto ls = bridge::book::latestSplit();
   check(ls.size() == 2 && ls.at("UK") == 0.7 && ls.at("EU") == 0.3, "the newest scan's split read from the books");
-  for (const char* m : {"ORDERS_FILE_EU", "ORDERS_FILE_US", "ORDERS_FILE_APAC", "ORDERS_FILE_INDEX"}) ::unsetenv(m);
+  // a book beside a market's own: its money its own share of the newest split; none there, none
+  put(root / "UK.json", R"({"budget":{"share":0.05,"full":40000,"at":"2026-12-26T22:00:00Z","split":{"UK":0.05,"UK-late":0.1}}})");
+  put(root / "UK-late.json", R"({"names":2})");
+  put(root / "UK-momentum.json", R"({"names":5,"money":25000})");
+  ::setenv("ORDERS_FILE_UK-late", (root / "UK-late.json").c_str(), 1), ::setenv("ORDERS_FILE_UK-momentum", (root / "UK-momentum.json").c_str(), 1);
+  check(bridge::book::beside("UK", "late")["money"] == 4000.0 && bridge::book::beside("UK", "momentum")["money"] == 0.0, "a book beside a market's: its money its share of the newest split");
+  for (const char* m : {"ORDERS_FILE_EU", "ORDERS_FILE_US", "ORDERS_FILE_APAC", "ORDERS_FILE_INDEX", "ORDERS_FILE_UK-late", "ORDERS_FILE_UK-momentum"}) ::unsetenv(m);
   fs::remove_all(root);
   std::cout << "mirror: the state's files, a snapshot restored only inside the folder, data files into the store, a reset archived in the store first; book: history by day and market, share counts, the markets together never over the account; OK\n";
 }

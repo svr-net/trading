@@ -163,7 +163,7 @@ class Momentum {
     if (!st_["picks"].empty()) return "placed already this week";
     const int names = int(n(book, "names"));
     const double money = n(book, "money"), minPrice = 5.0;
-    if (names <= 0 || money <= 0) return "no names or no money in the ranking: nothing placed";
+    if (names <= 0 || money <= 0) return "no names, or no money in the newest split: nothing placed";
     std::set<std::string> busy(avoid);
     for (const auto& p : ib_.positions())
       if (p.qty != 0) busy.insert(p.share.symbol);

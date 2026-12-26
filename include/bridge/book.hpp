@@ -145,6 +145,18 @@ inline std::map<std::string, double> latestSplit() {
     }
   return out;
 }
+// A book beside a market's own (its kind "momentum" or "late": orders/<MARKET>-<kind>.json) with its money: its own share
+// of the newest split (<MARKET>-<kind>) of the whole account's money in the market's currency; none for it, no money.
+inline ojson beside(const std::string& market, const std::string& kind) {
+  ojson book = ojson::parse(csv::slurp(fetch(market + "-" + kind).string()));
+  const ojson own = ojson::parse(csv::slurp(fetch(market).string()));
+  const auto split = latestSplit();
+  double whole = 0;
+  for (const auto& [m, v] : split) whole += std::max(0.0, v);
+  const auto it = split.find(market + "-" + kind);
+  book["money"] = it == split.end() ? 0.0 : std::max(0.0, it->second) / std::max(1.0, whole) * num(own.at("budget").at("full"));
+  return book;
+}
 // The markets' published shares of the account's money, added up (a market whose book cannot be read: none).
 inline double sharesOfAll() {
   double sum = 0;
