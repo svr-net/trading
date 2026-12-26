@@ -37,10 +37,10 @@
      "hold": 2,
      "recovery": 1,
      "groups": 4,
-     "auctionpart": 0.2,
+     "entrypart": 0.2,
      "dayentry": 0.0,
-     "learnsize": 1024.0,
-     "mccost": 1.0
+     "learnsize": 2048.0,
+     "mccost": 0.0
     }
    }
   ],
