@@ -171,17 +171,47 @@ inline std::string soldBy(const std::string& ref, const std::string& type) {
 
 inline ojson fin(double x) { return std::isfinite(x) && std::fabs(x) < 1e300 ? ojson(x) : ojson(); }
 
-// The report: today's fills of the model's orders (the day's and the hold book's), a share at a time.
+// An order reference of one of the market's books: the day's (ofm-<M>-), the hold book's (H-) and its stops (S), the
+// last half-hour's (L-, LL-) and weekly momentum's (M-, MM-); never another market's whose name starts the same (UKP).
+// Whatever day it names (a held position's stop placed days before fills today): IBKR's executions are today's.
+inline bool marketRef(const std::string& ref, const std::string& market) {
+  const std::string p = "ofm-" + market;
+  if (ref.rfind(p, 0) != 0) return false;
+  for (const std::string k : {"-", "H-", "S", "L-", "LL-", "M-", "MM-"})
+    if (ref.compare(p.size(), k.size(), k) == 0) return true;
+  return false;
+}
+
+// The report: today's fills of the model's orders (the day's and the hold book's), a share at a time; and every fill of
+// the market's books, one by one, with its time and its order's kind, limit and time in force (what the backtest's prices
+// are checked against: 26 Dec, the share totals alone could not tell an opening-auction buy from one during the day)
 inline ojson report(Broker& ib, const std::string& market, const std::string& today) {
   // the day's orders (ofm-<M>-<day>), the hold book's buys and their close (ofm-<M>H-<day>), its brackets and the
   // safety net's stops (ofm-<M>S...): since the hold book (23 Nov), its buys and sales were all left out
   const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today, sref = "ofm-" + market + "S";
-  std::map<long long, std::string> kinds;
+  std::map<long long, Ord> orders;
   auto all = ib.openOrders();
   for (const auto& o : ib.completedOrders()) all.push_back(o);
-  for (const auto& o : all) kinds[o.permId] = o.type;
-  ojson per = ojson::object();
-  for (const auto& f : ib.fills()) {
+  for (const auto& o : all) orders[o.permId] = o;
+  ojson per = ojson::object(), fills = ojson::array();
+  const auto fills_ = ib.fills();
+  for (const auto& f : fills_) {
+    if (!marketRef(f.ref, market)) continue;
+    const auto o = orders.find(f.permId);
+    const bool known = o != orders.end();
+    fills.push_back({{"time", f.time},
+                     {"side", f.side},
+                     {"ticker", f.share.symbol},
+                     {"shares", f.shares},
+                     {"price", fin(f.price)},
+                     {"ref", f.ref},
+                     {"type", known ? o->second.type : ""},
+                     {"limit", known && o->second.limit > 0 ? fin(o->second.limit) : ojson()},
+                     {"aux", known && o->second.aux > 0 ? fin(o->second.aux) : ojson()},
+                     {"tif", known ? o->second.tif : ""},
+                     {"commission", fin(f.commission)}});
+  }
+  for (const auto& f : fills_) {
     if (f.ref.rfind(ref, 0) != 0 && f.ref.rfind(href, 0) != 0 && f.ref.rfind(sref, 0) != 0) continue;
     if (!per.contains(f.share.symbol))
       per[f.share.symbol] = {{"ticker", f.share.symbol}, {"currency", f.share.currency}, {"bought", 0.0}, {"buy_value", 0.0}, {"sold", 0.0},
@@ -190,7 +220,7 @@ inline ojson report(Broker& ib, const std::string& market, const std::string& to
     const bool buy = f.side == "BOT";
     e[buy ? "bought" : "sold"] = e[buy ? "bought" : "sold"].get<double>() + f.shares;
     if (!buy) {
-      e["soldBy"] = f.ref.size() >= 6 && f.ref.compare(f.ref.size() - 6, 6, "-close") == 0 ? "close" : soldBy("", kinds.count(f.permId) ? kinds[f.permId] : "");
+      e["soldBy"] = f.ref.size() >= 6 && f.ref.compare(f.ref.size() - 6, 6, "-close") == 0 ? "close" : soldBy("", orders.count(f.permId) ? orders[f.permId].type : "");
       e["soldAt"] = f.time.empty() ? ojson() : ojson(f.time);
     }
     e[buy ? "buy_value" : "sell_value"] = e[buy ? "buy_value" : "sell_value"].get<double>() + f.shares * f.price;
@@ -208,7 +238,7 @@ inline ojson report(Broker& ib, const std::string& market, const std::string& to
     m["pnl"] = e["pnl"], m["commission"] = e["commission"], m["soldBy"] = e.value("soldBy", ojson()), m["soldAt"] = e.value("soldAt", ojson());
     out.push_back(m);
   }
-  return {{"date", today}, {"market", market}, {"trades", out}};
+  return {{"date", today}, {"market", market}, {"trades", out}, {"fills", fills}};
 }
 
 // Now in the bridge's own zone, as ISO 8601 with its offset, without fractions ("Z" for UTC).

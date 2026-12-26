@@ -84,7 +84,14 @@ static std::string report() {
   for (auto& x : b.trades)
     if (x->id == st) b.fill(x.get(), 5, 190);
   b.fill(buy(b, "BBB", 4, "ofm-UK-2026-11-20"), 4, 120);  // another day's: not today's report
+  b.fill(buy(b, "EEE", 2, "ofm-UKP-" + TODAY), 2, 50);      // another market's whose name starts the same: not its fills
   const ojson r = bridge::steps::report(b, "UK", TODAY);
+  std::map<std::string, ojson> fl;  // each fill by share and side
+  for (const auto& x : r["fills"]) fl[x["ticker"].get<std::string>() + " " + x["side"].get<std::string>()] = x;
+  check(r["fills"].size() == 6 && !fl.count("EEE BOT") && fl["CCC BOT"]["type"] == "LMT" && fl["CCC BOT"]["limit"].is_number() && fl["CCC BOT"]["tif"] == "DAY" &&
+            fl["CCC SLD"]["type"] == "MOC" && fl["CCC SLD"]["price"].get<double>() == 88 && fl["DDD SLD"]["type"] == "STP" && fl["DDD SLD"]["aux"].get<double>() == 190 &&
+            fl["DDD SLD"]["ref"] == "ofm-UKSL-" + TODAY && fl["AAA BOT"]["shares"].get<double>() == 3 && fl.count("BBB BOT"),
+        "every fill of the market's books, with its order's kind, limit and time in force: " + r["fills"].dump());
   std::map<std::string, ojson> t;
   for (const auto& x : r["trades"]) t[x["ticker"]] = x;
   check(t.size() == 3 && t["CCC"]["bought"].get<double>() == 10 && t["CCC"]["sold"].get<double>() == 10 &&
@@ -220,7 +227,7 @@ int main() {
   };
   show(leftovers(), "leftovers: the model's shares from earlier days sold at the next price, the hold book's never, a waiting sale not doubled; OK");
   show(close(), "close: today's orders cancelled, what they bought sold at the close, never twice; OK");
-  show(report(), "report: today's fills by share with the return and how it was sold, the hold book's with its stops' sales; OK");
+  show(report(), "report: today's fills by share with the return and how it was sold, the hold book's with its stops' sales, and every fill with its order; OK");
   show(tiles(), "tiles: the account's tiles, the profits from IBKR's ledger in the base currency; OK");
   show(state(), "state: the desk's Today (bought and sold, waiting to buy, held from an earlier day, the hold book's working stops, the day at a glance, the held rows); OK");
 }
