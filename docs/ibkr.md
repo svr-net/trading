@@ -49,9 +49,9 @@ seconds the bridge does whichever of the day's steps is due and not yet done:
 - **leftovers** (from 30 minutes before the placing): the model's shares still held from an earlier
   day, outside the book, sold at the open unless a sale is already waiting; only shares the model's
   own orders placed in the last 10 days count, nothing else in the account is touched;
-- **hold-place** (UK 07:45 London, `AUTO_<MARKET>_PLACE`; retried every 5 minutes, at most 3 times):
+- **hold-place** (5 minutes after the open: UK 08:05 London, `AUTO_<MARKET>_PLACE`; retried every 5 minutes, at most 3 times):
   the book's updates (each position kept with its new stop, or sold at the open) and its buys for the
-  shares not held, good only through the opening auction; orders not from the last session's close (the
+  shares not held, good only for the bar they go in; orders not from the last session's close (the
   last weekday before the day) buy nothing; `config/buys.json` turns the buying off;
 - **hold-protect** (every 5 minutes through the session): a buy-back filled after a stop becomes a
   position with its own stop and buy-back at once;
@@ -118,7 +118,7 @@ auction samples stay empty and the bars are refused.
   fixed rates in `tools/venues.txt`. On a GBP 5,000 UK order that is about GBP 2.77 a side, where fixed
   pricing (the larger of GBP 4 and 0.1%, as the paper account's fills charged it, 8-16 Dec 2026) was
   GBP 5. The per-trade learning is before costs, so a change of pricing needs no relearning.
-- **The orders as the backtest trades them:** each buy good only through the opening auction, its stop
+- **The orders as the backtest trades them:** each buy good only for the bar it goes in, its stop
   a good-till-cancelled stop sell at the Parabolic SAR level, moved each morning; its buy-back coupled
   to the stop (a buy stop over the level the stop sold at); sold at market before the close on its
   last day, or when the strategy drops it.

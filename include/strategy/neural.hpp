@@ -648,7 +648,7 @@ inline void nnFeatures(const Data& d, std::size_t t, const char* in, std::vector
 // the Monte Carlo draws them, from the days before t only); false for a share with under 60 days in the window.
 inline bool nnPaths(const Data& d, std::size_t t, std::size_t i, const McSpec& s, float* S) {
   const std::size_t N = d.N;
-  const std::size_t hi = t > 1 ? t : 1, lo = hi > s.window ? hi - s.window : 1;
+  const std::size_t hi = t > 1 ? t : 1, lo = mcFirst(d, t, s);
   double si = 0, ni = 0, sm = 0;
   for (std::size_t q = lo; q <= hi; ++q) {
     const double r = d.ret[q * N + i];
@@ -661,7 +661,7 @@ inline bool nnPaths(const Data& d, std::size_t t, std::size_t i, const McSpec& s
   std::uint64_t key = 1469598103934665603ULL;  // the share's own (its ticker's FNV-1a): its draws the same whatever
   for (const char ch : d.tickers[i]) key = (key ^ std::uint8_t(ch)) * 1099511628211ULL;  // other shares the data holds
   for (std::size_t p = 0; p < kNP; ++p) {
-    mcDays(t, d.T, s, mcMix(0xD1FF ^ mcMix(std::uint64_t(dayNum(d.days[t])) * 1000003ULL + key + p)), false, days);
+    mcDays(d, t, s, mcMix(0xD1FF ^ mcMix(std::uint64_t(dayNum(d.days[t])) * 1000003ULL + key + p)), false, days);
     double x = 0;
     for (std::size_t q : days) {
       const double r = d.ret[q * N + i];
@@ -692,9 +692,9 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
   const double a = d.Cf[t * N + i], b = d.Cf[(t + h) * N + i];
   if (!(a > 0 && b > 0) || !nnPaths(d, t, i, s, out.S)) return false;
   std::vector<std::size_t> days;
-  out.trade = tr && tr->vol > 0;
+  out.trade = tr && tr->vol > 0 && d.entryAt(t + 1, i).O > 0;  // a session without its entry says nothing of the trade
   if (out.trade) {
-    mcDays(t, d.T, s, 0, true, days);
+    mcDays(d, t, s, 0, true, days);
     bool bought = false;
     const double r = mcSlot(d, t, i, days, tr->ord, 1.0, 1.0, nullptr, &bought), net = bought ? r : 0.0;
     out.net = float(net), out.nv = float(net / tr->vol);

@@ -129,12 +129,12 @@ inline std::shared_ptr<const Evening> evening(const fs::path& link) {
 
 // The market's shares the rescan can judge (the evening's file), each with its last close there: the shares a check
 // may discover beyond the day's plans (their price scale at IBKR from that close). None: no rescan for the day, or a
-// book that buys in the opening auction only (dayentry 0: its checks buy nothing, so discover nothing).
+// book that buys only as its orders go in (dayentry 0: its checks buy nothing, so discover nothing).
 inline std::map<std::string, double> universe(const std::string& market, const std::string& day) {
   const fs::path dir = prepared(market, day);
   if (dir.empty()) return {};
   const auto args = nlohmann::json::parse(std::ifstream(dir / "args.json")).get<std::vector<std::string>>();
-  if (std::find(args.begin(), args.end(), "dayentry=0") != args.end()) return {};  // a book that buys in the opening auction only
+  if (std::find(args.begin(), args.end(), "dayentry=0") != args.end()) return {};  // a book that buys only as its orders go in
   const auto csv = std::find(args.begin(), args.end(), "--csv");
   const auto ev = csv == args.end() || csv + 1 == args.end() ? nullptr : evening(dir / *(csv + 1));
   if (!ev) return {};
@@ -247,24 +247,11 @@ inline void writeSplit(const fs::path& file, const fs::path& root, const std::st
     if (today.empty()) continue;
     for (const auto& [date, v] : *daysOf(root, market, tk)) {
       if (date >= day || date < from || v.size() <= n) continue;
-      const int cut = v.front().minute + 5 * int(n);
-      double p = 0, hi = 0, lo = 1e300, before = 0, after = 0;
-      std::size_t first = v.size(), hiAt = 0, loAt = 0;
-      for (std::size_t k = 0; k < v.size(); ++k) {
-        if (v[k].minute < cut) {
-          p = v[k].c, before += v[k].v;
-          continue;
-        }
-        if (first == v.size()) first = k;
-        if (v[k].h > hi) hi = v[k].h, hiAt = k;
-        if (v[k].l < lo) lo = v[k].l, loAt = k;
-        after += v[k].v;
-      }
+      const auto r = opening::rest(v, v.front().minute + 5 * int(n));
       const double c = v.back().c;
-      if (!(p > 0 && c > 0) || first == 0 || first == v.size()) continue;
-      const double f = before + after > 0 ? after / (before + after) : double(v.size() - first) / double(v.size());
-      out << tk << ',' << date << ',' << std::format("{}", p / c) << ',' << std::format("{}", hi / c) << ',' << std::format("{}", lo / c) << ','
-          << (hiAt < loAt ? "1" : loAt < hiAt ? "0" : "") << ',' << std::format("{}", f) << ',' << std::format("{}", v[first].o / c) << '\n';
+      if (!r.ok || !(r.price > 0 && c > 0)) continue;
+      out << tk << ',' << date << ',' << std::format("{}", r.price / c) << ',' << std::format("{}", r.high / c) << ',' << std::format("{}", r.low / c) << ','
+          << (r.order > 0 ? "1" : r.order < 0 ? "0" : "") << ',' << std::format("{}", r.part) << ',' << std::format("{}", r.open / c) << '\n';
     }
   }
 }

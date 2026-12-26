@@ -8,7 +8,7 @@ on:
   # York close): download the day, scan, publish the proposals and email the daily report.
   # APAC (ASX, SGX) at 10:00 UTC, after the Singapore close; EU at 18:30 UTC, after the European close,
   # and UK and EU again at 21:30 UTC and at 05:30 UTC before the next open (a day's IBKR bars can reach the store
-  # after the first scans; the bridge places UK and EU at 07:45 UTC, so the morning run's orders are the ones placed).
+  # after the first scans; the bridge places UK and EU 5 minutes after their open, so the morning run's orders are the ones placed).
   schedule:
     - cron: '0 19 * * 1-5'
     - cron: '30 22 * * 1-5'

@@ -8,8 +8,8 @@
 //   leftovers   the model's shares from earlier days sold, from 30 minutes before the placing to 15 before the close
 //   place       the day's orders checked (a multi-day book: placed by hold-place), once the leftovers are settled
 //   hold-place  the multi-day book placed (once `place` is done)
-//   hold-protect  from the placing to the close: every 5 minutes (each 5-minute bar), the brackets kept working and the
-//               engine's rescan on the session so far
+//   hold-protect  from 15 minutes before the open to the close: every 5 minutes (each 5-minute bar), the brackets kept
+//               working and the engine's rescan on the session so far; none while the day's orders are being placed
 //   close       at the close step's time (9 minutes' window): today's day orders sold at market before the close
 //   hold-close  the multi-day book's close, in the same window; hold-record its catch-up within 6 hours after
 //   flat        30 minutes to 4 hours after the close: is any of the model's shares still held?
@@ -64,10 +64,11 @@ struct Times {
 };
 inline const std::map<std::string, Times>& times() {
   static const std::map<std::string, Times> t = [] {
-    std::map<std::string, Times> d{{"UK", {"07:45", "16:20", "16:45"}}, {"US", {"09:20", "15:40", "16:10"}}, {"EU", {"08:45", "17:20", "17:50"}},
-                                   {"APAC", {"09:45", "15:50", "16:30"}}, {"INDEX", {"08:46", "17:21", "17:55"}}};
+    std::map<std::string, Times> d{{"UK", {"", "16:20", "16:45"}}, {"US", {"", "15:40", "16:10"}}, {"EU", {"", "17:20", "17:50"}},
+                                   {"APAC", {"", "15:50", "16:30"}}, {"INDEX", {"", "17:21", "17:55"}}};
     for (auto& [m, x] : d) {
-      x.place = bridge::env(("AUTO_" + m + "_PLACE").c_str(), x.place), x.close = bridge::env(("AUTO_" + m + "_CLOSE").c_str(), x.close);
+      // the minute the model buys at (scan/opening.hpp): 5 minutes after the open
+      x.place = bridge::env(("AUTO_" + m + "_PLACE").c_str(), opening::hhmm(opening::entryOf(m))), x.close = bridge::env(("AUTO_" + m + "_CLOSE").c_str(), x.close);
       x.report = bridge::env(("AUTO_" + m + "_REPORT").c_str(), x.report);
     }
     return d;
@@ -198,13 +199,15 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
   if (hold && up && between(close(10), close(360)) && isDone("hold-place") && !isDone("hold-close") && !running("hold-close") &&
       !protect && mayTry(w, "hold-record", 10, 3))
     out.push_back("hold-record");
-  if (hold && up && between(at(m, t.place, w.now), close(0)) && !running("hold-place") && !running("hold-close") && !protect &&
+  // the day's orders before the check's own buys: no check from the placing until they are placed (or 15 minutes on)
+  const bool placed = isDone("hold-place") || !w.buysOn || !between(at(m, t.place, w.now), at(m, t.place, w.now, 15));
+  const auto& o = marketOpen().at(m);
+  if (hold && up && placed && between(at(m, std::format("{:02}:{:02}", o.hour, o.minute), w.now, -15), close(0)) && !running("hold-place") && !running("hold-close") && !protect &&
       mayTry(w, "hold-protect", 5, 0))
     out.push_back("hold-protect");
   if (up && between(close(30), close(240)) && !isDone("flat") && mayTry(w, "flat", 10, 0)) out.push_back("flat");
   const std::string L = w.late ? lateAt(m) : "";
   if (!L.empty() && up) {
-    const auto& o = marketOpen().at(m);
     const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute);
     const auto lateRunning = [&] { return running("late-enter") || running("late-cover") || running("late-final") || running("late-close") || running("late-left"); };
     // tried at all (done, or a try that failed after placing some): its positions always covered and closed
@@ -224,7 +227,6 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
   }
   const std::string M = w.momentum ? momentumAt(m) : "";
   if (!M.empty() && up) {
-    const auto& o = marketOpen().at(m);
     const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute), C = w.closesAt.empty() ? usualClose(m) : w.closesAt;
     const auto momRunning = [&] {
       for (const char* s : {"mom-enter", "mom-fills", "mom-guard", "mom-cover", "mom-close", "mom-after", "mom-left"})

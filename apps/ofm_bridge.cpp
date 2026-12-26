@@ -441,7 +441,7 @@ class Bridge {
       std::string acted;
       for (const auto& x : r.lines)
         if (x.find("bought back") != std::string::npos || x.find("NO STOP") != std::string::npos || x.find("partly filled") != std::string::npos ||
-            x.find("the rescan") != std::string::npos || x.find("in the auction") != std::string::npos ||
+            x.find("the rescan") != std::string::npos ||
             x.find("without a stop") != std::string::npos || x.find("with a stop") != std::string::npos || x.find("bought later") != std::string::npos ||
             x.find("(learnt for now)") != std::string::npos || x.find("no dip pays") != std::string::npos || x.find("its opening") != std::string::npos ||
             x.find("tables refreshed") != std::string::npos || x.find("the market's money from") != std::string::npos || x.find("more share") != std::string::npos ||
@@ -1387,7 +1387,7 @@ class Bridge {
             if (!o.is_object()) continue;
             ++n;
             log += "  " + o.value("ticker", "?") + ": buy " + (o.contains("quantity") ? o["quantity"].dump() : "?") + " at " +
-                   (o.contains("limit") && o["limit"].is_number() ? g(o["limit"].get<double>()) : "?") + (o.value("entry", "") == "open" ? " (the opening auction only)" : "") + "\n";
+                   (o.contains("limit") && o["limit"].is_number() ? g(o["limit"].get<double>()) : "?") + (o.value("entry", "") == "open" ? " (as it goes in only)" : "") + "\n";
           }
           log += m + " dry run: " + std::to_string(n) + " orders of the " + (bk.value("book", "") == "hold" ? "multi-day book" : "book") + " from " +
                  bk.value("asOf", "?") + "; nothing sent to IBKR";

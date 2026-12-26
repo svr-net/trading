@@ -9,7 +9,7 @@
 #   place     the markets' orders placed now (the day's placing again; buys already working kept)
 #   sell      the named positions sold at the next price (`symbols`)
 #   liquidate the markets' multi-day books' positions from an earlier day sold (their brackets cancelled first); with
-#             `after` before the market's placing (UK 07:45 London): in its opening auction, the day's buys in their slots
+#             `after` before the market's open (UK 08:00 London): in its opening auction, the day's buys in their slots
 #   report    the markets' day reported again now (today's fills at IBKR; the history keeps the latest report)
 #   test      each market's placing as a dry run, its IBKR data (type, quote, daily and bid/ask bars), a test order
 name: IBKR request

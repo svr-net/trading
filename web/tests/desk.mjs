@@ -115,7 +115,7 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /no money for this market/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="EU"]');
   await page.waitForFunction(() => { const t = document.getElementById('next').textContent;
-    return /At the open/.test(t) && /placed · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
+    return /Near the open/.test(t) && /placed · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
   await page.click('#markets button[data-m="UK"]');
 });
 await step('the account and positions from bridge/cloud/account.json', async () => {

@@ -62,7 +62,7 @@ function session(m, now = new Date()) {
   const day = new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short' }).format(opens);
   return { time, isOpen: false, note: opens - now < 864e5 ? `opens in ${span(opens - now)}` : `opens ${day}` };
 }
-// The next session's orders as the bridge has them: none when the market has no money; each placed at the open while
+// The next session's orders as the bridge has them: none when the market has no money; each placed 5 minutes after the open while
 // the market's money lasts (in rank order, no margin) or waiting for money to free up (the scan marks which).
 // the newest split of the account's money (each scan makes it again at publishing, on every market's newest record;
 // the bridge sizes every market on the newest one, and so does the page)
@@ -190,11 +190,11 @@ function renderMarket() {
   renderToday();
   const nx = nextOf(m), money = (x) => `${num(x, 0)} ${nx?.budget?.currency || ''}`.trim();
   $('next-note').textContent = !nx ? 'Loading…' : !nx.money ? `After the close of ${nx.asOf || '?'}: no money for this market, so no orders (its record, the bridge's own code on the 5-minute bars, is not positive).`
-    : `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. ${nx.budget ? `The market's money (${money(nx.budget.total)}) places them in this order at the open as far as it goes, no margin; ${nx.waiting ? `the ${nx.waiting} waiting are bought only as money frees up (a position sold, an order that cannot fill)` : 'all of them fit'}. ` : ''}Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.`;
+    : `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. ${nx.budget ? `The market's money (${money(nx.budget.total)}) places them in this order 5 minutes after the open as far as it goes, no margin; ${nx.waiting ? `the ${nx.waiting} waiting are bought only as money frees up (a position sold, an order that cannot fill)` : 'all of them fit'}. ` : ''}Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.`;
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
-  table($('next'), [['Share'], ['At the open'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
+  table($('next'), [['Share'], ['Near the open'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
     (nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [o.placed === false ? 'waiting for money' : `placed${o.capital ? ` · ${money(o.capital)}` : ''}`, o.placed === false ? 'muted' : ''],
-      [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'auction'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num pos'],
+      [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'near the open'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num pos'],
       [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num neg'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
 }
@@ -246,8 +246,8 @@ const PARAMS = {
   hold: 'Held at most (sessions)', minvalue: 'Least traded value a day', mcesl: 'Tail penalty (expected shortfall)', stopslip: 'Stop slip (daily volatilities)',
   tradewindow: 'Learnt on (sessions)', staleopen: 'Days without a known open left out', mcpaths: 'Simulated futures', mcwindow: 'Futures drawn from (sessions)',
   mcblock: 'Block of real days', mcnnstep: 'Network learns every (sessions)', mcnndrift: 'Network relearns when worse by', mcseed: 'Random seed', warmup: 'History needed (sessions)',
-  dayentry: 'Buys during the day (learnt; 0: the opening auction only)', learnsize: 'Trades learnt at an order of (learnt; 0: the slot\'s)',
-  auctionpart: 'Auction fill at most (part of the opening 5-minute bar)',
+  dayentry: 'Buys during the day (learnt; 0: only 5 minutes after the open)', learnsize: 'Trades learnt at an order of (learnt; 0: the slot\'s)',
+  entrypart: 'A buy fills at most (part of its first 5-minute bar)',
 };
 const code = (x) => x.split(':').pop().replace(' ', '.');
 function renderParams(markets, ticker) {
@@ -261,7 +261,7 @@ function renderParams(markets, ticker) {
     const L = o.learnt || {};
     add('Rank', `${o.rank} of ${o.of}`);
     add('Buy limit from the close', `${pct(o.limit, 2)}${sd(L.limitSd)}`);
-    add('Buy works', o.entryDay ? 'the opening auction, then all day' : 'the opening auction only');
+    add('Buy works', o.entryDay ? '5 minutes after the open, then all day' : '5 minutes after the open only');
     add('Take-profit (from the buy)', (o.takeBuy ?? o.takeRel) == null ? 'none' : `${pct(o.takeBuy ?? o.takeRel, 2)}${sd(L.takeSd)}`);
     add('Stop (from the buy)', (o.stopBuy ?? o.stopRel) == null ? 'none' : `${pct(o.stopBuy ?? o.stopRel, 2)}${L.stopSd == null ? '' : ` (${num(-L.stopSd, 2)} σ)`}`);
     if (L.stopSlip != null) add('Stop sells under its level by', pct(L.stopSlip, 2));

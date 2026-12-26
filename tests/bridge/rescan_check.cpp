@@ -46,10 +46,10 @@ int main() {
   std::ofstream(root / "all.csv") << "date,ticker,open,high,low,close,volume,lowfirst\n2026-12-08,AAA,99,101,98,100,5000,0\n2026-12-10,AAA,1,1,1,1,1,0\n";
   fs::create_symlink(root / "all.csv", day / "stocks.csv");
   // the shares a check may discover: the evening's, each with its last close; none for a book buying in the opening
-  // auction only (dayentry 0)
+  // entry only (dayentry 0)
   expect(bridge::rescan::universe("UK", "2026-12-09") == std::map<std::string, double>{{"AAA", 100.0}}, "the market's shares to discover, with their last close");
   std::ofstream(day / "args.json") << R"(["--csv","stocks.csv","--costs","UK","--param","dayentry=0","--capital","5000","--slots","3"])";
-  expect(bridge::rescan::universe("UK", "2026-12-09").empty(), "none to discover for a book buying in the opening auction only");
+  expect(bridge::rescan::universe("UK", "2026-12-09").empty(), "none to discover for a book buying only as its orders go in");
   std::ofstream(day / "args.json") << R"(["--csv","stocks.csv","--costs","UK","--capital","5000","--slots","3"])";
   const auto stand = [&](const std::string& body) {
     std::ofstream(engine) << "#!/bin/sh\n" << body << "\n";

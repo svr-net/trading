@@ -154,10 +154,8 @@ class FakeBroker : public Broker {
   // today's finished 5-minute and 1-minute bars by symbol, as a check sets them (the minutes asked recorded); each
   // change in place: id, limit, stop
   std::map<std::string, std::vector<std::array<double, 4>>> bars5, bars1;
-  std::map<std::string, double> opens;  // the quote's open (a market without 5-minute data)
   std::map<std::string, double> before;  // the session before's close, as the last 5-minute bars give it
   double lastClose(const Share& s) override { return before.count(s.symbol) ? before[s.symbol] : NAN; }
-  double openToday(const Share& s) override { return opens.count(s.symbol) ? opens[s.symbol] : NAN; }
   std::vector<int> barsAsked;
   std::vector<std::array<double, 3>> modified;
   bool modifyRefused = false;  // an order this connection cannot change (IBKR: placed under another client id)

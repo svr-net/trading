@@ -6,7 +6,7 @@
 //          `window` sessions up to t0 (never later): every share takes its own bar of the drawn day (open, high, low
 //          and close relative to its close before), so the cross-section (a market fall on the same day for all) and the
 //          short runs of volatility are kept. On each path each candidate's slot is the trade that would be placed: its
-//          buy limit (in the opening auction, or all day), its take-profit and stop fixed at the buy, held up to the
+//          buy limit (as the buys go in, Data::Entry, or all day), its take-profit and stop fixed at the buy, held up to the
 //          horizon's last close, its round trip at the broker paid (McOrder).
 //   real   the one real future after t0 through the same simulator: where it falls among the simulated ones
 //          (its percentile, and whether inside the 5-95% band) says whether the simulation is honest.
@@ -32,7 +32,7 @@ struct McSpec {
 };
 
 // A candidate's trade as it would be placed after t0's close, its levels as fractions of that close: the buy limit
-// (allDay: working all session after the auction, else the auction only), the take-profit and the stop (0: none),
+// (allDay: working the rest of the session too, else as it goes in only), the take-profit and the stop (0: none),
 // the fraction of the stop's level a stop sells at (its slip), its round trip at the broker (a fraction of the
 // order, paid when it fills), and its holding period (sessions: sold at the close of its last).
 struct McOrder {
@@ -45,11 +45,18 @@ struct McOrder {
   double cost = 0;  // its round trip at the broker, a fraction of the order: charged once it is bought
 };
 
+// The first real day a reset at t0 may draw: `window` back, and none before the entries are known (a path's first day is
+// bought on its entry).
+inline std::size_t mcFirst(const Data& d, std::size_t t0, const McSpec& s) {
+  const std::size_t hi = t0 > 1 ? t0 : 1;
+  return std::min(hi, std::max(hi > s.window ? hi - s.window : 1, d.entryFrom));
+}
+
 // A share's drift adjustment for a reset (a factor on each simulated day's bar): exp(market's mean daily log move
 // over the window - the share's own), both from the window before t0 only: the futures carry the share's risk, not
 // its past trend.
 inline double mcAdjust(const Data& d, std::size_t t0, std::size_t i, const McSpec& s) {
-  const std::size_t hi = t0 > 1 ? t0 : 1, lo = hi > s.window ? hi - s.window : 1;
+  const std::size_t hi = t0 > 1 ? t0 : 1, lo = mcFirst(d, t0, s);
   double si = 0, ni = 0, sm = 0, nm = 0;
   for (std::size_t q = lo; q <= hi; ++q) {
     const double r = d.ret[q * d.N + i];
@@ -66,16 +73,16 @@ inline std::uint64_t mcMix(std::uint64_t x) {
   return x ^ (x >> 31);
 }
 
-// The days of a simulated path: blocks of whole real days from [t0 - window, t0], each block's start drawn by the
+// The days of a simulated path: blocks of whole real days from [mcFirst, t0], each block's start drawn by the
 // counter-based hash; or, for the real path (key 0 with real = true), the days after t0.
-inline void mcDays(std::size_t t0, std::size_t T, const McSpec& s, std::uint64_t key, bool real, std::vector<std::size_t>& out) {
+inline void mcDays(const Data& d, std::size_t t0, const McSpec& s, std::uint64_t key, bool real, std::vector<std::size_t>& out) {
   out.clear();
   if (real) {
-    for (std::size_t j = 1; j <= s.horizon && t0 + j < T; ++j) out.push_back(t0 + j);
+    for (std::size_t j = 1; j <= s.horizon && t0 + j < d.T; ++j) out.push_back(t0 + j);
     return;
   }
   const std::size_t hi = t0 > 1 ? t0 : 1;  // the last day that may be drawn (never after t0)
-  const std::size_t lo = hi > s.window ? hi - s.window : 1, B = std::max<std::size_t>(1, s.block);
+  const std::size_t lo = mcFirst(d, t0, s), B = std::max<std::size_t>(1, s.block);
   std::uint64_t h = key;
   const std::size_t span = hi + 1 > lo + B ? hi + 1 - lo - B + 1 : 1;
   while (out.size() < s.horizon) {
@@ -88,7 +95,7 @@ inline void mcDays(std::size_t t0, std::size_t T, const McSpec& s, std::uint64_t
 // A share's slot on a path: from the real close of t0, the drawn days' bars on the path's price (adj: the drift
 // adjustment; scale: the network's volatility scale, each drawn day's relative bar raised to it; pre: those bars as
 // ratios to their day's previous close raised to `scale`, 4 a day: open, high, low, close; null: computed here),
-// traded as the order says. The first day: bought at the open under the limit, else (allDay) at the limit once the
+// traded as the order says. The first day, from its entry on (Data::Entry): bought at its price under the limit, else (allDay) at the limit once the
 // value the day traded under it covers the order; the stop then sells at its level (or the open through a gap) with
 // its slip, the take-profit at its level once the value traded over it covers the order (bought during the day: only
 // when the day closed over it); a day that reached both: the stop. The next days: an open through either level sells
@@ -110,17 +117,17 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     const double* r4 = pre && scale != 1.0 ? pre + 4 * kq : nullptr;
     ++kq;
     const double pc = q > 0 ? d.Cf[(q - 1) * N + i] : 0.0, C = d.C[q * N + i];
-    if (!(pc > 0 && C > 0 && d.O[q * N + i] > 0 && d.H[q * N + i] > 0 && d.L[q * N + i] > 0)) continue;  // no bar that day: flat
+    const Data::Entry b = kq == 1 ? d.entryAt(q, i) : Data::Entry{d.O[q * N + i], d.H[q * N + i], d.L[q * N + i], d.V[q * N + i], kNaN, d.highFirst(q, i)};
+    if (!(pc > 0 && C > 0 && b.O > 0 && b.H > 0 && b.L > 0)) continue;  // no bar that day: flat
     // the day's bar on the path's price; its first from the drawn day's own reference (a lead's move known then, the
     // later days' not)
     const double base = last * adj * (kq == 1 && !d.ref.empty() ? std::pow(pc / d.ref[(q - 1) * N + i], scale) : 1.0);
     const auto bar = [&](double x) { return scale == 1.0 ? base * x / pc : base * std::pow(x / pc, scale); };
-    const double o = r4 ? base * r4[0] : bar(d.O[q * N + i]), h = r4 ? base * r4[1] : bar(d.H[q * N + i]), l = r4 ? base * r4[2] : bar(d.L[q * N + i]),
-                 c = r4 ? base * r4[3] : bar(C);
+    const double o = r4 ? base * r4[0] : bar(b.O), h = r4 ? base * r4[1] : bar(b.H), l = r4 ? base * r4[2] : bar(b.L), c = r4 ? base * r4[3] : bar(C);
     last = c;
     // the value the drawn day traded beyond level x on the path (its volume spread evenly over its range, under x for a
     // buy, over it for a sale) covers the order: a low or a high that only touches a limit fills nothing there
-    const double V = d.V[q * N + i];
+    const double V = b.V;
     const auto covers = [&](double x, bool under) {
       if (!(ord.amount > 0) || !(V > 0) || !(h > l)) return true;
       const double part = under ? (std::min(h, x) - l) / (h - l) : (h - std::max(l, x)) / (h - l);
@@ -135,7 +142,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
       in = true;
       if (bought) *bought = true;
       const bool tH = tk > 0 && (late ? tk > E && c >= tk : o >= tk || (h >= tk && covers(tk, false)));
-      const bool stopped = sl > 0 && l <= sl && !(tH && !late && (o >= tk || d.highFirst(q, i)));
+      const bool stopped = sl > 0 && l <= sl && !(tH && !late && (o >= tk || b.highFirst));
       X = stopped ? std::min(sl, E) * ord.slip : tH ? std::max(tk, E) : c, mark = c;
       open = !stopped && !tH;
       if (!open || kq >= ord.hold) break;
@@ -143,7 +150,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     }
     if (sl > 0 && o <= sl) X = o * ord.slip, open = false;
     else if (tk > 0 && o >= tk) X = o, open = false;
-    else if (sl > 0 && l <= sl && !(tk > 0 && h >= tk && covers(tk, false) && d.highFirst(q, i))) X = sl * ord.slip, open = false;
+    else if (sl > 0 && l <= sl && !(tk > 0 && h >= tk && covers(tk, false) && b.highFirst)) X = sl * ord.slip, open = false;
     else if (tk > 0 && h >= tk && covers(tk, false)) X = tk, open = false;
     else mark = c;
     if (!open || kq >= ord.hold) break;
@@ -152,16 +159,17 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
 }
 
 // Real day q's bar of share i as ratios to its previous close raised to scale (4: open, high, low, close); zeros
-// without a previous close.
-inline void mcBar4(const Data& d, std::size_t i, std::size_t q, double scale, double* o4) {
+// without a previous close. entry: the session from its entry (a path's first day), not the whole of it.
+inline void mcBar4(const Data& d, std::size_t i, std::size_t q, double scale, bool entry, double* o4) {
   const std::size_t N = d.N;
   const double pc = q > 0 ? d.Cf[(q - 1) * N + i] : 0.0;
   if (!(pc > 0)) {
     o4[0] = o4[1] = o4[2] = o4[3] = 0.0;
     return;
   }
-  o4[0] = std::pow(d.O[q * N + i] / pc, scale), o4[1] = std::pow(d.H[q * N + i] / pc, scale);
-  o4[2] = std::pow(d.L[q * N + i] / pc, scale), o4[3] = std::pow(d.C[q * N + i] / pc, scale);
+  const Data::Entry b = entry ? d.entryAt(q, i) : Data::Entry{d.O[q * N + i], d.H[q * N + i], d.L[q * N + i]};
+  o4[0] = std::pow(b.O / pc, scale), o4[1] = std::pow(b.H / pc, scale), o4[2] = std::pow(b.L / pc, scale);
+  o4[3] = std::pow(d.C[q * N + i] / pc, scale);
 }
 
 // The fused kernel's table: a share's bars (mcBar4) over every real day a reset's paths draw from, computed once a
@@ -169,14 +177,14 @@ inline void mcBar4(const Data& d, std::size_t i, std::size_t q, double scale, do
 // (the days repeat: a few hundred real days serve thousands of path days). The same numbers.
 struct McTable {
   std::size_t lo = 1, hi = 0;  // the days held (none: lo > hi)
-  std::vector<double> r;       // 4 a day, from lo
+  std::vector<double> r, e;    // 4 a day, from lo: the whole sessions, and from their entries
 };
 inline void mcTable(const Data& d, std::size_t t0, std::size_t i, double scale, const McSpec& s, McTable& out) {
-  out.lo = 1, out.hi = 0, out.r.clear();
+  out.lo = 1, out.hi = 0, out.r.clear(), out.e.clear();
   if (scale == 1.0) return;  // mcSlot needs no ratios then
-  const std::size_t hi = t0 > 1 ? t0 : 1, lo = hi > s.window ? hi - s.window : 1;  // as mcDays
-  out.lo = lo, out.hi = hi, out.r.resize(4 * (hi - lo + 1));
-  for (std::size_t q = lo; q <= hi; ++q) mcBar4(d, i, q, scale, &out.r[4 * (q - lo)]);
+  const std::size_t hi = t0 > 1 ? t0 : 1, lo = mcFirst(d, t0, s);  // as mcDays
+  out.lo = lo, out.hi = hi, out.r.resize(4 * (hi - lo + 1)), out.e.resize(out.r.size());
+  for (std::size_t q = lo; q <= hi; ++q) mcBar4(d, i, q, scale, false, &out.r[4 * (q - lo)]), mcBar4(d, i, q, scale, true, &out.e[4 * (q - lo)]);
 }
 
 // A path's bars for share i as mcSlot's `pre`, read from the reset's table where it holds the day (any other day
@@ -186,8 +194,8 @@ inline void mcRatios(const Data& d, std::size_t i, const std::vector<std::size_t
   if (scale == 1.0) return;  // mcSlot computes these itself then
   for (std::size_t k = 0; k < days.size(); ++k) {
     const std::size_t q = days[k];
-    if (tab && q >= tab->lo && q <= tab->hi) std::copy_n(&tab->r[4 * (q - tab->lo)], 4, &out[4 * k]);
-    else mcBar4(d, i, q, scale, &out[4 * k]);
+    if (tab && q >= tab->lo && q <= tab->hi) std::copy_n(&(k ? tab->r : tab->e)[4 * (q - tab->lo)], 4, &out[4 * k]);
+    else mcBar4(d, i, q, scale, k == 0, &out[4 * k]);
   }
 }
 
@@ -221,7 +229,7 @@ inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>&
     std::vector<std::size_t> days;
     std::vector<double> pre;
     for (std::size_t p = a; p < e; ++p) {
-      mcDays(t0, d.T, s, mcMix(s.seed ^ mcMix(std::uint64_t(dayNum(d.days[t0])) * 1000003ULL + p)), false, days);
+      mcDays(d, t0, s, mcMix(s.seed ^ mcMix(std::uint64_t(dayNum(d.days[t0])) * 1000003ULL + p)), false, days);
       double sum = 0;
       for (std::size_t j = 0; j < S; ++j) {
         mcRatios(d, list[j], days, sc[j], pre, &tab[j]);
@@ -236,7 +244,7 @@ inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>&
 // The real future after t0 through the same simulator: the book's return.
 inline double mcReal(const Data& d, std::size_t t0, const std::vector<std::size_t>& list, const std::vector<McOrder>& orders, std::size_t k, const McSpec& s) {
   std::vector<std::size_t> days;
-  mcDays(t0, d.T, s, 0, true, days);
+  mcDays(d, t0, s, 0, true, days);
   double sum = 0;
   for (std::size_t j = 0; j < list.size(); ++j) sum += mcSlot(d, t0, list[j], days, orders[j]);
   return sum / double(std::max<std::size_t>(1, k));
