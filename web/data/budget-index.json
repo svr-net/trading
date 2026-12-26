@@ -7,7 +7,7 @@
   "APAC": 0.1,
   "EU": 0.1,
   "INDEX": 0.1,
-  "UK": 0.48537681961024737,
+  "UK": 0.48586253940817353,
   "US": 0.1
  },
  "record": {
@@ -278,8 +278,8 @@
   "dayentry=0,learnsize=2048,mccost=0": 2091
  },
  "annual": {
-  "dayentry=0,learnsize=8192,mccost=1": 0.00024161742169094048,
-  "dayentry=0,learnsize=8192,mccost=0": 0.001510309012734425,
+  "dayentry=0,learnsize=8192,mccost=1": -0.0014649992066121033,
+  "dayentry=0,learnsize=8192,mccost=0": 5.5598715107192387e-05,
   "dayentry=0,learnsize=4096,mccost=1": 0.0007714629571165329,
   "dayentry=0,learnsize=4096,mccost=0": -0.0008373836708680855,
   "dayentry=0,learnsize=2048,mccost=1": 0.0007714629571165329,
@@ -293,8 +293,8 @@
  "expected": {
   "daily": -1.2212204133214406e-06,
   "yearly": -0.000307700382602194,
-  "ordersPerDay": 0.05307760927743087,
-  "filled": 0.15966386554621848,
+  "ordersPerDay": 0.054861730597680645,
+  "filled": 0.15447154471544716,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
