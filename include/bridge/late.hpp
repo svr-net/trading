@@ -128,8 +128,8 @@ class Late {
     st_["stopSd"] = n(book, "stopSd"), st_["takeSd"] = book.contains("takeSd") && book["takeSd"].is_number() ? book["takeSd"] : ojson();
     std::map<std::string, double> sdOf;
     const int names = int(n(book, "names"));
-    const double side = n(book, "side"), minPrice = book.contains("minPrice") ? n(book, "minPrice") : 50.0;
-    if (names <= 0 || side <= 0) return "no names or no money in the signal file: nothing placed";
+    const double side = n(book, "money") / 2, minPrice = book.contains("minPrice") ? n(book, "minPrice") : 50.0;
+    if (names <= 0 || side <= 0) return "no names, or no money in the newest split: nothing placed";
     std::set<std::string> busy(avoid);
     for (const auto& p : ib_.positions())
       if (p.qty != 0) busy.insert(p.share.symbol);

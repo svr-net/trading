@@ -640,6 +640,31 @@ double dailyOf(const ojson& acc, const std::map<std::string, double>& rates) {
   return daily;
 }
 
+// The books traded beside a market's own (its "momentum" and "late" in the config), each with a share of the split of its
+// own, <MARKET>-<kind> (US-momentum, US-late: the name of its orders file too), and its record: the account's realised
+// results of it, after commissions, on the money it traded (the bridge's state in the store: a week's of momentum, a
+// day's of the last half-hour).
+const std::vector<std::string> BOOKS{"momentum", "late"};
+std::map<std::string, Record> bookRecords(const ojson& config) {
+  std::map<std::string, Record> out;
+  ojson state;
+  tryOJson("data/eoddata/bridge/state.json", state);
+  for (const auto& [m, cfg] : config["markets"].items())
+    for (const auto& kind : BOOKS) {
+      if (!cfg.contains(kind) || !cfg[kind].is_object()) continue;
+      Record& r = out[m + "-" + kind];
+      const std::string file = kind + "-" + m + ".json";
+      if (!state.contains("files") || !state["files"].contains(file) || !state["files"][file].is_string()) continue;
+      const ojson st = ojson::parse(state["files"][file].get<std::string>(), nullptr, false);
+      if (!st.is_object()) continue;
+      for (const auto& [list, day] : {std::pair{"weeks", "sold"}, std::pair{"days", "date"}})
+        if (st.contains(list))
+          for (const auto& x : st[list])
+            if (const double traded = x.value("traded", 0.0); traded > 0) r[x.value(day, std::string())] = x.value("made", 0.0) / traded;
+    }
+  return out;
+}
+
 // The account's split of its money across the markets, and this market's share of it: the learnt rule on every market's
 // record as published (web/data/budget-*.json) and this market's own, moved from the newest published split (the store's
 // books) by this one's evidence.
@@ -670,6 +695,7 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
   for (const auto& [m, bb] : pub)
     if (m != market && fresh(bb)) recs[m] = evidence(m, recordOf(bb.value("record", ojson::object())));
   recs[market] = evidence(market, record);
+  for (const auto& [b, r] : bookRecords(config)) recs[b] = evidence(b, r);
   if (!edges.empty()) splitEdges = edges;
   floor_ = paper ? acc.value("paper_floor", 0.05) : 0.0;
   std::map<std::string, double> floors;  // paper_floors: a market's own floor on paper ({"US": 0.3, "UK": 0.1})
@@ -749,6 +775,17 @@ void stampSplit(ojson& b, const Split& sp) {
   std::strftime(at, sizeof at, "%Y-%m-%dT%H:%M:%SZ", &u);
   b["at"] = at;
 }
+
+// The money a book beside the market's has on the newest split (its floor before one has it), and the names it is
+// spread over: at most the config's, each an order of MIN_ORDER at least.
+double bookMoney(const ojson& config, const std::string& market, const std::string& kind) {
+  const ojson acc = config.value("account", ojson::object());
+  const auto rates = fxRates("data/futures.csv");
+  const auto prior = priorSplit(config);
+  const auto it = prior.find(market + "-" + kind);
+  return dailyOf(acc, rates) * rates.at(CURRENCY.at(market)) * (it != prior.end() ? it->second.w : acc.value("paper_floor", 0.05));
+}
+int namesFor(double money, int most) { return std::clamp(int(money / MIN_ORDER), 1, most); }
 
 std::map<std::string, std::vector<double>> ordersOf(const std::string& path) {  // each day's orders' results (unfilled 0)
   std::map<std::string, std::vector<double>> out;
@@ -2376,6 +2413,20 @@ int cmdTest() {
       writeFile("config.json", R"({"markets": {"UK": {}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0.05, "market_cap": 0.6, "fund_t": 1}})");
       const ojson capB = splitWith(rec["APAC"]);  // the cap changed: the filter's state, learnt under the old one, not carried
       const bool fresh_ = said.find("(no earlier state)") != std::string::npos;
+      {  // a book beside a market's: its share learnt from its own realised results, its money and names from it
+        writeFile("config.json", R"({"markets": {"UK": {"late": {"names": 5}, "momentum": {"names": 10}}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0.05, "market_cap": 0.6, "fund_t": 1}})");
+        ojson halves = {{"days", ojson::array()}};
+        int k = 0;
+        for (const auto& [d, v] : rec["EU"]) halves["days"].push_back({{"date", d}, {"made", (k++ % 3 ? 20.0 : -10.0)}, {"traded", 10000.0}});
+        const ojson weeks = {{"weeks", {{{"sold", "2026-12-24"}, {"made", -300.0}, {"traded", 15000.0}}}}};
+        writeFile("data/eoddata/bridge/state.json", ojson{{"files", {{"late-UK.json", halves.dump()}, {"momentum-UK.json", weeks.dump()}}}}.dump());
+        const auto br = bookRecords(readOJson("config.json"));
+        const ojson b = splitWith(rec["APAC"])["split"];
+        check(br.size() == 2 && br.at("UK-late").size() == rec["EU"].size() && std::fabs(br.at("UK-momentum").at("2026-12-24") + 0.02) < 1e-12 &&
+                  b.value("UK-late", 0.0) > 0.2 && std::fabs(b.value("UK-momentum", 0.0) - 0.05) < 0.01,
+              "a book beside a market's own: more than its floor only on its own realised results (" + b.dump() + ")");
+        check(namesFor(2589, 10) == 5 && namesFor(1294, 5) == 2 && namesFor(100, 5) == 1 && namesFor(25000, 10) == 10, "a book's names: at most the config's, each the smallest order at least");
+      }
       fs::current_path(home);
       fs::remove_all(sd);
       const double e1 = edge["split"].value("EU", 0.0), e2 = gone["split"].value("EU", 0.0);
@@ -2666,7 +2717,7 @@ int cmdTest() {
 // in the closing auction. Every pick under a stop and a take-profit until 15:49, distances in the share's own spread of
 // its last half-hour, learnt by replaying the market's last `replay` sessions as the bridge trades them, each pick
 // paying its quoted spread measured at IBKR (SPREADS: the store's spreads/<MARKET>). Its settings are the market's
-// "late" in the config (names a side, money a side, the lowest price, the window, the sessions replayed); none there:
+// "late" in the config (the most names a side, the lowest price, the window, the sessions replayed); none there:
 // nothing written (the bridge then trades no last half-hour).
 //   late --market US --intraday data/intraday --out data/eoddata/orders/US-late.json [--spreads DIR] [--config FILE]
 int cmdLate(const std::vector<std::string>& a) {
@@ -2679,8 +2730,8 @@ int cmdLate(const std::vector<std::string>& a) {
   }
   const ojson& cfg = config["markets"][market]["late"];
   const std::size_t lookback = cfg.value("lookback", 40), replay = cfg.value("replay", 250);
-  const int names = cfg.value("names", 5);
-  const double side = cfg.value("side", 25000.0), minPrice = cfg.value("minPrice", 50.0);
+  const double side = bookMoney(config, market, "late") / 2, minPrice = cfg.value("minPrice", 50.0);
+  const int names = namesFor(side, cfg.value("names", 5));
   std::map<std::string, opening::Days> bars;  // ticker -> its days
   std::set<std::string> sessions;
   for (const std::string ex : {"NYSE", "NASDAQ"}) {
@@ -2724,7 +2775,6 @@ int cmdLate(const std::vector<std::string>& a) {
                 {"from", w.front()},
                 {"lookback", lookback},
                 {"names", names},
-                {"side", side},
                 {"minPrice", minPrice},
                 {"stopSd", lim.stop},
                 {"takeSd", std::isfinite(lim.take) ? ojson(lim.take) : ojson()},
@@ -2757,7 +2807,7 @@ int cmdMomentum(const std::vector<std::string>& a) {
     return 0;
   }
   const ojson& cfg = config["markets"][market]["momentum"];
-  const int lookback = cfg.value("lookback", 126), skip = cfg.value("skip", 21), names = cfg.value("names", 10);
+  const int lookback = cfg.value("lookback", 126), skip = cfg.value("skip", 21), most = cfg.value("names", 10), names = namesFor(bookMoney(config, market, "momentum"), most);
   const double minPrice = cfg.value("minPrice", 5.0), minValue = cfg.value("minValue", 5e6);
   std::string text;
   if (!tryRead(csv, text)) die("momentum " + market + ": cannot read " + csv);
@@ -2784,7 +2834,7 @@ int cmdMomentum(const std::vector<std::string>& a) {
   for (const auto& [t, d] : days) scores[t] = momentum::score(d, sess, lookback, skip, minPrice, minValue);
   const auto r = momentum::ranked(scores);
   ojson rank = ojson::array();
-  for (std::size_t i = 0; i < r.size() && i < std::size_t(3 * names); ++i)
+  for (std::size_t i = 0; i < r.size() && i < std::size_t(3 * most); ++i)
     rank.push_back({{"ticker", r[i].first}, {"mom", r[i].second.mom}, {"close", r[i].second.close}, {"value", r[i].second.medValue}});
   ojson book = {{"asOf", sess.back()},
                 {"kind", "momentum"},
@@ -2793,7 +2843,6 @@ int cmdMomentum(const std::vector<std::string>& a) {
                 {"lookback", lookback},
                 {"skip", skip},
                 {"names", names},
-                {"money", cfg.value("money", 25000.0)},
                 {"eligible", r.size()},
                 {"about", cfg.value("about", std::string())},
                 {"ranked", rank}};

@@ -476,7 +476,7 @@ class Bridge {
       ojson bk;
       if (action == "enter") {
         try {
-          bk = ojson::parse(csv::slurp(book::fetch(m + "-late").string()));
+          bk = book::beside(m, "late");
         } catch (const std::exception& e) {
           return {true, m + " last half-hour (enter): no signal file (orders/" + m + "-late.json: " + e.what() + "): nothing placed", false};
         }
@@ -512,7 +512,7 @@ class Bridge {
       ojson bk;
       if (action == "enter") {
         try {
-          bk = ojson::parse(csv::slurp(book::fetch(m + "-momentum").string()));
+          bk = book::beside(m, "momentum");
         } catch (const std::exception& e) {
           return {true, m + " weekly momentum (enter): no ranking (orders/" + m + "-momentum.json: " + e.what() + "): nothing placed", false};
         }
