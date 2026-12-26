@@ -1,13 +1,13 @@
 {
  "market": "UK",
  "date": "2026-12-24",
- "score": 0.0006864360614535764,
- "share": 0.48586255100688014,
+ "score": 0.0006867391757337963,
+ "share": 0.4885807026307669,
  "allocation": {
   "APAC": 0.1,
   "EU": 0.1,
   "INDEX": 0.1,
-  "UK": 0.48586255100688014,
+  "UK": 0.4885807026307669,
   "US": 0.1
  },
  "record": {
@@ -191,7 +191,7 @@
   "2026-09-15": 0.0,
   "2026-09-16": 0.0,
   "2026-09-17": 0.0138091,
-  "2026-09-18": 0.0,
+  "2026-09-18": 4.615e-05,
   "2026-09-21": 0.0,
   "2026-09-22": 0.0,
   "2026-09-23": 0.0,
@@ -262,41 +262,41 @@
   "2026-12-23": 0.0,
   "2026-12-24": 0.0
  },
- "total": 19264.323823159535,
+ "total": 19372.097828327223,
  "currency": "GBP",
  "slots": [
   2
  ],
  "next": 1,
- "amount": 19264.323823159535,
+ "amount": 19372.097828327223,
  "chosen": {
-  "dayentry=0,learnsize=1024,mccost=1": 937,
-  "dayentry=0,learnsize=1024,mccost=0": 542,
-  "dayentry=0,learnsize=2048,mccost=1": 119,
-  "dayentry=0,learnsize=2048,mccost=0": 0,
-  "dayentry=0,learnsize=4096,mccost=1": 25,
-  "dayentry=0,learnsize=4096,mccost=0": 582
+  "dayentry=0,learnsize=1024,mccost=1": 868,
+  "dayentry=0,learnsize=1024,mccost=0": 544,
+  "dayentry=0,learnsize=2048,mccost=1": 92,
+  "dayentry=0,learnsize=2048,mccost=0": 64,
+  "dayentry=0,learnsize=4096,mccost=1": 49,
+  "dayentry=0,learnsize=4096,mccost=0": 588
  },
  "annual": {
-  "dayentry=0,learnsize=1024,mccost=1": 0.29018328680869077,
-  "dayentry=0,learnsize=1024,mccost=0": 0.2611010923837332,
-  "dayentry=0,learnsize=2048,mccost=1": 0.22612665643789898,
-  "dayentry=0,learnsize=2048,mccost=0": 0.20564818948816066,
-  "dayentry=0,learnsize=4096,mccost=1": 0.2129325683648396,
-  "dayentry=0,learnsize=4096,mccost=0": 0.239449568553348
+  "dayentry=0,learnsize=1024,mccost=1": 0.2705641802479263,
+  "dayentry=0,learnsize=1024,mccost=0": 0.2510762696802634,
+  "dayentry=0,learnsize=2048,mccost=1": 0.22103981008835497,
+  "dayentry=0,learnsize=2048,mccost=0": 0.1998181823122183,
+  "dayentry=0,learnsize=4096,mccost=1": 0.21216107225801295,
+  "dayentry=0,learnsize=4096,mccost=0": 0.22601594484741974
  },
  "auto": {
-  "annual": 0.28491377874750623,
-  "cumulative": 7.967004341589979,
-  "sharpe": 2.6931657964330187
+  "annual": 0.25589790075300567,
+  "cumulative": 6.342609417417387,
+  "sharpe": 2.5673706129880425
  },
  "expected": {
-  "daily": 0.0031334254283667613,
-  "yearly": 1.1998488939519363,
-  "ordersPerDay": 2.5383219954648526,
-  "filled": 0.1509737359299625,
-  "lastYearDaily": 0.0033075709755291016,
-  "lastYearYearly": 1.2982144023101219
+  "daily": 0.003038750964029215,
+  "yearly": 1.148143776943321,
+  "ordersPerDay": 2.505668934240363,
+  "filled": 0.15384615384615385,
+  "lastYearDaily": 0.003540051927910053,
+  "lastYearYearly": 1.4363908260534681
  },
  "learnt": {
   "settings": "dayentry=0,learnsize=1024,mccost=1",
