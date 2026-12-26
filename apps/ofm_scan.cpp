@@ -350,7 +350,10 @@ std::map<std::string, double> splitNoise(const std::map<std::string, Record>& re
 // adds), so a scan whose records barely carry the difference moves the money little and a steady difference moves it
 // all the way. How fast the true split itself changes is learnt from the scans: the part of each scan's surprise that
 // neither the filter's uncertainty nor the scan's noise explains, averaged over the scans (over the split's window).
-// Without an earlier state a market's share is this scan's. The shares together never more than the whole.
+// Without an earlier state a market's share is this scan's, and so after a change of the cap a market's share has (a
+// state learnt under another cap measured another split: after the cap went from 50% to 60%, 26 Dec, the filter, sure of
+// the UK's 49% from its scans at 50%, took this scan's 60% for noise and moved it 0.1 points). The shares together never
+// more than the whole.
 struct SplitState {
   double w = 0;   // the share
   double p = -1;  // its uncertainty (a variance; < 0: none yet)
@@ -612,6 +615,7 @@ std::map<std::string, SplitState> priorSplit(const ojson& config) {
   }
   std::map<std::string, SplitState> st;
   if (best.is_null() || !best.contains("filter") || !best["filter"].is_object()) return st;
+  if (std::fabs(best.value("splitCap", 0.5) - config.value("account", ojson::object()).value("market_cap", 0.5)) > 1e-9) return st;  // learnt under another cap
   for (auto it = best["split"].begin(); it != best["split"].end(); ++it) {
     if (!it.value().is_number()) continue;
     SplitState s;
@@ -656,6 +660,7 @@ struct Split {
   std::map<std::string, double> alloc;       // each market's share of the account's limit
   std::map<std::string, SplitState> filter;  // the split's filter, carried to the next scan in the book
   double share = 1.0, floor = 0.0;           // this market's share; the least each market has on paper
+  double cap = 0.5;                          // the most a market has (account.market_cap): what the filter learnt under
   std::string moved, rule, edges;            // said: the split moved, the rule learnt, each market's case for money (fund_t)
 };
 Split splitOf(const ojson& config, const std::string& market, const Record& record, double daily, const std::map<std::string, double>& rates, bool paper) {
@@ -699,9 +704,10 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
   std::map<std::string, double> floors;  // paper_floors: a market's own floor on paper ({"US": 0.3, "UK": 0.1})
   if (paper && acc.contains("paper_floors") && acc["paper_floors"].is_object())
     for (auto it = acc["paper_floors"].begin(); it != acc["paper_floors"].end(); ++it) floors[it.key()] = it.value().get<double>();
-  const LearntSplit ls = learntSplit(recs, acc.value("market_cap", 0.5), floor_, &floors);
+  const double cap = acc.value("market_cap", 0.5);
+  const LearntSplit ls = learntSplit(recs, cap, floor_, &floors);
   {  // the split moved from the newest published one (its filter's state) toward this scan's by this scan's evidence
-    const auto noise = splitNoise(recs, acc.value("market_cap", 0.5), floor_, &floors, ls.w);
+    const auto noise = splitNoise(recs, cap, floor_, &floors, ls.w);
     filterState = priorSplit(config);
     for (const auto& [m, v] : fixed) filterState.erase(m);  // a fixed share carries no learnt state
     const bool had = !filterState.empty();
@@ -760,7 +766,7 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
     const double freeRoom = std::max(0.0, 1.0 - own - others);
     share = std::min({share, own + freeRoom / double(growers), std::max(0.0, 1.0 - others)});
   }
-  return {alloc, filterState, share, floor_, moved, splitRule, splitEdges};
+  return {alloc, filterState, share, floor_, cap, moved, splitRule, splitEdges};
 }
 // The split written into a budget, and when: the bridge sizes every market on the newest one. A share under SPLIT_FLOOR
 // written as none: the split's weights never reach 0 exactly (US 2.4e-129, EU 4e-13, 18 Dec), and a market given any share
@@ -773,7 +779,7 @@ void stampSplit(ojson& b, const Split& sp) {
   if (!sp.filter.empty()) {
     ojson fs_ = ojson::object();
     for (const auto& [m, fst] : sp.filter) fs_[m] = {{"p", fst.p}, {"q", fst.q}, {"n", fst.n}};
-    b["filter"] = fs_, b["splitState"] = SPLIT_STATE;
+    b["filter"] = fs_, b["splitState"] = SPLIT_STATE, b["splitCap"] = sp.cap;
   }
   const std::time_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
   std::tm u{};
@@ -2402,18 +2408,24 @@ int cmdTest() {
       writeFile("report/budget.json", ojson{{"market", "UK"}, {"date", today()}, {"record", recJ(rec["UK"])}, {"next", 2}}.dump());
       writeFile("report/ofm.json", ojson{{"budget", {{"trades", 2}}}}.dump());
       writeFile("data/eoddata/orders/UK.json", ojson{{"orders", ojson::array()}, {"budget", {{"full", 17000.0}, {"trades", 2}, {"split", {{"UK", 0.5}, {"EU", 0.5}}}, {"at", "2026-01-01T00:00:00Z"}}}}.dump());
+      std::string said;  // the newest publishing's words
       const auto splitWith = [&](const Record& eu) {  // EU's record as main holds it when the publishing runs
         writeFile("web/data/budget-eu.json", ojson{{"market", "EU"}, {"date", today()}, {"record", recJ(eu)}}.dump());
-        std::ostringstream said;
-        auto* out = std::cout.rdbuf(said.rdbuf());
+        std::ostringstream s;
+        auto* out = std::cout.rdbuf(s.rdbuf());
         cmdSplit({"split", "--market", "UK", "--config", "config.json", "--fx", "fx.csv"});
         std::cout.rdbuf(out);
+        said = s.str();
         return readOJson("data/eoddata/orders/UK.json")["budget"];
       };
       const ojson edge = splitWith(rec["EU"]), gone = splitWith(rec["APAC"]);  // EU's newest record: an edge, then none
       const ojson budgetJ = readOJson("report/budget.json"), page = readOJson("report/ofm.json")["budget"];
       writeFile("config.json", R"({"markets": {"UK": {}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0, "market_cap": 1, "fund_t": 1, "fund": {"EU": 0.1}}})");
       const ojson fixedB = splitWith(rec["APAC"]);  // EU's newest record without an edge, its share fixed by the account
+      const bool carried = said.find("from the newest published one") != std::string::npos;
+      writeFile("config.json", R"({"markets": {"UK": {}, "EU": {}}, "account": {"daily_max": 20000, "currency": "EUR", "paper": true, "paper_floor": 0, "market_cap": 0.6, "fund_t": 1, "fund": {"EU": 0.1}}})");
+      const ojson capB = splitWith(rec["APAC"]);  // the cap changed: the filter's state, learnt under the old one, not carried
+      const bool fresh_ = said.find("(no earlier state)") != std::string::npos;
       fs::current_path(home);
       fs::remove_all(sd);
       const double e1 = edge["split"].value("EU", 0.0), e2 = gone["split"].value("EU", 0.0);
@@ -2424,6 +2436,8 @@ int cmdTest() {
       const double fe = fixedB["split"].value("EU", 0.0), fu = fixedB["split"].value("UK", 0.0);
       check(std::fabs(fe - 0.1) < 1e-12 && fu > 0 && fe + fu <= 1 + 1e-12 && !fixedB["filter"].contains("EU"),
             "a fixed share: EU " + f("%.0f%%", 100 * fe) + " whatever its record, outside the learnt split (UK " + f("%.0f%%", 100 * fu) + ")");
+      check(carried && fresh_ && std::fabs(fixedB.value("splitCap", 0.0) - 1.0) < 1e-12 && std::fabs(capB.value("splitCap", 0.0) - 0.6) < 1e-12 && capB["split"].value("UK", 1.0) <= 0.6 + 1e-12,
+            "the split's filter carried under the same cap and started afresh at a new one (UK " + f("%.0f%%", 100 * capB["split"].value("UK", 0.0)) + " at a cap of 60%)");
     }
     {  // each market's learnt settings: every combination, the later setting fastest; none without learn
       const auto none = learnVariants(ojson::parse(R"({"params": {"hold": 2}})"), "T");
