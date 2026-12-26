@@ -12,7 +12,7 @@
 //          (its percentile, and whether inside the 5-95% band) says whether the simulation is honest.
 //
 // The fused kernel: one path's draw and every share's slot on it in one pass, run in parallel over the paths by the
-// chosen back end. The random numbers are counter-based (a hash of the seed, the reset and the path), so every back
+// chosen back end. The random numbers are counter-based (a hash of the seed, the reset's date and the path), so every back
 // end draws the same paths and gives the same results.
 #pragma once
 
@@ -205,7 +205,7 @@ struct McShape {
 
 // shape: each listed share's from the encoder (empty: the plain Monte Carlo).
 inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>& list, const std::vector<McOrder>& orders, std::size_t k, const McSpec& s,
-                  std::uint64_t resetKey, const Backend& b, McReset& r, const std::vector<McShape>& shape = {}) {
+                  const Backend& b, McReset& r, const std::vector<McShape>& shape = {}) {
   const std::size_t P = s.paths, S = list.size();
   r.book.assign(P, 0.0), r.share.assign(S * P, 0.0);
   std::vector<double> adj(S), sc(S, 1.0);
@@ -221,7 +221,7 @@ inline void mcRun(const Data& d, std::size_t t0, const std::vector<std::size_t>&
     std::vector<std::size_t> days;
     std::vector<double> pre;
     for (std::size_t p = a; p < e; ++p) {
-      mcDays(t0, d.T, s, mcMix(s.seed ^ mcMix(resetKey * 1000003ULL + p)), false, days);
+      mcDays(t0, d.T, s, mcMix(s.seed ^ mcMix(std::uint64_t(dayNum(d.days[t0])) * 1000003ULL + p)), false, days);
       double sum = 0;
       for (std::size_t j = 0; j < S; ++j) {
         mcRatios(d, list[j], days, sc[j], pre, &tab[j]);

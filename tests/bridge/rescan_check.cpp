@@ -7,6 +7,8 @@
 // 5-minute bars as today has (the engine's --split), never today's or a later session.
 #include <sys/stat.h>
 
+#include <algorithm>
+#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -87,6 +89,19 @@ echo '{"asOf":"2026-12-09","orders":[{"ticker":"AAA","limit":100.5}]}' > now.jso
     const std::string want = "date,ticker,open,high,low,close,volume,lowfirst\n2026-12-07,BBB,49,50,48,49.5,100,0\n2026-12-08,AAA,99,101,98,100,5000,0\n"
                              "2026-12-08,BBB,50,51,49,50,200,1\n2026-12-09,AAA,100,101,99,100.5,0,\n2026-12-09,BBB,50,51,49,50.5,0,\n";
     expect(slurp(day / "seen.csv") == want, "the evening's file read again once changed, the shares' lines in its order: " + slurp(day / "seen.csv"));
+  }
+  {  // a long history: each share's last kCheckSessions sessions only, then the session so far
+    const auto dayOf = [](int k) { return std::format("{:%F}", std::chrono::sys_days{std::chrono::year{2022} / 1 / 1} + std::chrono::days{k}); };
+    std::ofstream csv(day / "stocks.csv");
+    csv << "date,ticker,open,high,low,close,volume,lowfirst\n";
+    for (int k = 0; k < int(bridge::rescan::kCheckSessions) + 2; ++k) csv << dayOf(k) << ",AAA,99,101,98,100,5000,0\n";
+    csv.close();
+    stand(R"(cp now.csv seen.csv; echo '{"orders":[]}' > now.json)");
+    bridge::rescan::run("UK", "2026-12-09", {{"AAA", {{100, 101, 99, 100.5}}}});
+    const std::string got = slurp(day / "seen.csv");
+    expect(std::count(got.begin(), got.end(), '\n') == long(bridge::rescan::kCheckSessions) + 2 && got.find(dayOf(1) + ",") == std::string::npos &&
+               got.find("\n" + dayOf(2) + ",AAA") != std::string::npos && got.find("\n2026-12-09,AAA") != std::string::npos,
+           "the last " + std::to_string(bridge::rescan::kCheckSessions) + " sessions and today's only");
   }
   stand("exit 3");
   expect(bridge::rescan::run("UK", "2026-12-09", bars).is_null(), "the engine failed: no answer");

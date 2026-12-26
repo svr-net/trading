@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <map>
@@ -18,6 +19,13 @@
 namespace strat {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+
+// A day "yyyy-mm-dd" as the number yyyymmdd: what a day's random draws are keyed by (its date, not its place in the
+// data, so a share's futures are the same however far back the data starts: the 5-minute checks read only the years
+// they use)
+inline int dayNum(const std::string& day) {
+  return day.size() >= 10 ? std::atoi(day.substr(0, 4).c_str()) * 10000 + std::atoi(day.substr(5, 2).c_str()) * 100 + std::atoi(day.substr(8, 2).c_str()) : 0;
+}
 
 // The market as known after the close of day t: every read of a later day throws.
 struct Data {

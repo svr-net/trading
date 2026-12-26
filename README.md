@@ -60,9 +60,12 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   under the fingerprint of all it read, so each check after the session's first adds only the last sessions, with the
   same numbers (only for the trades learnt in the evening's frame: one learnt from the check's minute differs at every
   check); a check reads none of the learn cache and the bridge reads the evening's bars once a session (a check:
-  about 114 ms of engine time to 14 ms in the UK; a replayed fortnight 143 s to 40 s, the same days and fills). The
-  scan's replays keep their checks' learning a session a file (`OFM_CHECKS_CACHE`, in GitHub's Actions cache from
-  night to night: derived, the US's about 90 MB a setting), so each night learns only its new session's checks.
+  about 114 ms of engine time to 14 ms in the UK; a replayed fortnight 143 s to 40 s, the same days and fills). A
+  check reads each share's last 1000 sessions only: the Monte Carlo's draws are keyed by the reset's date, not its
+  place in the data, so its orders are the same as from the whole 10 years (the US's discovery checks 5.1 s to 2.8 s).
+  The scan replays the split's year (each setting's last 250 sessions; on 10 years every session with 5-minute bars
+  was 790 in the UK, past the scan's 300 minutes) and keeps its checks' learning a session a file
+  (`OFM_CHECKS_CACHE`, in GitHub's Actions cache from night to night: derived, the US's about 90 MB a setting).
   The scan runs its engines (one per book size, then the final sizes) as actors of their own, at once as the memory
   allows, the CPU's threads shared out among them (`OFM_THREADS`).
 - **Back ends (`backends/*.cpp`):** `serial` (one thread) and `threads` (the default) give identical results.

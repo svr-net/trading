@@ -273,20 +273,26 @@ inline void writeSplit(const fs::path& file, const fs::path& root, const std::st
 // than `seconds`.
 // held: the shares held, each with the sessions it may still be held (today's included): judged by holding them from
 // now, not as buys (a line "TICKER n" of the engine's --rescan list).
+// A check reads each share's last 1000 sessions: the engine's longest look back is the Monte Carlo's 750, and its
+// draws are keyed by date, so its orders are the same as from the whole history (the US's discovery checks on 10
+// years, 25 Dec: the same orders from 2016's start as from mid-2023's; 5.1 s a check on 2016's, 2.8 s on 2023's)
+inline constexpr std::size_t kCheckSessions = 1000;
+
 inline nlohmann::ordered_json run(const std::string& market, const std::string& day, const Bars& bars, const std::map<std::string, long long>& held = {}, int seconds = 120) {
   const fs::path dir = prepared(market, day);
   if (dir.empty() || bars.empty()) return nullptr;
   std::vector<std::string> args = nlohmann::json::parse(std::ifstream(dir / "args.json")).get<std::vector<std::string>>();
   const auto csv = std::find(args.begin(), args.end(), "--csv");
   if (csv == args.end() || csv + 1 == args.end()) return nullptr;
-  {  // the evening's bars of the shares checked (only theirs, in the file's order) and the session so far
+  {  // the evening's bars of the shares checked (only theirs, each its last kCheckSessions, in the file's order) and the session so far
     const auto ev = evening(dir / *(csv + 1));
     if (!ev) return nullptr;
     const auto& cols = ev->cols;
     std::vector<const std::pair<std::size_t, std::string>*> lines;
     for (const auto& [tk, b] : bars)
       if (const auto r = ev->rows.find(tk); r != ev->rows.end())
-        for (const auto& x : before(r->second, day)) lines.push_back(&x);
+        if (const auto h = before(r->second, day); !h.empty())
+          for (const auto& x : h.subspan(h.size() > kCheckSessions ? h.size() - kCheckSessions : 0)) lines.push_back(&x);
     std::sort(lines.begin(), lines.end(), [](const auto* x, const auto* y) { return x->first < y->first; });
     std::ofstream out(dir / "now.csv");
     out << ev->header << "\n";
