@@ -216,13 +216,14 @@ jobs:
       # market's book carries the split made there, on every market's newest record.
       - name: Push the new data to the EOD store (svr-net/eod, libgit2)
         if: ${{ always() }}
-        # A failure here (e.g. an expired EOD_TOKEN) is reported but does not stop the page's scan.
-        continue-on-error: true
+        # The bridge places the orders kept here: a failure fails the job (the page is published by then, the report emailed all the same).
         env:
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
-        run: ofm ofm_eod push --dir data/eoddata --message "$MARKET data $(date -u +%Y-%m-%d)" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -o pipefail
+          ofm ofm_eod push --dir data/eoddata --message "$MARKET data $(date -u +%Y-%m-%d)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Email the daily report (scheduled runs, or when asked)
-        if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.email) }}
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.email) }}
         env:
           SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}

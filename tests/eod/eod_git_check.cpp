@@ -149,6 +149,20 @@ int main(int argc, char** argv) {
            "ofm_eod: another job's push first: this one made again on top of it, both kept");
     Out again = run(ofm + " sync --dir " + wc + " --url file://" + origin);
     expect(again.code == 0 && fs::exists(fs::path(wc) / "from/another.json"), "ofm_eod: synced again, the other job's file here");
+    // a file of the store a folder now (the checks' bars, once one file, a month a file), then a file again
+    fs::remove(fs::path(wc) / "orders/US.json");
+    fs::create_directories(fs::path(wc) / "orders/US.json");
+    std::ofstream(fs::path(wc) / "orders/US.json/2026-12.csv") << "month\n";
+    commit(origin, {{"from/third.json", "y\n"}}, "a third job");
+    Out folder = run(ofm + " push --dir " + wc + " --message folder");
+    auto g3 = tip(origin).first;
+    fs::remove_all(fs::path(wc) / "orders/US.json");
+    std::ofstream(fs::path(wc) / "orders/US.json") << "file\n";
+    Out file = run(ofm + " push --dir " + wc + " --message file");
+    auto g4 = tip(origin).first;
+    expect(folder.code == 0 && g3["orders/US.json/2026-12.csv"] == "month\n" && !g3.count("orders/US.json") && g3.count("from/third.json") && file.code == 0 && g4["orders/US.json"] == "file\n" &&
+               !g4.count("orders/US.json/2026-12.csv"),
+           "ofm_eod: a file made a folder, another job first, and a folder made a file: pushed as they are");
   }
   fs::remove_all(w);
   git_libgit2_shutdown();
