@@ -157,6 +157,7 @@
     "paper": true,
     "reserve": 12000,
     "paper_floor": 0,
+    "market_cap": 0.6,
     "fund_t": 1,
     "fund": {"UK": "always", "EU": 0.1, "US": 0.1, "APAC": 0.1, "INDEX": 0.1}
   }
