@@ -100,7 +100,9 @@ Prices are never published, only results.
 ## Schedule
 
 `.github/workflows/uk-portfolio.yml` runs on weekday evenings. It updates the data, runs each market's model
-(`apps/ofm_scan run`, which also sizes the book and splits the account's money over the markets),
+(`apps/ofm_scan run`, which also sizes the book and splits the account's money over the markets: at most
+`account.market_cap` a market, 60% since 26 Dec when the UK alone made money on 10 years, the others at least their
+`account.fund` share),
 publishes the results to the page (`ofm_scan track`, `index`), writes the orders to the private store for the
 bridge and emails the report (`ofm_scan mail`).
 
