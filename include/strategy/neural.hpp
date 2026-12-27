@@ -123,6 +123,9 @@ struct NnProfile {
   // -0.05%; the record says by how much to believe it.
   double ca = 0, cb = 1;
   bool calibrated = false;
+  // The variance of that forecast at x: v[0] + 2 v[1] (x - mx) + v[2] (x - mx)^2, the calibration line's own error with
+  // the trades of one day counted together (they move together: a day's hundred trades are not a hundred findings).
+  double mx = 0, var[3] = {};
   template <class F, class G>
   void row(const F* f, const G* tf, double* x, bool own = true) const {  // the fifth each trait fell in (the first: none), the bases
     for (std::size_t k = 0; k < kT; ++k) {
@@ -143,18 +146,16 @@ struct NnProfile {
   // its calibrated forecast for a candidate: what the trades it forecast alike made after their costs (in volatilities)
   template <class F, class G>
   double expected(const F* f, const G* tf) const { return ca + cb * nv(f, tf); }
+  // its standard error
+  template <class F, class G>
+  double error(const F* f, const G* tf) const {
+    const double u = nv(f, tf) - mx;
+    return std::sqrt(std::max(0.0, var[0] + 2 * var[1] * u + var[2] * u * u));
+  }
   void fit(const std::vector<NnSample>& all, const std::vector<NnSample>& others, std::size_t t0) {
     const NnGateRecord r(all, t0);
     proof = r.t(), proven = r.n[0] + r.n[1] >= kMin && proof >= kProve;
-    {
-      double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
-      for (const NnSample& x : all)
-        if (x.trade && x.own && x.ready <= t0 && std::isfinite(x.gate)) n += 1, sx += x.gate, sy += x.nv, sxx += double(x.gate) * x.gate, sxy += double(x.gate) * x.nv;
-      if (n >= kMin) {
-        const double vx = sxx / n - (sx / n) * (sx / n), cv = sxy / n - (sx / n) * (sy / n);
-        cb = vx > 0 ? std::clamp(cv / vx, 0.0, 1.0) : 0.0, ca = sy / n - cb * sx / n, calibrated = true;
-      }
-    }
+    calibrate(all, t0);
     std::vector<const NnSample*> s, own;
     for (const auto* v : {&all, &others})
       for (const NnSample& x : *v)
@@ -175,6 +176,25 @@ struct NnProfile {
     else if (nOther > 0) std::copy(pool, pool + kP, w);
     else return;
     fitted = true;
+  }
+  // The calibration line on the record known at t0, and its error by the days the outcomes were known.
+  void calibrate(const std::vector<NnSample>& all, std::size_t t0) {
+    double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    const auto known = [&](const NnSample& x) { return x.trade && x.own && x.ready <= t0 && std::isfinite(x.gate); };
+    for (const NnSample& x : all)
+      if (known(x)) n += 1, sx += x.gate, sy += x.nv, sxx += double(x.gate) * x.gate, sxy += double(x.gate) * x.nv;
+    if (n < kMin) return;
+    const double vx = sxx / n - (sx / n) * (sx / n), cv = sxy / n - (sx / n) * (sy / n);
+    mx = sx / n, cb = vx > 0 ? std::clamp(cv / vx, 0.0, 1.0) : 0.0, ca = sy / n - cb * mx, calibrated = true;
+    std::map<std::size_t, std::array<double, 2>> days;  // each day's misses summed: of the mean, of the slope
+    for (const NnSample& x : all)
+      if (known(x)) {
+        const double e = x.nv - ca - cb * x.gate;
+        auto& q = days[x.ready];
+        q[0] += e / n, q[1] += vx > 0 ? e * (x.gate - mx) / (n * vx) : 0.0;
+      }
+    var[0] = var[1] = var[2] = 0;
+    for (const auto& [day, q] : days) var[0] += q[0] * q[0], var[1] += q[0] * q[1], var[2] += q[1] * q[1];
   }
   // The fit of these trades shrunk toward prior, a fifth's effect kept only where most quarters on their own agree on it
   // (else the prior's); false: too few quarters to tell.
@@ -307,6 +327,8 @@ class DiffNet {
   double expectedOf(const F* f, const G* tf) const {
     return gate_.fitted && gate_.calibrated ? gate_.expected(f, tf) : std::numeric_limits<double>::quiet_NaN();
   }
+  template <class F, class G>
+  double errorOf(const F* f, const G* tf) const { return gate_.error(f, tf); }
   bool gated() const { return gate_.fitted; }
   bool filters() const { return gate_.fitted && gate_.proven; }  // its record in this market shows it keeps the better trades
   const NnProfile& behaviour() const { return gate_; }
@@ -456,7 +478,7 @@ class DiffNet {
   static constexpr double kLr = 0.003, kB1 = 0.9, kB2 = 0.999, kDecay = 1e-4;
   // the primal-dual weights: each tolerance, its step (on its excess relative to the tolerance), its bounds
   static constexpr double kEpsDisp = 1e-4, kEpsGauge = 1e-2, kEta = 0.5, kLamLo = 1e-3, kLamHi = 1e2;
-  static constexpr std::uint32_t kFormat = 3;  // 3: the behaviour calibrated (2: the ECGA encoder; 1: the 15-16-1 network)
+  static constexpr std::uint32_t kFormat = 4;  // 4: the calibration's error; 3: the behaviour calibrated (2: the ECGA encoder; 1: the 15-16-1 network)
   static constexpr std::size_t kBatch = 128, kBlock = 16;  // a minibatch; the fused kernel's block of samples
   using Grad = ecga::Grad;
   struct Cond {  // a reset's points (the samples of one horizon's end): their mean point, dispersion, band slope

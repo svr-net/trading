@@ -12,6 +12,8 @@
 //   gauge     its gradient against a central difference
 //   learning  the trainer on samples whose futures' mean and spread depend on the share and its condition: its CRPS
 //             on held-out samples below the plain Monte Carlo's, its drift and scale following the truth
+//   error     the behaviour's forecast's standard error against how far the forecast really strays, a day's trades
+//             moving together, over many records
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -259,6 +261,37 @@ int main() {
                 st.kappa, st.alpha1, st.alpha2, st.gauge, st.lambdaDisp, st.lambdaGauge, st.disp, st.band, st.ortho);
     expect(st.ortho < 1e-28 && st.kappa >= ecga::kLo && st.kappa <= ecga::kHi, "learning: the frame orthonormal and kappa in bounds after training",
            st.ortho, st.kappa);
+  }
+  {  // the forecast's error: records of 120 days of 40 trades, each day's sharing a shock; the truth 0.1 + 0.5 x the
+     // forecast; at two forecasts, the calibrated one's spread over the records against the error it gives itself
+    const double at[2] = {0.0, 1.0};
+    double s[2] = {}, q[2] = {}, e[2] = {};
+    const int records = 400;
+    for (int r = 0; r < records; ++r) {
+      std::vector<NnSample> all;
+      for (std::size_t t = 0; t < 120; ++t) {
+        const double shock = 0.6 * gauss(), lean = 0.3 * gauss();
+        for (int i = 0; i < 40; ++i) {
+          NnSample x{};
+          x.trade = true, x.ready = t, x.gate = float(lean + 0.4 * gauss());
+          x.nv = float(0.1 + 0.5 * x.gate + shock + gauss());
+          all.push_back(x);
+        }
+      }
+      NnProfile p;
+      p.calibrate(all, 120);
+      const float f[kNF] = {}, tf[kNT] = {};
+      for (int j = 0; j < 2; ++j) {
+        p.w[NnProfile::kE] = at[j];
+        const double v = p.expected(f, tf);
+        s[j] += v, q[j] += v * v, e[j] += p.error(f, tf) / records;
+      }
+    }
+    for (int j = 0; j < 2; ++j) {
+      const double m = s[j] / records, sd = std::sqrt(q[j] / records - m * m);
+      expect(std::fabs(m - (0.1 + 0.5 * at[j])) < 0.02, "error: the calibrated forecast against the truth", m, 0.1 + 0.5 * at[j]);
+      expect(e[j] > 0.85 * sd && e[j] < 1.15 * sd, "error: its own error against its real spread", e[j], sd);
+    }
   }
   std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
   return failures ? 1 : 0;

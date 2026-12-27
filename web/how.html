@@ -91,7 +91,7 @@
       <p class="muted small">Costs at IBKR's tiered prices: London 0.05% an order (at least £1), plus 0.5% stamp duty on a non-AIM buy; euro exchanges 0.05% (at least €1.25); US $0.0035 a share (at least $0.35). Exchange and clearing fees come on top.</p>
     </div>
     <ol class="how-steps">
-      <li><div><b>Candidates</b>Every share with a year of real bars that trades at least 100,000 a day, so an order can fill.</div></li>
+      <li><div><b>Candidates</b>Every share with a year of real bars that trades at least 100,000 a day, so an order can fill. A share whose round trip costs more than 30% of its usual daily move is never bought: a trade of a day or two can't earn that back. The engine still learns from it.</div></li>
       <li class="key"><div><b>Learn the winning behaviour</b>Replays the last year's trades on real bars and looks at the ones that made money after costs. A regression learns which traits those winners shared.</div></li>
       <li class="key"><div><b>Filter</b>Keeps only today's candidates whose traits look like those winners (a forecast above 0).</div></li>
       <li><div><b>Simulate</b>A Monte Carlo plays each share's next sessions through every stretch of real days of the last three years; a learnt encoder (geometric algebra on a curved sphere) shapes their drift and how wide they spread. For each trade it learns a buy limit, a take-profit and a stop.</div></li>
