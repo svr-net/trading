@@ -59,6 +59,7 @@
      "minvalue": 100000,
      "hold": 2,
      "recovery": 1,
+     "viable": 0.3,
      "groups": 4,
      "entrypart": 0.2,
      "dayentry": 0.0,
