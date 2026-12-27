@@ -8,7 +8,9 @@
   "EU": 0.05,
   "INDEX": 0.05,
   "UK": 0.05,
-  "US": 0.05
+  "US": 0.05,
+  "US-late": 0.05,
+  "US-momentum": 0.05
  },
  "record": {
   "2026-01-06": 0.0,
@@ -270,31 +272,31 @@
  "next": 1,
  "amount": 2375.943192713327,
  "chosen": {
-  "dayentry=0,learnsize=8192,mccost=1": 40,
-  "dayentry=0,learnsize=8192,mccost=0": 259,
-  "dayentry=0,learnsize=4096,mccost=1": 26,
-  "dayentry=0,learnsize=4096,mccost=0": 416,
-  "dayentry=0,learnsize=2048,mccost=1": 102,
-  "dayentry=0,learnsize=2048,mccost=0": 1399
+  "dayentry=0,learnsize=8192,mccost=1": 1,
+  "dayentry=0,learnsize=8192,mccost=0": 36,
+  "dayentry=0,learnsize=4096,mccost=1": 1,
+  "dayentry=0,learnsize=4096,mccost=0": 278,
+  "dayentry=0,learnsize=2048,mccost=1": 22,
+  "dayentry=0,learnsize=2048,mccost=0": 1904
  },
  "annual": {
-  "dayentry=0,learnsize=8192,mccost=1": -0.009299071183044856,
-  "dayentry=0,learnsize=8192,mccost=0": -0.004762840443505916,
-  "dayentry=0,learnsize=4096,mccost=1": -0.005414897953220472,
-  "dayentry=0,learnsize=4096,mccost=0": -0.003185370359913988,
-  "dayentry=0,learnsize=2048,mccost=1": -0.00779964901776903,
-  "dayentry=0,learnsize=2048,mccost=0": -0.009320868777679776
+  "dayentry=0,learnsize=8192,mccost=1": -0.014277146977116897,
+  "dayentry=0,learnsize=8192,mccost=0": -0.0074018787213315,
+  "dayentry=0,learnsize=4096,mccost=1": -0.0028248651215926923,
+  "dayentry=0,learnsize=4096,mccost=0": -0.0007345930228045074,
+  "dayentry=0,learnsize=2048,mccost=1": -0.005601606410874346,
+  "dayentry=0,learnsize=2048,mccost=0": -0.003951460888676513
  },
  "auto": {
-  "annual": -0.0065025435496935185,
-  "cumulative": -0.05638865322620351,
-  "sharpe": -0.21989700373320584
+  "annual": -0.004040627949351214,
+  "cumulative": -0.03538052841935607,
+  "sharpe": -0.2175796169527746
  },
  "expected": {
-  "daily": -7.93725033452275e-06,
-  "yearly": -0.001998195965333016,
-  "ordersPerDay": 0.19223907225691347,
-  "filled": 0.2111368909512761,
+  "daily": 8.349041257805531e-06,
+  "yearly": 0.002106164469054317,
+  "ordersPerDay": 0.17796610169491525,
+  "filled": 0.20802005012531327,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
