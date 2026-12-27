@@ -269,42 +269,42 @@
  "slots": [
   1
  ],
- "next": 1,
- "amount": 2375.943192713327,
+ "next": 4,
+ "amount": 593.9857981783317,
  "chosen": {
   "dayentry=0,learnsize=8192,mccost=1": 1,
-  "dayentry=0,learnsize=8192,mccost=0": 36,
-  "dayentry=0,learnsize=4096,mccost=1": 1,
-  "dayentry=0,learnsize=4096,mccost=0": 278,
+  "dayentry=0,learnsize=8192,mccost=0": 39,
+  "dayentry=0,learnsize=4096,mccost=1": 0,
+  "dayentry=0,learnsize=4096,mccost=0": 512,
   "dayentry=0,learnsize=2048,mccost=1": 4,
-  "dayentry=0,learnsize=2048,mccost=0": 1922
+  "dayentry=0,learnsize=2048,mccost=0": 1686
  },
  "annual": {
-  "dayentry=0,learnsize=8192,mccost=1": -0.012573174774901606,
-  "dayentry=0,learnsize=8192,mccost=0": -0.0079278591900057,
-  "dayentry=0,learnsize=4096,mccost=1": 0.001530326038089649,
-  "dayentry=0,learnsize=4096,mccost=0": 0.0023107851020650882,
-  "dayentry=0,learnsize=2048,mccost=1": -0.0009920766466913254,
-  "dayentry=0,learnsize=2048,mccost=0": -0.000649329021142825
+  "dayentry=0,learnsize=8192,mccost=1": -0.013828366694882046,
+  "dayentry=0,learnsize=8192,mccost=0": -0.00969991258563085,
+  "dayentry=0,learnsize=4096,mccost=1": -0.006058864762954942,
+  "dayentry=0,learnsize=4096,mccost=0": -0.0046492197630925505,
+  "dayentry=0,learnsize=2048,mccost=1": -0.0015905989439597987,
+  "dayentry=0,learnsize=2048,mccost=0": -0.000710127177430218
  },
  "auto": {
-  "annual": -0.0007387916912994205,
-  "cumulative": -0.006553759702229864,
-  "sharpe": -0.022567756389125823
+  "annual": -0.0010377178832810536,
+  "cumulative": -0.00919465667942754,
+  "sharpe": -0.03551839429845777
  },
  "expected": {
-  "daily": 3.290306891168601e-05,
-  "yearly": 0.008325906123497928,
-  "ordersPerDay": 0.1793041926851026,
-  "filled": 0.23880597014925373,
+  "daily": 3.053241235504016e-05,
+  "yearly": 0.007723725720155894,
+  "ordersPerDay": 0.1873327386262266,
+  "filled": 0.2357142857142857,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
  "learnt": {
-  "settings": "dayentry=0,learnsize=2048,mccost=0",
+  "settings": "dayentry=0,learnsize=4096,mccost=0",
   "params": {
    "dayentry": 0.0,
-   "learnsize": 2048.0,
+   "learnsize": 4096.0,
    "mccost": 0.0
   }
  }
