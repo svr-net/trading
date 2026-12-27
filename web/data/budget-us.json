@@ -269,8 +269,8 @@
  "slots": [
   1
  ],
- "next": 5,
- "amount": 517.7066551800001,
+ "next": 6,
+ "amount": 431.42221265000006,
  "chosen": {
   "dayentry=1,learnsize=8192,mccost=1": 0,
   "dayentry=1,learnsize=8192,mccost=0": 0,
