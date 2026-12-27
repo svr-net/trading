@@ -295,10 +295,15 @@ inline std::vector<std::size_t> mcChoose(const McReset& r, std::size_t candidate
 
 // The book and its number of orders learnt together (no count given): the market's money split evenly over m orders,
 // each candidate's slot on a path its simulated return after its round trip times the part of the slot its amount
-// fills (sizeOf: the order's amount at m orders, at most what the share trades, and that part). Greedy: at each m the
+// fills, less what its smaller order pays more for its round trip than one order of all the money (the broker's
+// minimum commission; sizeOf: both at m orders). Greedy: at each m the
 // candidate that raises the value most (one per group), the book's value at m its log growth with the tail priced
 // (mcBookValue, m slots); the count the m of the highest value (the fewest on a tie). An unfilled order's slot is cash
 // (exactly 0 on its paths). Returns the candidates in the order taken, the first count of them the book.
+struct McSize {
+  double part = 0;   // the part of its slot the order fills (0: no order)
+  double extra = 0;  // its round trip over the one simulated, as a fraction of the order
+};
 struct McCount {
   std::vector<std::size_t> order;  // the candidates in the order the greedy took them
   std::size_t count = 0;           // the book: the first count of them
@@ -310,11 +315,11 @@ inline McCount mcChooseCount(const McReset& r, std::size_t candidates, std::size
   McCount out;
   std::vector<char> used(n, 0), groupUsed(group.empty() ? 0 : std::size_t(*std::max_element(group.begin(), group.end()) + 1), 0);
   std::vector<double> sum(paths), add(paths), tmp;
-  // candidate j's slot on each path at m orders: its return times the part of the slot its amount is; 0 where it does
-  // not fill, or where its amount does not buy a share
+  // candidate j's slot on each path at m orders; 0 where it does not fill, or where its amount does not buy a share
   const auto slotAt = [&](std::size_t j, std::size_t m, double* outp) {
-    const double part = sizeOf(j, m);
-    for (std::size_t p = 0; p < paths; ++p) outp[p] = part > 0 ? r.share[j * paths + p] * part : 0.0;
+    const McSize s = sizeOf(j, m);
+    const auto* x = &r.share[j * paths];
+    for (std::size_t p = 0; p < paths; ++p) outp[p] = s.part > 0 && x[p] != 0 ? (x[p] - s.extra) * s.part : 0.0;
   };
   double best = -1e300;
   for (std::size_t m = 1; m <= n; ++m) {

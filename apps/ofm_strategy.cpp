@@ -1338,9 +1338,11 @@ int main(int argc, char** argv) {
   // --money: the book's number of orders learnt each evening, so an order's amount: the money over it (else --capital)
   std::vector<std::size_t> countAt(T, 0);
   const auto amountAt = [&](std::size_t t) { return o.money > 0 && countAt[t] ? o.money / double(countAt[t]) : o.capital; };
-  // A share's round trip at the broker for its order at day t, as a fraction of the order (the final orders' costs).
-  const auto tripOf = [&](std::size_t t, std::size_t i) {
-    const double v = d.value[t * N + i], c = d.Cf[t * N + i], each = amountAt(t);
+  // A share's round trip at the broker for an order of `each` at day t, as a fraction of the order. The choice and the
+  // behaviour know it for one order of all the money (o.capital); an order the money is split into pays more (the
+  // minimum commission), counted where the number of orders is chosen and on the final orders.
+  const auto tripOf = [&](std::size_t t, std::size_t i, double each) {
+    const double v = d.value[t * N + i], c = d.Cf[t * N + i];
     const double amount = !(std::isfinite(v) && v > 0) ? each : std::min(each, o.advShare * v);
     return c > 0 ? costs.roundTrip(amount, d.tickers[i], c / unit) : 0.0;
   };
@@ -1348,7 +1350,7 @@ int main(int argc, char** argv) {
   // trades it: its levels as fractions of t's close, the stop's slip, its round trip at the broker (the simulation's
   // books: mccost of it; the behaviour's trades: all of it).
   const double mcCost = std::max(0.0, P["mccost"]);
-  const auto orderOf = [&](std::size_t t, std::size_t i, double costPart) {
+  const auto orderOf = [&](std::size_t t, std::size_t i, double costPart, double each) {
     strat::McOrder od;
     const auto lv = tradeLv(t, i);
     const double c0 = d.refAt(t * N + i);  // the levels as fractions of the price they were set from (mcSlot's)
@@ -1356,7 +1358,7 @@ int main(int argc, char** argv) {
     od.lim = lv[3] / c0, od.take = lv[0] / c0, od.stop = lv[1] / c0, od.slip = slipAt(t + 1, i), od.allDay = lv[4] > 0;
     od.hold = lv[5] >= 0 ? std::size_t(lv[8]) : 1;
     od.amount = learnCap, od.unit = unit;  // its limits fill only on the value traded beyond them, at the learnt order size
-    od.cost = costPart * tripOf(t, i);
+    od.cost = costPart * tripOf(t, i, each);
     return od;
   };
   strat::McSpec mc;
@@ -1368,7 +1370,7 @@ int main(int argc, char** argv) {
     strat::NnTrade x;
     const auto lv = tradeLv(t, i);
     const double s = d.sigma[t * N + i];
-    x.ord = orderOf(t, i, 1.0), x.vol = std::isfinite(s) && s > 0 ? s : 0.02;
+    x.ord = orderOf(t, i, 1.0, o.capital), x.vol = std::isfinite(s) && s > 0 ? s : 0.02;
     x.tf[0] = std::clamp(lv[2] / x.vol, -2.0, 2.0);
     x.tf[1] = std::clamp((1 - x.ord.lim) / x.vol, -2.0, 4.0);
     x.tf[2] = x.ord.take > 0 && x.ord.stop > 0 ? std::clamp((x.ord.take - x.ord.stop) / x.vol, 0.0, 8.0) : 0.0;
@@ -1443,9 +1445,9 @@ int main(int argc, char** argv) {
 
   // The strategy's ranked list at day t: (score, share) best first.
   const double viablePart = P["viable"];
-  const auto viable = [&](std::size_t t, std::size_t i) {
+  const auto viable = [&](std::size_t t, std::size_t i, double each) {
     const double s = d.sigma[t * N + i];
-    return !(viablePart > 0) || (std::isfinite(s) && tripOf(t, i) <= viablePart * s);
+    return !(viablePart > 0) || (std::isfinite(s) && tripOf(t, i, each) <= viablePart * s);
   };
   const auto ranked = [&](const strat::Strategy& st, const strat::Params& pp, std::size_t t, std::vector<std::pair<double, std::size_t>>& c) {
     const strat::View v(d, t, &in[t * N], *backend);
@@ -1454,7 +1456,7 @@ int main(int argc, char** argv) {
     if (&st == strategy.get()) score = sc_;  // the live strategy's scores (the report's ranks and reasons)
     c.clear();
     for (std::size_t i = 0; i < N; ++i)
-      if (in[t * N + i] && std::isfinite(sc_[i]) && viable(t, i)) c.emplace_back(sc_[i], i);
+      if (in[t * N + i] && std::isfinite(sc_[i]) && viable(t, i, o.capital)) c.emplace_back(sc_[i], i);
     std::sort(c.begin(), c.end(), [](const auto& a, const auto& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
   };
   // X_PROFILE: each stage's wall time, to stderr (the work's own clock; never in the results)
@@ -1543,7 +1545,8 @@ int main(int argc, char** argv) {
   // made -0.11% after their costs, its worst +0.02%: the best of a share's replayed days were the most volatile
   // shares' luck.
   const auto expectedNet = [&](std::size_t t, std::size_t i, double cost, double fill) {
-    return std::isfinite(behMean[i]) ? behMean[i] : tradeLv(t, i)[2] - (std::isfinite(fill) ? fill : 1.0) * cost;
+    const double f = std::isfinite(fill) ? fill : 1.0;
+    return std::isfinite(behMean[i]) ? behMean[i] - f * (cost - tripOf(t, i, o.capital)) : tradeLv(t, i)[2] - f * cost;
   };
   // Whether an order pays: its expected return over 0, and over `sure` of its standard errors (none known: not sure).
   const double sure = P["sure"];
@@ -1573,7 +1576,7 @@ int main(int argc, char** argv) {
       }
       if (!(tradeLv(t, i)[2] > 0 && (!gated || g > 0))) continue;
       if (sure > 0 && !pays(i, behMean[i])) ++unsure;
-      else cand.push_back(i), ords.push_back(orderOf(t, i, mcCost));
+      else cand.push_back(i), ords.push_back(orderOf(t, i, mcCost, o.capital));
     }
     if (!cand.empty()) {  // the simulation chooses: every candidate's trade on the same futures
       strat::McReset rr;
@@ -1600,11 +1603,12 @@ int main(int argc, char** argv) {
           group = P["groups"] >= 2 ? strat::groupsAlike(rets, P["groups"] != 3, P["groups"] == 4) : strat::groupsOf(rets, std::min(k, cand.size()));
         }
         if (o.money > 0) {  // the number of orders learnt with the book: the money split evenly over them
-          const auto sizeOf = [&](std::size_t j, std::size_t m) {  // the part of its slot an order at m fills
+          const auto sizeOf = [&](std::size_t j, std::size_t m) {  // an order at m: its part of its slot, its dearer round trip
             const std::size_t i = cand[j];
             const double each = o.money / double(m), price = d.Cf[t * N + i] / unit, v = d.value[t * N + i];
             const double amount = std::isfinite(v) && v > 0 ? std::min(each, o.advShare * v) : each;  // at most what it trades
-            return amount >= price && amount >= o.minOrder ? amount / each : 0.0;
+            if (!(amount >= price && amount >= o.minOrder) || !viable(t, i, each)) return strat::McSize{};
+            return strat::McSize{amount / each, tripOf(t, i, each) - tripOf(t, i, o.capital)};
           };
           const auto mcc = strat::mcChooseCount(rr, cand.size(), paths, P["mcesl"], group, sizeOf);
           // the list in the simulation's order (its futures after each order's round trip), every group's representative:
@@ -1689,7 +1693,7 @@ int main(int argc, char** argv) {
     // book's.
     if (!target.empty()) {
       std::vector<strat::McOrder> ords;
-      for (std::size_t i : target) ords.push_back(orderOf(L, i, mcCost));
+      for (std::size_t i : target) ords.push_back(orderOf(L, i, mcCost, amountAt(L)));
       strat::McReset rr;
       std::vector<strat::McShape> sc;
       scalesFor(L, target, sc);
@@ -1753,7 +1757,7 @@ int main(int argc, char** argv) {
       Order x{i, r, d.Cf[L * N + i], 0, 0, 0, 0, 0, 0};
       x.limit = tradeLv(L, i)[3];
       x.value = std::min(amountAt(L), o.advShare * d.value[L * N + i]);
-      if (!(x.value >= o.minOrder) || !(x.limit > 0) || (amountAt(L) > 0 && x.limit / unit > amountAt(L))) continue;
+      if (!(x.value >= o.minOrder) || !(x.limit > 0) || (amountAt(L) > 0 && x.limit / unit > amountAt(L)) || !viable(L, i, amountAt(L))) continue;
       x.cost = costs.roundTrip(x.value, d.tickers[i], x.close / unit);
       x.pr = tradeProbs(L, i, x.cost);
       x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
@@ -1933,7 +1937,7 @@ int main(int argc, char** argv) {
         r.filled = true, r.entry = E, r.since = u;
         r.frac = fracOf(t, i);
         if (E == O) r.frac = std::min(r.frac, entryPart(bar, amountAt(t) > 0 ? amountAt(t) : learnCap));  // as it goes in: at most what that bar traded
-        r.trip = tripOf(t, i) * r.frac;
+        r.trip = tripOf(t, i, amountAt(t)) * r.frac;
         free -= wNew;
         {  // under its bracket, fixed from the decision's close when the order is made (the very prices the bridge places):
           // sold at the first level touched, else at the close of its last session. A day that touched both counts the stop
@@ -2057,7 +2061,7 @@ int main(int argc, char** argv) {
       const auto& list = resets[x].second;
       if (t0 + mc.horizon >= T || list.empty()) continue;
       std::vector<strat::McOrder> ords;
-      for (std::size_t i : list) ords.push_back(orderOf(t0, i, mcCost));
+      for (std::size_t i : list) ords.push_back(orderOf(t0, i, mcCost, amountAt(t0)));
       strat::mcRun(d, t0, list, ords, k, mc, *backend, rr, resetSc[x]);
       const double real = strat::mcReal(d, t0, list, ords, k, mc);
       double below = 0, m = 0;
@@ -2130,7 +2134,7 @@ int main(int argc, char** argv) {
     std::size_t n = 0, out = 0;
     for (std::size_t t = start; t < T; ++t)
       for (std::size_t i = 0; i < N; ++i)
-        if (in[t * N + i]) ++n, out += !viable(t, i);
+        if (in[t * N + i]) ++n, out += !viable(t, i, o.capital);
     std::printf("strategy:   share-days not viable (a round trip over %.2g of the share's daily volatility), learnt from but never bought: %zu of %zu\n", viablePart, out, n);
   }
   std::printf("strategy:   share-days left out as one share costs more than an order (%.0f): %zu\n", o.capital, nPricey);

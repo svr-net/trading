@@ -293,6 +293,14 @@ int main() {
       expect(e[j] > 0.85 * sd && e[j] < 1.15 * sd, "error: its own error against its real spread", e[j], sd);
     }
   }
+  {  // the number of orders: two shares alike in gain but not together, split only while the smaller orders' dearer
+     // round trips cost less than the spreading is worth
+    McReset r;
+    r.share = {0.05, -0.03, 0.05, -0.03, -0.03, 0.05, -0.03, 0.05};
+    const auto at = [&](double extra) { return mcChooseCount(r, 2, 4, 0.1, {}, [&](std::size_t, std::size_t m) { return McSize{1.0, m > 1 ? extra : 0.0}; }).count; };
+    expect(at(0) == 2, "count: free to split, two orders", double(at(0)), 2);
+    expect(at(0.02) == 1, "count: a dearer round trip for each, one order", double(at(0.02)), 1);
+  }
   std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }
