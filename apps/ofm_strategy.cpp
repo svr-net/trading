@@ -593,6 +593,9 @@ int main(int argc, char** argv) {
   // expected gain (its log return after costs less its error, a session held) that win back one stop-out (the stop's
   // log loss under the buy, its slip included): among the brackets that gain, the shortest; the orders shortest first
   P.emplace("recovery", 0.0);
+  // sure: a share is bought only while its expected return after its costs is over this many of its own standard errors
+  // (the behaviour's forecast's, on its record in this market), and never before that record exists; 0: over 0 alone
+  P.emplace("sure", 0.0);
   // staleopen: 1 leaves out a day whose open is exactly the previous close (no known open: not bought, nor learnt
   // from). tradewindow: the sessions each trade's buy and bracket are learnt on.
   P.emplace("staleopen", 0.0), P.emplace("tradewindow", 250.0);
@@ -1524,7 +1527,7 @@ int main(int argc, char** argv) {
   };
   // the day's forecasts (decide's): each candidate's mean over the simulation's futures; each ranked share's
   // trade by the behaviour, calibrated on its record (after its costs, its chance to fill in)
-  std::vector<double> simMean(N, kNaN), behMean(N, kNaN);
+  std::vector<double> simMean(N, kNaN), behMean(N, kNaN), behErr(N, kNaN);
   // An order's expected return after its costs (the decision's: it is placed only over 0, the list ranked by it): the
   // behaviour's calibrated forecast, else (before it has a record) its own learnt trade's less its round trip at its
   // chance to fill. Its own trade alone forecast against the outcomes: in APAC's 14 years (2985 orders) its best fifth
@@ -1533,6 +1536,10 @@ int main(int argc, char** argv) {
   const auto expectedNet = [&](std::size_t t, std::size_t i, double cost, double fill) {
     return std::isfinite(behMean[i]) ? behMean[i] : tradeLv(t, i)[2] - (std::isfinite(fill) ? fill : 1.0) * cost;
   };
+  // Whether an order pays: its expected return over 0, and over `sure` of its standard errors (none known: not sure).
+  const double sure = P["sure"];
+  std::size_t unsure = 0;  // the candidates it turned away
+  const auto pays = [&](std::size_t i, double net_) { return net_ > 0 && (!(sure > 0) || net_ > sure * behErr[i]); };
   const auto decide = [&](std::size_t t) {
     std::vector<std::pair<double, std::size_t>> c;
     ranked(*strategy, P, t, c);
@@ -1547,14 +1554,17 @@ int main(int argc, char** argv) {
     const bool gated = net.filters();
     gateResets += net.gated(), gateOn += gated;
     if (net.gated()) features(t);
-    std::fill(simMean.begin(), simMean.end(), kNaN), std::fill(behMean.begin(), behMean.end(), kNaN);
+    std::fill(simMean.begin(), simMean.end(), kNaN), std::fill(behMean.begin(), behMean.end(), kNaN), std::fill(behErr.begin(), behErr.end(), kNaN);
     for (const auto& [sc_, i] : c) {
       double g = kNaN;
       if (net.gated() && nnOk[i]) {
         const auto x = tradeOf(t, i);
         g = net.gateOf(&nnF[i * strat::kNF], x.tf), behMean[i] = net.expectedOf(&nnF[i * strat::kNF], x.tf) * x.vol;
+        if (std::isfinite(behMean[i])) behErr[i] = net.errorOf(&nnF[i * strat::kNF], x.tf) * x.vol;
       }
-      if (tradeLv(t, i)[2] > 0 && (!gated || g > 0)) cand.push_back(i), ords.push_back(orderOf(t, i, mcCost));
+      if (!(tradeLv(t, i)[2] > 0 && (!gated || g > 0))) continue;
+      if (sure > 0 && !pays(i, behMean[i])) ++unsure;
+      else cand.push_back(i), ords.push_back(orderOf(t, i, mcCost));
     }
     if (!cand.empty()) {  // the simulation chooses: every candidate's trade on the same futures
       strat::McReset rr;
@@ -1711,8 +1721,8 @@ int main(int argc, char** argv) {
         calibrate(q);
         x.cFill = q.pFill, x.cGain = q.pGain, x.cSig = q.pSig;
       }
-      if (x.net > 0 && (!(o.money > 0) || final.size() < countAt[L])) final.push_back(x);  // --money: the first count that pay
-      else if (x.net > 0) watch.push_back(x);  // paying, after the count: the 5-minute checks' to buy while money is free
+      if (pays(x.i, x.net) && (!(o.money > 0) || final.size() < countAt[L])) final.push_back(x);  // --money: the first count that pay
+      else if (pays(x.i, x.net)) watch.push_back(x);  // paying, after the count: the 5-minute checks' to buy while money is free
     }
     // The orders ranked by their expected return after costs (its chance to fill included): the backtests (Nov 2026)
     // found the likeliest gains the smaller ones, so the chances are shown with each order but do not order them.
@@ -1740,7 +1750,7 @@ int main(int argc, char** argv) {
       x.fill = x.pr[0] > 0 ? x.pr[1] / x.pr[0] : kNaN;
       x.gross = tradeLv(L, i)[2];
       x.net = expectedNet(L, i, x.cost, x.fill);
-      if (x.net > 0) watch.push_back(x);
+      if (pays(i, x.net)) watch.push_back(x);
     }
     std::stable_sort(watch.begin(), watch.end(), byRank);
     return bk;
@@ -1894,7 +1904,7 @@ int main(int argc, char** argv) {
         const auto pr = tradeProbs(t, i, r.cost);
         r.pfB = pr[0] > 0 ? pr[1] / pr[0] : kNaN, r.pgB = pr[1] > 0 ? pr[6] / pr[1] : kNaN;
         r.expected = expectedNet(t, i, r.cost, r.pfB);
-        if (!(r.expected > 0)) continue;
+        if (!pays(i, r.expected)) continue;
         ++kept;
         r.sigPct = of > 1 ? double(rank) / double(of - 1) : 0.0;
         r.sigZ = sigZof(t, i);
@@ -2176,6 +2186,8 @@ int main(int argc, char** argv) {
                     "made before its outcome, had kept the better trades by t %.0f or more), %s now (t %.1f)\n",
                     gn[1], gb[1], 100 * r.mean(1), gb[1] ? 100 * gs[1] / gb[1] : 0.0, gn[0], gb[0], 100 * r.mean(0), gb[0] ? 100 * gs[0] / gb[0] : 0.0, r.t(),
                     gateOn, gateResets, strat::NnProfile::kProve, net.filters() ? "filtering" : "not filtering", net.behaviour().proof);
+        if (sure > 0)
+          std::printf("strategy:   the buy rule: %zu candidates turned away, their expected return after costs not over %.3g of its standard errors\n", unsure, sure);
         const auto pc = [](double part, double whole) { return whole > 0 ? 100 * part / whole : 0.0; };
         std::printf("strategy:   its buy signals against the trades that made money after their costs (its forecasts made before their "
                     "outcomes): of the %.0f bought, %.0f made money; it had signalled %.0f%% of those, and %.0f%% of all bought; %.0f%% of the "

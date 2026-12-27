@@ -5,6 +5,7 @@
 #   costs        the backtest is after costs; the final orders are in order of expected return (after their costs: the
 #                behaviour's calibrated forecast), each with its costs and its chance to fill
 #                and still expected to gain after them, each with a stop (held over the night: never unprotected)
+#   buy rule     (sure) with it the same: no order changes with later data, and it turns candidates away
 #   lead         every run with a lead market's moves (--lead), twice the market's own mean gap to its next open: the
 #                gap's beta on it learnt as 0.5, the orders set from the open it implies (the look-ahead and back end
 #                checks with them)
@@ -35,6 +36,10 @@ for b in $backs; do
 done
 "$BIN" --csv "$W/cut.csv" --costs US $LIVE --trace "$W/cut.tr" > /dev/null &
 pids="$pids $!"
+for m in full cut; do
+  "$BIN" --csv "$W/$m.csv" --costs US $LIVE --param sure=1 --trace "$W/$m.sure" > "$W/$m.sout" &
+  pids="$pids $!"
+done
 for p in $pids; do wait "$p" || { echo "FAIL: a run of the checks failed"; exit 1; }; done
 first=""
 for b in $backs; do
@@ -47,6 +52,9 @@ done
 n=$(wc -l < "$W/cut.tr")
 [ "$n" -gt 10 ] || { echo "FAIL: only $n orders on the shorter market"; exit 1; }
 head -n "$n" "$W/$first.tr" | cmp -s - "$W/cut.tr" || { echo "FAIL: an order changed with later data (look-ahead)"; exit 1; }
+ns=$(wc -l < "$W/cut.sure")
+{ [ "$ns" -gt 0 ] && [ "$ns" -lt "$n" ] && grep -q "the buy rule: [1-9]" "$W/full.sout"; } || { echo "FAIL: the buy rule: $ns orders against $n without it"; exit 1; }
+head -n "$ns" "$W/full.sure" | cmp -s - "$W/cut.sure" || { echo "FAIL: with the buy rule an order changed with later data (look-ahead)"; exit 1; }
 grep -q "held up to 2 sessions" "$W/$first.out" || { cat "$W/$first.out"; echo "FAIL: the held book did not run"; exit 1; }
 grep -q "the market's open moved 0.500 times the lead's move" "$W/$first.out" || { grep "lead:" "$W/$first.out"; echo "FAIL: the lead's beta not learnt (0.5)"; exit 1; }
 jq -e '.lead.beta > 0.4999 and .lead.beta < 0.5001 and .lead.after == .asOf' "$W/$first.orders" > /dev/null || { jq -c .lead "$W/$first.orders"; echo "FAIL: the orders file's lead"; exit 1; }
