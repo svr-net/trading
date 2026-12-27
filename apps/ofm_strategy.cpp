@@ -596,6 +596,10 @@ int main(int argc, char** argv) {
   // sure: a share is bought only while its expected return after its costs is over this many of its own standard errors
   // (the behaviour's forecast's, on its record in this market), and never before that record exists; 0: over 0 alone
   P.emplace("sure", 0.0);
+  // viable: a share is no candidate for the day while a round trip in it costs more than this part of its usual daily
+  // move (its volatility): a trade of a day or two cannot earn that back. The behaviour still learns from its trades
+  // (what does not pay is half of what it knows: without them its picks were worse, Dec 2026). 0: every share is one
+  P.emplace("viable", 0.0);
   // staleopen: 1 leaves out a day whose open is exactly the previous close (no known open: not bought, nor learnt
   // from). tradewindow: the sessions each trade's buy and bracket are learnt on.
   P.emplace("staleopen", 0.0), P.emplace("tradewindow", 250.0);
@@ -857,7 +861,7 @@ int main(int argc, char** argv) {
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P)
       // learnsize: in learnCap, below; mccost: the simulation's books only, not the trades learnt here
-      if (!((pk == "dayentry" || pk == "entrypart") && pv == 1) && pk != "learnsize" && pk != "mccost")
+      if (!((pk == "dayentry" || pk == "entrypart") && pv == 1) && pk != "learnsize" && pk != "mccost" && pk != "sure" && pk != "viable")
         lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);  // at their defaults: the caches before them
     lcGlobal = fnv(fnv(lcGlobal, &learnCap, sizeof learnCap), &unit, sizeof unit);
     char hx[32];
@@ -1438,6 +1442,11 @@ int main(int argc, char** argv) {
   std::vector<std::pair<std::size_t, std::vector<std::size_t>>> resets;  // each rebalance: its day and its list (the Monte Carlo's resets)
 
   // The strategy's ranked list at day t: (score, share) best first.
+  const double viablePart = P["viable"];
+  const auto viable = [&](std::size_t t, std::size_t i) {
+    const double s = d.sigma[t * N + i];
+    return !(viablePart > 0) || (std::isfinite(s) && tripOf(t, i) <= viablePart * s);
+  };
   const auto ranked = [&](const strat::Strategy& st, const strat::Params& pp, std::size_t t, std::vector<std::pair<double, std::size_t>>& c) {
     const strat::View v(d, t, &in[t * N], *backend);
     std::vector<double> sc_;
@@ -1445,7 +1454,7 @@ int main(int argc, char** argv) {
     if (&st == strategy.get()) score = sc_;  // the live strategy's scores (the report's ranks and reasons)
     c.clear();
     for (std::size_t i = 0; i < N; ++i)
-      if (in[t * N + i] && std::isfinite(sc_[i])) c.emplace_back(sc_[i], i);
+      if (in[t * N + i] && std::isfinite(sc_[i]) && viable(t, i)) c.emplace_back(sc_[i], i);
     std::sort(c.begin(), c.end(), [](const auto& a, const auto& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
   };
   // X_PROFILE: each stage's wall time, to stderr (the work's own clock; never in the results)
@@ -2117,6 +2126,13 @@ int main(int argc, char** argv) {
   };
   if (staleOpen)
     std::printf("strategy:   orders not bought for want of a known price as they went in: %zu\n", nStale);
+  if (viablePart > 0) {
+    std::size_t n = 0, out = 0;
+    for (std::size_t t = start; t < T; ++t)
+      for (std::size_t i = 0; i < N; ++i)
+        if (in[t * N + i]) ++n, out += !viable(t, i);
+    std::printf("strategy:   share-days not viable (a round trip over %.2g of the share's daily volatility), learnt from but never bought: %zu of %zu\n", viablePart, out, n);
+  }
   std::printf("strategy:   share-days left out as one share costs more than an order (%.0f): %zu\n", o.capital, nPricey);
   std::printf("strategy:   take-profits not counted for want of volume over them (the value traded over the level under the order's): %zu\n", nTakeThin);
   std::printf("strategy:   each trade's own buy and bracket, learnt from its share's last %zu sessions in its own daily volatility (buy limit, at its entry or all day, take-profit and stop as one choice): buy limit %s vol from the close, %zu bought during the day at it; take-profit %s vol over the close, stop %s vol under (0: none); the stop under the price paid (%%) %s\n",
