@@ -564,8 +564,7 @@ int main(int argc, char** argv) {
   strat::Params P = strategy->defaults();
   // The nested Monte Carlo (include/strategy/montecarlo.hpp) with the ECGA conditional variance encoder
   // (include/strategy/ecga.hpp, trained in include/strategy/neural.hpp): after every close each candidate's next `hold`
-  // sessions simulated, mcpaths futures from blocks of mcblock real days of the mcwindow sessions before (each share's
-  // own mean move taken out and the market's put in), each share's futures shaped (a drift and a volatility scale on
+  // sessions simulated on every run of `hold` real days in the mcwindow sessions before (each share's own mean move taken out and the market's put in), each share's futures shaped (a drift and a volatility scale on
   // its drawn days) by what the encoder learnt walk-forward. The book: the k candidates with the most expected log
   // growth together less mcesl times their expected shortfall (the mean of their worst 2.5% of futures): the tail
   // priced (mcChoose). Each candidate's slot is the trade that would be placed: its learnt buy limit, take-profit and
@@ -573,8 +572,7 @@ int main(int argc, char** argv) {
   // trade is not chosen for its wider futures alone; 0: none, the futures alone); only the candidates whose learnt
   // trade gains are simulated. The final orders pay their whole costs: an order they make a loss is dropped (the final
   // list's, the backtest's).
-  P.emplace("mcpaths", 500.0), P.emplace("mcblock", 5.0), P.emplace("mcwindow", 750.0), P.emplace("mcseed", 1.0);
-  P.emplace("mcesl", 0.0), P.emplace("mccost", 1.0);
+  P.emplace("mcwindow", 750.0), P.emplace("mcesl", 0.0), P.emplace("mccost", 1.0);
   // mcnnstep: the network learns every that many sessions (0: at the resets only): each day's realised bars become
   // known after its close, and with 1 the network takes them in the same evening (new samples every session, a pass
   // over the newest), not up to a month later at the next reset.
@@ -1355,9 +1353,7 @@ int main(int argc, char** argv) {
     return od;
   };
   strat::McSpec mc;
-  mc.paths = std::max<std::size_t>(20, std::size_t(P["mcpaths"])), mc.horizon = holdN;
-  mc.block = std::max<std::size_t>(1, std::size_t(P["mcblock"])), mc.window = std::max<std::size_t>(60, std::size_t(P["mcwindow"]));
-  mc.seed = std::uint64_t(P["mcseed"]);
+  mc.horizon = holdN, mc.window = std::max<std::size_t>(60, std::size_t(P["mcwindow"]));
   // A candidate's trade at day t (the learner's samples and the behaviour's forecasts): its order, its round trip, its
   // share's daily volatility, and its features in those volatilities (bounded): its learnt edge before costs, how far
   // under the close its buy limit is, its bracket's width (0 without both levels), its round trip.
@@ -1566,10 +1562,11 @@ int main(int argc, char** argv) {
       const double cs = clock();
       strat::mcRun(d, t, cand, ords, k, mc, *backend, rr, sc);
       prof.select += clock() - cs;
+      const std::size_t paths = rr.book.size();
       for (std::size_t j = 0; j < cand.size(); ++j) {
         double m = 0;
-        for (std::size_t p = 0; p < mc.paths; ++p) m += rr.share[j * mc.paths + p];
-        simMean[cand[j]] = m / double(mc.paths);
+        for (std::size_t p = 0; p < paths; ++p) m += rr.share[j * paths + p];
+        simMean[cand[j]] = m / double(paths);
       }
       std::vector<std::size_t> simBook;
       {
@@ -1590,13 +1587,13 @@ int main(int argc, char** argv) {
             const double amount = std::isfinite(v) && v > 0 ? std::min(each, o.advShare * v) : each;  // at most what it trades
             return amount >= price && amount >= o.minOrder ? amount / each : 0.0;
           };
-          const auto mcc = strat::mcChooseCount(rr, cand.size(), mc.paths, P["mcesl"], group, sizeOf);
+          const auto mcc = strat::mcChooseCount(rr, cand.size(), paths, P["mcesl"], group, sizeOf);
           // the list in the simulation's order (its futures after each order's round trip), every group's representative:
           // the final step keeps the first count of them that pay after their costs
           for (std::size_t q : mcc.order) simBook.push_back(cand[q]);
           countAt[t] = mcc.count;
         } else {  // greedy: the first k are the book (mcgrow: as many as raise its value)
-          const auto ch = strat::mcChoose(rr, cand.size(), mc.paths, k, P["mcesl"], group, P["mcgrow"] > 0);
+          const auto ch = strat::mcChoose(rr, cand.size(), paths, k, P["mcesl"], group, P["mcgrow"] > 0);
           for (std::size_t q : ch) simBook.push_back(cand[q]);
         }
       }
@@ -1678,19 +1675,20 @@ int main(int argc, char** argv) {
       std::vector<strat::McShape> sc;
       scalesFor(L, target, sc);
       strat::mcRun(d, L, target, ords, k, mc, *backend, rr, sc);
+      const std::size_t paths = rr.book.size();
       for (auto& x : orders) {
         const std::size_t j = std::size_t(std::find(target.begin(), target.end(), x.i) - target.begin());
-        std::vector<double> v(rr.share.begin() + long(j * mc.paths), rr.share.begin() + long((j + 1) * mc.paths));
+        std::vector<double> v(rr.share.begin() + long(j * paths), rr.share.begin() + long((j + 1) * paths));
         double m = 0, loss = 0;
-        for (std::size_t p = 0; p < mc.paths; ++p) m += v[p], loss += v[p] < 0;
-        x.gross = m / double(mc.paths), x.pLoss = loss / double(mc.paths);
+        for (std::size_t p = 0; p < paths; ++p) m += v[p], loss += v[p] < 0;
+        x.gross = m / double(paths), x.pLoss = loss / double(paths);
         std::sort(v.begin(), v.end());
         x.p5 = strat::mcQuantileSorted(v, 0.05), x.p95 = strat::mcQuantileSorted(v, 0.95);
       }
       double m = 0, loss = 0;
       for (double b : rr.book) m += b, loss += b < 0;
-      mcNext[0] = m / double(mc.paths), mcNext[1] = strat::mcQuantile(rr.book, 0.05), mcNext[2] = strat::mcQuantile(rr.book, 0.5),
-      mcNext[3] = strat::mcQuantile(rr.book, 0.95), mcNext[4] = loss / double(mc.paths);
+      mcNext[0] = m / double(paths), mcNext[1] = strat::mcQuantile(rr.book, 0.05), mcNext[2] = strat::mcQuantile(rr.book, 0.5),
+      mcNext[3] = strat::mcQuantile(rr.book, 0.95), mcNext[4] = loss / double(paths);
     }
     // The list in order of expected return before costs, highest first.
     std::stable_sort(orders.begin(), orders.end(), [](const Order& a, const Order& b) { return a.gross > b.gross; });
@@ -2126,10 +2124,10 @@ int main(int argc, char** argv) {
     std::printf("strategy:   intraday: every share bought as the session's buys go in and sold the same day (%s); nothing held overnight\n",
                 (std::to_string(nTakes) + " at the take-profit, " + std::to_string(nStopsDay) + " at the stop-loss, the rest in the closing auction").c_str());
   {
-    std::printf("strategy: nested Monte Carlo: %.0f resets on the real market, %zu futures of %zu sessions each (blocks of %zu real days from the %zu before); "
+    std::printf("strategy: nested Monte Carlo: %.0f resets on the real market, every run of %zu real days in the %zu before as a future (up to %zu); "
                 "the real book fell in the simulated 5-95%% band %.0f%% of the time (90%% if honest), at percentile %.0f on average (50 if honest); "
                 "the simulated mean %+.2f%% a period against the real %+.2f%% (correlation %.2f)\n",
-                mcN, mc.paths, mc.horizon, mc.block, mc.window, mcN ? 100 * mcCover / mcN : 0.0, mcN ? 100 * mcPit / mcN : 0.0, mcN ? 100 * mcSim / mcN : 0.0,
+                mcN, mc.horizon, mc.window, mc.window + 2 - mc.horizon, mcN ? 100 * mcCover / mcN : 0.0, mcN ? 100 * mcPit / mcN : 0.0, mcN ? 100 * mcSim / mcN : 0.0,
                 mcN ? 100 * mcReal / mcN : 0.0, mcCorr);
     {
       const auto [a, b] = net.score(nnSamples, nnFirstTrained, T);
@@ -2239,7 +2237,7 @@ int main(int argc, char** argv) {
       << ",\"annualReturn\":" << jnum(annual) << ",\"sharpe\":" << jnum(sharpe) << ",\"maxDrawdown\":" << jnum(dd) << ",\"orders\":" << rows.size()
       << ",\"trades\":" << nFilled << ",\"avgTrade\":" << jnum(nFilled ? sumTrade / nFilled : 0.0) << ",\"winRate\":" << jnum(nFilled ? nWin / nFilled : 0.0)
       << ",\"holdDays\":" << jnum(holdDays);
-    f << ",\"mc\":{\"resets\":" << mcN << ",\"paths\":" << mc.paths << ",\"horizon\":" << mc.horizon << ",\"block\":" << mc.block << ",\"window\":" << mc.window
+    f << ",\"mc\":{\"resets\":" << mcN << ",\"horizon\":" << mc.horizon << ",\"window\":" << mc.window
         << ",\"coverage\":" << jnum(mcN ? mcCover / mcN : kNaN) << ",\"pit\":" << jnum(mcN ? mcPit / mcN : kNaN) << ",\"simMean\":" << jnum(mcN ? mcSim / mcN : kNaN)
         << ",\"realMean\":" << jnum(mcN ? mcReal / mcN : kNaN) << ",\"corr\":" << jnum(mcCorr) << ",\"next\":{\"mean\":" << jnum(mcNext[0]) << ",\"p5\":" << jnum(mcNext[1])
         << ",\"p50\":" << jnum(mcNext[2]) << ",\"p95\":" << jnum(mcNext[3]) << ",\"pLoss\":" << jnum(mcNext[4]) << "}";

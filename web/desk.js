@@ -244,8 +244,8 @@ async function chartsOf(m) {
 // learnt for the market, and every parameter the model ran with there (no prices: levels as moves from the close)
 const PARAMS = {
   hold: 'Held at most (sessions)', minvalue: 'Least traded value a day', mcesl: 'Tail penalty (expected shortfall)', stopslip: 'Stop slip (daily volatilities)',
-  tradewindow: 'Learnt on (sessions)', staleopen: 'Days without a known open left out', mcpaths: 'Simulated futures', mcwindow: 'Futures drawn from (sessions)',
-  mcblock: 'Block of real days', mcnnstep: 'Network learns every (sessions)', mcnndrift: 'Network relearns when worse by', mcseed: 'Random seed', warmup: 'History needed (sessions)',
+  tradewindow: 'Learnt on (sessions)', staleopen: 'Days without a known open left out', mcwindow: 'Futures: every run of real days in the last (sessions)',
+  mcnnstep: 'Network learns every (sessions)', mcnndrift: 'Network relearns when worse by', warmup: 'History needed (sessions)',
   dayentry: 'Buys during the day (learnt; 0: only 5 minutes after the open)', learnsize: 'Trades learnt at an order of (learnt; 0: the slot\'s)',
   entrypart: 'A buy fills at most (part of its first 5-minute bar)',
 };
