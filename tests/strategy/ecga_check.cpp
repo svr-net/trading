@@ -3,7 +3,8 @@
 //   gradient  the fused backward pass (each sample's, its transforms' parts taken to the parameters once) against
 //             the 1-jets (forward mode, the same forward code) in random directions of the parameters, at random points
 //             with the gates open: the same derivative to rounding
-//   spread    the futures' spread in O(P log P) against the sum over all pairs
+//   futures   every run of real days in the window once, none after the reset or the data's end
+//   spread    the futures' spread, sorted, against the sum over all pairs
 //   rotor     the transport against Cl(4,0)'s geometric product: the six planes' rotors multiplied out and applied as
 //             R X R~ give the encoder's point, with no grade-0, 2, 3 or 4 part (no grade leakage)
 //   sphere    |Y| = 1; the 1-jet along an input direction is tangent to the sphere (Y . dY = 0); kappa in its bounds
@@ -11,6 +12,7 @@
 //   gauge     its gradient against a central difference
 //   learning  the trainer on samples whose futures' mean and spread depend on the share and its condition: its CRPS
 //             on held-out samples below the plain Monte Carlo's, its drift and scale following the truth
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -106,12 +108,28 @@ int main() {
     }
     expect(worst < 1e-9, "gradient: the backward pass against the 1-jets, 200 random points and directions (worst relative)", worst, 1e-9);
   }
+  {  // the futures: every run of real days in the window once, none after the reset
+    Data d;
+    d.T = 1000, d.entryFrom = 1;
+    const McSpec s{3, 100};
+    std::vector<std::size_t> days;
+    bool ok = mcPaths(d, 500, s) == 99 && mcPaths(d, 1, s) == 1;
+    for (std::size_t p = 0; p < 99; ++p) {
+      mcDays(mcFirst(d, 500, s) + p, 500, s, days);
+      ok &= days == std::vector<std::size_t>{400 + p, 401 + p, 402 + p};
+    }
+    d.entryFrom = 450;  // no day before the entries are known
+    ok &= mcFirst(d, 500, s) == 450 && mcPaths(d, 500, s) == 49;
+    mcDays(999, d.T - 1, s, days);  // the real future, at the data's end
+    expect(ok && days == std::vector<std::size_t>{999}, "futures: they are every run of days up to the reset, each once");
+  }
   {  // spread
     double worst = 0;
     for (int n = 0; n < 1000; ++n) {
       float S[kNP];
       for (float& x : S) x = float(0.05 * gauss());
       if (n % 7 == 0) S[3] = S[9] = S[20];  // ties
+      std::sort(S, S + kNP);
       double D = 0;
       for (std::size_t p = 0; p < kNP; ++p)
         for (std::size_t q = 0; q < kNP; ++q) D += std::fabs(double(S[p]) - S[q]);
@@ -214,6 +232,7 @@ int main() {
         for (std::size_t k = 0; k < kNF; ++k) s.f[k] = float(f[k]);
         const double vol = 0.05, mu = 0.06 * f[0] / 0.5, spread = std::exp(1.2 * f[3] + 8 * (f[13] - 0.02));
         for (std::size_t p = 0; p < kNP; ++p) s.S[p] = float(vol * gauss());
+        std::sort(s.S, s.S + kNP);
         s.D = float(nnSpread(s.S));
         s.y = float(mu + spread * vol * gauss());
         s.ready = t;

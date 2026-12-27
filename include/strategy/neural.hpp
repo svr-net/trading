@@ -644,8 +644,8 @@ inline void nnFeatures(const Data& d, std::size_t t, const char* in, std::vector
     if (ok[i]) out[i * kNF + 12] = std::clamp(2 * m12, -1.5, 1.5), out[i * kNF + 13] = std::clamp(50 * mv - 0.5, -1.5, 1.5), out[i * kNF + 14] = 1.0;
 }
 
-// Share i's kNP futures at reset t: each the sum of its drawn real days (the share's own trend out, the market's in: as
-// the Monte Carlo draws them, from the days before t only); false for a share with under 60 days in the window.
+// Share i's futures at reset t as kNP values, lowest first: the Monte Carlo's own (every run of real days before t, the
+// share's trend out and the market's in), each a kNP-th of them by its middle one; false for a share with under 60 days in the window.
 inline bool nnPaths(const Data& d, std::size_t t, std::size_t i, const McSpec& s, float* S) {
   const std::size_t N = d.N;
   const std::size_t hi = t > 1 ? t : 1, lo = mcFirst(d, t, s);
@@ -657,29 +657,21 @@ inline bool nnPaths(const Data& d, std::size_t t, std::size_t i, const McSpec& s
   }
   if (ni < 60) return false;
   const double shift = sm / double(hi - lo + 1) - si / ni;
-  std::vector<std::size_t> days;
-  std::uint64_t key = 1469598103934665603ULL;  // the share's own (its ticker's FNV-1a): its draws the same whatever
-  for (const char ch : d.tickers[i]) key = (key ^ std::uint8_t(ch)) * 1099511628211ULL;  // other shares the data holds
-  for (std::size_t p = 0; p < kNP; ++p) {
-    mcDays(d, t, s, mcMix(0xD1FF ^ mcMix(std::uint64_t(dayNum(d.days[t])) * 1000003ULL + key + p)), false, days);
-    double x = 0;
-    for (std::size_t q : days) {
+  std::vector<double> x(mcPaths(d, t, s), 0.0);
+  for (std::size_t p = 0; p < x.size(); ++p)
+    for (std::size_t q = lo + p; q <= hi && q < lo + p + s.horizon; ++q) {
       const double r = d.ret[q * N + i];
-      x += (std::isfinite(r) ? r : 0.0) + shift;
+      x[p] += (std::isfinite(r) ? r : 0.0) + shift;
     }
-    S[p] = float(x);
-  }
+  std::sort(x.begin(), x.end());
+  for (std::size_t p = 0; p < kNP; ++p) S[p] = float(x[(2 * p + 1) * x.size() / (2 * kNP)]);
   return true;
 }
-// The futures' spread D: half the mean |S_p - S_q| (the CRPS's own; the encoder's drift is in it), in O(P log P):
-// sorted, the sum over pairs is sum_k (2k - P + 1) S_(k).
+// The futures' spread D: half the mean |S_p - S_q| (the CRPS's own; the encoder's drift is in it), the futures
+// sorted: the sum over pairs is sum_k (2k - P + 1) S_k.
 inline double nnSpread(const float* S) {
-  float s[kNP];
-  for (std::size_t p = 0; p < kNP; ++p) s[p] = S[p];
-  for (std::size_t p = 1; p < kNP; ++p)  // insertion sort: 32 values, a fixed order
-    for (std::size_t q = p; q > 0 && s[q - 1] > s[q]; --q) std::swap(s[q - 1], s[q]);
   double D = 0;
-  for (std::size_t k = 0; k < kNP; ++k) D += (2.0 * double(k) - double(kNP) + 1) * s[k];
+  for (std::size_t k = 0; k < kNP; ++k) D += (2.0 * double(k) - double(kNP) + 1) * S[k];
   return D / double(kNP * kNP);
 }
 
@@ -694,7 +686,7 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
   std::vector<std::size_t> days;
   out.trade = tr && tr->vol > 0 && d.entryAt(t + 1, i).O > 0;  // a session without its entry says nothing of the trade
   if (out.trade) {
-    mcDays(d, t, s, 0, true, days);
+    mcDays(t + 1, d.T - 1, s, days);
     bool bought = false;
     const double r = mcSlot(d, t, i, days, tr->ord, 1.0, 1.0, nullptr, &bought), net = bought ? r : 0.0;
     out.net = float(net), out.nv = float(net / tr->vol);

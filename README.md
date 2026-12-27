@@ -10,7 +10,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   (`minvalue`: an order has to be able to fill).
 - **The book:** each candidate's own trade is learnt first (below); the nested Monte Carlo (`include/strategy/montecarlo.hpp`)
   then simulates those trades, for the candidates whose trade pays after its costs, over the next `hold` sessions from
-  blocks of real days (the ECGA conditional variance encoder, `ecga.hpp`, shapes their drift and spread): each bought
+  every run of real days in the last 750, each once: nothing is drawn at random (the ECGA conditional variance encoder, `ecga.hpp`, shapes their drift and spread): each bought
   at its limit, sold at its take-profit, its stop or the last close, after its round trip. The book is the 5 with the
   most expected log growth together, less 0.1 times their expected shortfall (`mcesl`).
 - **A lead market (`lead` in `config/markets.json`):** Asia-Pacific opens after the US session that followed its own
@@ -67,8 +67,8 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   same numbers (only for the trades learnt in the evening's frame: one learnt from the check's minute differs at every
   check); a check reads none of the learn cache and the bridge reads the evening's bars once a session (a check:
   about 114 ms of engine time to 14 ms in the UK; a replayed fortnight 143 s to 40 s, the same days and fills). A
-  check reads each share's last 1000 sessions only: the Monte Carlo's draws are keyed by the reset's date, not its
-  place in the data, so its orders are the same as from the whole 10 years (the US's discovery checks 5.1 s to 2.8 s).
+  check reads each share's last 1000 sessions only: the Monte Carlo's futures are the last 750 sessions'
+  own, so its orders are the same as from the whole 10 years (the US's discovery checks 5.1 s to 2.8 s).
   The scan replays the split's year (each setting's last 250 sessions; on 10 years every session with 5-minute bars
   was 790 in the UK, past the scan's 300 minutes) and keeps its checks' learning a session a file
   (`OFM_CHECKS_CACHE`, in GitHub's Actions cache from night to night: derived, the US's about 90 MB a setting).
