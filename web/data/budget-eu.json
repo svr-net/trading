@@ -264,13 +264,13 @@
   "2026-12-24": 0.0,
   "2026-12-28": 0.0
  },
- "total": 2378.755393096836,
+ "total": 2378.765580057526,
  "currency": "EUR",
  "slots": [
   1
  ],
- "next": 3,
- "amount": 792.9184643656121,
+ "next": 1,
+ "amount": 2378.765580057526,
  "chosen": {
   "dayentry=0,learnsize=2048,mccost=1": 0,
   "dayentry=0,learnsize=2048,mccost=0": 0,
@@ -280,8 +280,8 @@
   "dayentry=0,learnsize=8192,mccost=0": 525
  },
  "annual": {
-  "dayentry=0,learnsize=2048,mccost=1": -0.04315874557717661,
-  "dayentry=0,learnsize=2048,mccost=0": -0.041416241124881285,
+  "dayentry=0,learnsize=2048,mccost=1": 0.0,
+  "dayentry=0,learnsize=2048,mccost=0": 0.0,
   "dayentry=0,learnsize=4096,mccost=1": 0.0,
   "dayentry=0,learnsize=4096,mccost=0": 0.0,
   "dayentry=0,learnsize=8192,mccost=1": 0.0,
