@@ -41,7 +41,7 @@
      "groups": 4,
      "entrypart": 0.2,
      "dayentry": 0.0,
-     "learnsize": 4096.0,
+     "learnsize": 2048.0,
      "mccost": 0.0
     }
    }
