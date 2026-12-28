@@ -145,7 +145,7 @@
       <div><b class="name">Multi-day book</b><p>The scan's trades. Each buy gets a take-profit and a stop that work at IBKR from the fill.</p>
         <dl><dt>Buys</dt><dd>5 minutes after the open, or at its limit during the day</dd><dt>Sells</dt><dd>At the take-profit, the stop, or the close of its last session (up to 2)</dd><dt>Markets</dt><dd>UK, EU, US, APAC, INDEX</dd></dl></div>
       <div><b class="name">Weekly momentum</b><p>Ranks every US share by its gain from 126 to 21 sessions back and buys up to the top 10 in equal parts.</p>
-        <dl><dt>Buys</dt><dd>Week's first session, 10:00 New York, at market</dd><dt>Sells</dt><dd>Closing auction of the week's last session</dd><dt>Stops</dt><dd>None, by design</dd></dl></div>
+        <dl><dt>Buys</dt><dd>Week's first session, 10:00 New York, at market</dd><dt>Sells</dt><dd>At the take-profit, the stop, or the closing auction of the week's last session</dd><dt>Limits</dt><dd>Learnt again at every 5-minute check</dd></dl></div>
       <div><b class="name">Last half-hour</b><p>Ranks US shares by how their last half-hour usually goes and by how far they have moved since the open (moves often turn back by the close).</p>
         <dl><dt>Trades</dt><dd>15:30 New York: buys the top, shorts the bottom</dd><dt>Closes</dt><dd>All of it in that day's closing auction</dd><dt>Held</dt><dd>Never overnight</dd></dl></div>
     </div>
@@ -165,7 +165,7 @@
   <section class="card how-split" id="checks" aria-labelledby="checks-title">
     <div>
       <div class="card-head"><h2 id="checks-title">Every 5 minutes, the bridge checks</h2></div>
-      <p>While a market is open, the bridge reruns the model on the session so far: its buys, its brackets and its sales. Each check learns from its own time of day: how each share's past sessions went from that minute on. It looks at the day's plans and about 40 more of the market's shares in turn, so a buy can come from any share during the session. A market that the evening scan finds pays only 5 minutes after the open (the UK now) buys nothing at its checks and only keeps adjusting its positions' brackets. It also keeps every take-profit and stop working at IBKR, and downloads the day's 5-minute bars for the next scan.</p>
+      <p>While a market is open, the bridge reruns the model on the session so far: its buys, its brackets and its sales. Each check learns from its own time of day: how each share's past sessions went from that minute on. It looks at the day's plans and about 40 more of the market's shares in turn, so a buy can come from any share during the session. A market that the evening scan finds pays only 5 minutes after the open (the UK now) buys nothing at its checks and only keeps adjusting its positions' brackets. A take-profit never goes under the price paid plus costs. It also keeps every take-profit and stop working at IBKR, and downloads the day's 5-minute bars for the next scan.</p>
       <p>Between gateway shifts the bridge saves its state (each book's file and the day's steps). The next shift picks up where the last one stopped. A newer bridge can be swapped in during a shift without logging out of IBKR.</p>
     </div>
     <figure>

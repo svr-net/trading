@@ -58,8 +58,9 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   its limit). A market whose learnt setting buys only as its orders go in (`dayentry` 0: the UK's, its checks' buys
   about nothing after costs in the replayed year) buys nothing at its checks and discovers nothing; its checks still
   learn every position's bracket from their minute. Its answer is the book now: a position it keeps gets its newly
-  learnt bracket, one it drops is sold, a share it holds that is not bought yet is bought at its new limit with its
-  bracket while a slot is free. The evening scan leaves everything it needs in the store (`learn-cache/<MARKET>/rescan`).
+  learnt bracket (its take-profit never under the price paid and its costs), one it drops is sold, a share it holds that
+  is not bought yet is bought at its new limit with its bracket while a slot is free. The evening scan leaves everything
+  it needs in the store (`learn-cache/<MARKET>/rescan`).
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the

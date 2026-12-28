@@ -242,6 +242,11 @@ inline std::chrono::sys_seconds parseStamp(const std::string& t) {
 
 inline std::string minusDays(const std::string& day, int n) { return std::format("{:%F}", parseDay(day) - std::chrono::days(n)); }
 
+// The least a check moves a take-profit to: the price paid and the round trip's costs (a fraction of it) on top. Learnt from
+// the price now, a falling share's would come under what it cost and sell it at a sure loss (28 Dec: MANH, paid 233.49, sold
+// by its own take-profit at 231.73): the way out of a loss is its stop, or its last close.
+inline double paysOver(double paid, double cost) { return paid * (1 + std::max(0.0, cost)); }
+
 // --- the book ---------------------------------------------------------------------------------------------------
 class Holds {
  public:
@@ -912,7 +917,9 @@ class Holds {
         const bool isTake = o.ref.rfind(stopRef_ + "T-", 0) == 0, isStop = o.ref.rfind(stopRef_ + "L-", 0) == 0;
         const char* k = isTake ? "bracketTake" : "bracketStop";
         if (!(isTake || isStop) || !has(learnt, k) || !(num(learnt, k) > 0)) continue;
-        const double want = num(learnt, k) * cd.scale, lv = roundTo(want, t.at(want), isTake ? "up" : "down"), was = isTake ? o.limit : o.aux;
+        const double paid = has(pos, "entry") && num(pos, "entry") > 0 ? num(pos, "entry") : held_[cd.sym].avgCost;
+        const double level = num(learnt, k) * cd.scale, want = isTake ? std::max(level, paysOver(paid, has(pos, "cost") ? num(pos, "cost") : 0.0)) : level;
+        const double lv = roundTo(want, t.at(want), isTake ? "up" : "down"), was = isTake ? o.limit : o.aux;
         if (isStop && inOpening(pos)) {  // kept down through the opening (openingStops): only its bracket's level moves
           pos["bracketStop"] = lv;
           continue;

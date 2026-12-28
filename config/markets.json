@@ -90,7 +90,7 @@
         "lookback": 40
       },
       "momentum": {
-        "about": "6-month momentum, long only (scan/momentum.hpp, bridge/momentum.hpp): the (at most 10) shares that gained most from 126 to 21 sessions back, among those at $5 or more with $5M or more traded a day, bought at equal weights at market at 10:00 on the week's first session and sold in the closing auction of its last session (no stop; never held over a weekend). Its money is its own share of the split (US-late, US-momentum), learnt from its realised results.",
+        "about": "6-month momentum, long only (scan/momentum.hpp, bridge/momentum.hpp): the (at most 10) shares that gained most from 126 to 21 sessions back, among those at $5 or more with $5M or more traded a day, bought at equal weights at market at 10:00 on the week's first session and sold in the closing auction of its last session (its take-profit and stop learnt again at every 5-minute check; never held over a weekend). Its money is its own share of the split (US-late, US-momentum), learnt from its realised results.",
         "names": 10,
         "lookback": 126,
         "skip": 21,

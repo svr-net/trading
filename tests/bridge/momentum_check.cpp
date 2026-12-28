@@ -354,6 +354,7 @@ int main() {
     const std::string refP = "ofm-USM-2027-01-04";
     Momentum(ibP, "US", "2027-01-04", pP).run("enter", ranking("2026-12-31"), {}, true);
     for (auto& t : ibP.trades) ibP.fill(t.get(), t->order.qty, ibP.quoteOf[t->share.symbol]["last"]);
+    for (auto& f : ibP.fillList) f.commission = 1;
     Momentum(ibP, "US", "2027-01-04", pP).run("fills");
     // paid: AAA 100, BBB 50, SPY 600; AAA now 90 with a stop learnt 2.2% under it (97.78 from 100: past it), BBB now 49
     // with a stop 6.1% under it (46.94 from 50), SPY's stop under the price now nearer than from the price paid
@@ -370,6 +371,11 @@ int main() {
     Momentum(ibP, "US", "2027-01-05", pP).run("guard", lv);
     expect(ibP.where([](const test::FakeBroker::T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.status != "Cancelled"; }).size() == 1,
            "the next check: AAA's sale at market still working, nothing more placed for it");
+    // a take-profit learnt under the price paid (28 Dec: MANH, 20 minutes after its buy) kept over that price and its costs
+    Momentum(ibP, "US", "2027-01-05", pP).run("guard", {{"BBB", {{"take", 49.5}, {"stop", 46}, {"close", 49}}}});
+    const auto take = ibP.where([](const test::FakeBroker::T& t) { return t.share.symbol == "BBB" && t.order.type == "LMT" && t.status != "Cancelled"; });
+    expect(take.size() == 1 && take[0]->order.limit == 50.5,
+           "BBB's take-profit learnt at 49.5, under the 50 paid: at the first tick over 50 and its commissions, 50.5 (" + g(take.empty() ? 0 : take[0]->order.limit) + ")");
     // an order IBKR will not let this connection change (22 Dec: every run connects anew, and the connection could change
     // only what it had placed itself; no stop moved all day): said, never counted as moved
     ibP.modifyRefused = true;

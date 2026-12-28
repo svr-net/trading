@@ -11,7 +11,8 @@
 //   guard   every 5 minutes through the week until 30 minutes before its last close: each held pick's take-profit and
 //           stop at IBKR, at the levels the engine's 5-minute rescan learns for it (held from now to the week's close;
 //           the multi-day book's rescan asks, holds.hpp setGuarded): placed once learnt (one OCA group, GTC), the
-//           take-profit moved to each newly learnt level, the stop only ever up; what they sell kept for the week's result
+//           take-profit moved to each newly learnt level but never under the price paid and its costs, the stop only ever
+//           up; what they sell kept for the week's result
 //   cover   the week's last session, 29 to 12 minutes before its close, every 2 minutes: the take-profits and stops
 //           cancelled, then a closing-auction order (MOC, on the share's primary exchange) for what each still holds
 //           that no working one sells yet
@@ -283,10 +284,11 @@ class Momentum {
 
   // Each held pick's take-profit and stop at IBKR at its levels learnt by the 5-minute rescan (`levels`: symbol -> take,
   // stop and the price they were learnt from, in IBKR's prices): placed once learnt, as one OCA group good till
-  // cancelled (a held position's protection works overnight too); the take-profit at each newly learnt level, the stop
-  // only ever up (never loosened); a bracket for another quantity than held placed again whole. The stop is learnt from
-  // the price now, so it is measured from the price paid too: never further under it than the learnt distance, and a
-  // pick already that far under (a loss taken before its limits were learnt, or a gap) sold at market now.
+  // cancelled (a held position's protection works overnight too); the take-profit at each newly learnt level (never
+  // under the price paid and its costs: paysOver), the stop only ever up (never loosened); a bracket for another quantity
+  // than held placed again whole. The stop is learnt from the price now, so it is measured from the price paid too: never
+  // further under it than the learnt distance, and a pick already that far under (a loss taken before its limits were
+  // learnt, or a gap) sold at market now.
   std::string guard(const ojson& levels) {
     recordSales();
     const auto h = held();
@@ -300,9 +302,11 @@ class Momentum {
       if (selling.count(id) && selling.at(id) >= qty - 1e-9) continue;  // being sold already, at market
       const ojson lv = levels.is_object() && levels.contains(sym) ? levels[sym] : ojson();
       double wantStop = n(lv, "stop");
-      const double wantTake = n(lv, "take"), at = n(lv, "close");
+      const double at = n(lv, "close");
       ojson& p = st_["picks"][sym];
       const double paid = n(p, "filled") > 0 ? n(p, "value") / n(p, "filled") : 0.0;
+      const double costs = paid > 0 ? 2 * n(p, "commission") / n(p, "value") : 0.0;  // the sale's commission as the buy's
+      const double wantTake = n(lv, "take") > 0 ? std::max(n(lv, "take"), paysOver(paid, costs)) : 0.0;
       if (wantStop > 0 && at > 0 && paid > 0) {
         const double fromPaid = paid * wantStop / at;
         if (at <= fromPaid) {
