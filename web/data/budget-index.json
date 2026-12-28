@@ -264,39 +264,39 @@
   "2026-12-24": 0.0,
   "2026-12-28": 0.0
  },
- "total": 2378.755393096836,
+ "total": 2378.765580057526,
  "currency": "EUR",
  "slots": [
   1
  ],
  "next": 4,
- "amount": 594.688848274209,
+ "amount": 594.6913950143816,
  "chosen": {
-  "dayentry=0,learnsize=8192,mccost=1": 217,
-  "dayentry=0,learnsize=8192,mccost=0": 51,
+  "dayentry=0,learnsize=8192,mccost=1": 3,
+  "dayentry=0,learnsize=8192,mccost=0": 36,
   "dayentry=0,learnsize=4096,mccost=1": 0,
-  "dayentry=0,learnsize=4096,mccost=0": 250,
+  "dayentry=0,learnsize=4096,mccost=0": 501,
   "dayentry=0,learnsize=2048,mccost=1": 4,
-  "dayentry=0,learnsize=2048,mccost=0": 1721
+  "dayentry=0,learnsize=2048,mccost=0": 1699
  },
  "annual": {
-  "dayentry=0,learnsize=8192,mccost=1": 0.0010715824745154545,
-  "dayentry=0,learnsize=8192,mccost=0": 0.0006426370352260807,
-  "dayentry=0,learnsize=4096,mccost=1": -0.0017343248425398619,
-  "dayentry=0,learnsize=4096,mccost=0": 0.0009017893430833542,
-  "dayentry=0,learnsize=2048,mccost=1": -0.00158709863052839,
-  "dayentry=0,learnsize=2048,mccost=0": -0.0007067757721312634
+  "dayentry=0,learnsize=8192,mccost=1": -0.00636046550992008,
+  "dayentry=0,learnsize=8192,mccost=0": -0.004904250454571908,
+  "dayentry=0,learnsize=4096,mccost=1": -0.0016273040764327932,
+  "dayentry=0,learnsize=4096,mccost=0": 0.00308642629656872,
+  "dayentry=0,learnsize=2048,mccost=1": -0.0015870887285024322,
+  "dayentry=0,learnsize=2048,mccost=0": -0.0007067649795408078
  },
  "auto": {
-  "annual": -0.00037169192649648603,
-  "cumulative": -0.0033034995342948875,
-  "sharpe": -0.005614482821486771
+  "annual": 0.00020917779279731974,
+  "cumulative": 0.0018633876215325945,
+  "sharpe": 0.02051225584506691
  },
  "expected": {
-  "daily": 3.378070909496212e-05,
-  "yearly": 0.008548930077040051,
-  "ordersPerDay": 0.1792242532322782,
-  "filled": 0.24875621890547264,
+  "daily": 3.4585660053499794e-05,
+  "yearly": 0.008753525605331935,
+  "ordersPerDay": 0.17432010699955416,
+  "filled": 0.2506393861892583,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
