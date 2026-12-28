@@ -264,13 +264,13 @@
   "2026-12-24": 0.0,
   "2026-12-28": 0.0
  },
- "total": 2378.7703739213807,
+ "total": 2378.755393096836,
  "currency": "EUR",
  "slots": [
   1
  ],
  "next": 4,
- "amount": 594.6925934803452,
+ "amount": 594.688848274209,
  "chosen": {
   "dayentry=0,learnsize=8192,mccost=1": 217,
   "dayentry=0,learnsize=8192,mccost=0": 51,
@@ -280,17 +280,17 @@
   "dayentry=0,learnsize=2048,mccost=0": 1721
  },
  "annual": {
-  "dayentry=0,learnsize=8192,mccost=1": 0.0010715749831315602,
-  "dayentry=0,learnsize=8192,mccost=0": 0.0006426438599573357,
-  "dayentry=0,learnsize=4096,mccost=1": -0.0017343169116527512,
-  "dayentry=0,learnsize=4096,mccost=0": 0.0009017980105257108,
-  "dayentry=0,learnsize=2048,mccost=1": -0.0015870837751977343,
-  "dayentry=0,learnsize=2048,mccost=0": -0.0007067595983391943
+  "dayentry=0,learnsize=8192,mccost=1": 0.0010715824745154545,
+  "dayentry=0,learnsize=8192,mccost=0": 0.0006426370352260807,
+  "dayentry=0,learnsize=4096,mccost=1": -0.0017343248425398619,
+  "dayentry=0,learnsize=4096,mccost=0": 0.0009017893430833542,
+  "dayentry=0,learnsize=2048,mccost=1": -0.00158709863052839,
+  "dayentry=0,learnsize=2048,mccost=0": -0.0007067757721312634
  },
  "auto": {
-  "annual": -0.0003716773665705567,
-  "cumulative": -0.003303370319479763,
-  "sharpe": -0.0056138343515787425
+  "annual": -0.00037169192649648603,
+  "cumulative": -0.0033034995342948875,
+  "sharpe": -0.005614482821486771
  },
  "expected": {
   "daily": 3.378070909496212e-05,
