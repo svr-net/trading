@@ -1,6 +1,6 @@
 {
  "market": "INDEX",
- "date": "2026-12-24",
+ "date": "2026-12-28",
  "score": 0.0,
  "share": 0.05,
  "allocation": {
@@ -13,7 +13,6 @@
   "US-momentum": 0.05
  },
  "record": {
-  "2026-01-06": 0.0,
   "2026-01-07": 0.0,
   "2026-01-08": 0.0,
   "2026-01-09": 0.0,
@@ -262,40 +261,41 @@
   "2026-12-21": 0.0,
   "2026-12-22": 0.0,
   "2026-12-23": 0.0,
-  "2026-12-24": 0.0
+  "2026-12-24": 0.0,
+  "2026-12-28": 0.0
  },
- "total": 2378.9381591562797,
+ "total": 2378.886025886865,
  "currency": "EUR",
  "slots": [
   1
  ],
  "next": 4,
- "amount": 594.7345397890699,
+ "amount": 594.7215064717162,
  "chosen": {
   "dayentry=0,learnsize=8192,mccost=1": 1,
   "dayentry=0,learnsize=8192,mccost=0": 36,
   "dayentry=0,learnsize=4096,mccost=1": 1,
   "dayentry=0,learnsize=4096,mccost=0": 277,
   "dayentry=0,learnsize=2048,mccost=1": 4,
-  "dayentry=0,learnsize=2048,mccost=0": 1923
+  "dayentry=0,learnsize=2048,mccost=0": 1924
  },
  "annual": {
-  "dayentry=0,learnsize=8192,mccost=1": -0.01190787015877032,
-  "dayentry=0,learnsize=8192,mccost=0": -0.007315270116282339,
-  "dayentry=0,learnsize=4096,mccost=1": 0.0009246289652453725,
-  "dayentry=0,learnsize=4096,mccost=0": 0.002366877379561642,
-  "dayentry=0,learnsize=2048,mccost=1": -0.001587624969828688,
-  "dayentry=0,learnsize=2048,mccost=0": -0.0007068941273524323
+  "dayentry=0,learnsize=8192,mccost=1": -0.011902604825319288,
+  "dayentry=0,learnsize=8192,mccost=0": -0.007312090603564741,
+  "dayentry=0,learnsize=4096,mccost=1": 0.0009241813244518747,
+  "dayentry=0,learnsize=4096,mccost=0": 0.0023657815703570584,
+  "dayentry=0,learnsize=2048,mccost=1": -0.001586969756193134,
+  "dayentry=0,learnsize=2048,mccost=0": -0.0007066356482833987
  },
  "auto": {
-  "annual": -0.0007965114216249665,
-  "cumulative": -0.00706417731908581,
-  "sharpe": -0.024943881612882524
+  "annual": -0.0007962102085468343,
+  "cumulative": -0.007064652783155388,
+  "sharpe": -0.024940712337657524
  },
  "expected": {
-  "daily": 3.336541503122214e-05,
-  "yearly": 0.008443390358369829,
-  "ordersPerDay": 0.17885816235504015,
+  "daily": 3.3350539679001355e-05,
+  "yearly": 0.008439610251977925,
+  "ordersPerDay": 0.17877842175657602,
   "filled": 0.24189526184538654,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
