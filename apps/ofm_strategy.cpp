@@ -1931,7 +1931,7 @@ int main(int argc, char** argv) {
       // bought at the entry's price under the limit; entryday: else at the limit once the rest of the day reaches it, only on
       // the value traded under it, at the order's size, as its take-profit
       nStale += d.O[u * N + i] > 0 && !(O > 0);
-      const double E = !(O > 0) ? 0.0 : O <= r.limit ? O : dayEntry && Lo > 0 && Lo < r.limit && valueUnderBar(bar.H, Lo, bar.V, r.limit) >= o.capital ? r.limit : 0.0;
+      const double E = !(O > 0) ? 0.0 : O <= r.limit && bar.traded() ? O : dayEntry && Lo > 0 && Lo < r.limit && valueUnderBar(bar.H, Lo, bar.V, r.limit) >= o.capital ? r.limit : 0.0;
       if (E > 0 && E < O) ++tradeDayEntries;
       if (E > 0) {
         r.filled = true, r.entry = E, r.since = u;
