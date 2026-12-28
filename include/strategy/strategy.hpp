@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -65,6 +66,12 @@ struct Data {
   // The next session's orders' reference: the close, or with a lead the open its move implies (leadRefs)
   double refAt(std::size_t x) const { return ref.empty() ? Cf[x] : ref[x]; }
   std::vector<std::size_t> first;     // each share's first bar
+  // The last session of a share's exchange (its ticker's prefix, ASX:BHP) at or before day t: a market of several
+  // exchanges has days only some of them trade (Sydney's holidays, Singapore open), and after such a day the closed
+  // one's shares are as at their last session, still there to buy at the next.
+  std::vector<std::uint32_t> venue;    // each share's exchange
+  std::vector<std::uint32_t> session;  // [day * exchanges + exchange] (sessions())
+  std::size_t sessionAt(std::size_t t, std::size_t i) const { return session[t * (session.size() / T) + venue[i]]; }
 };
 
 class View {

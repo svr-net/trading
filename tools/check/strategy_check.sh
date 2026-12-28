@@ -7,6 +7,7 @@
 #                and still expected to gain after them, each with a stop (held over the night: never unprotected)
 #   filters      (viable, sure) with them the same: no order changes with later data, each turns shares away, and no
 #                share bought costs more than its part of the daily volatility
+#   exchanges    a market of two exchanges, most shares on one closed on the last day: its shares are still there to buy
 #   lead         every run with a lead market's moves (--lead), twice the market's own mean gap to its next open: the
 #                gap's beta on it learnt as 0.5, the orders set from the open it implies (the look-ahead and back end
 #                checks with them)
@@ -41,6 +42,10 @@ for m in full cut; do
   X_TRADELOG="$W/$m.slog" "$BIN" --csv "$W/$m.csv" --costs US $LIVE --param sure=1 --param viable=0.026 --trace "$W/$m.sure" > "$W/$m.sout" &
   pids="$pids $!"
 done
+# most shares on an exchange closed on the last day, the others trading (its last 400 days: a year to learn from)
+tail -n 400 "$W/days.csv" | awk -F, -v OFS=, 'NR == FNR { day[$1]; last = $1; next } FNR == 1 { print; next } { $2 = ($2 ~ /0$/ ? "A:" : "B:") $2 } ($1 in day) && !($1 == last && $2 ~ /^B:/)' - "$W/full.csv" > "$W/two.csv"
+"$BIN" --csv "$W/two.csv" --costs US --backend serial $LIVE --orders "$W/two.json" > /dev/null &
+pids="$pids $!"
 for p in $pids; do wait "$p" || { echo "FAIL: a run of the checks failed"; exit 1; }; done
 first=""
 for b in $backs; do
@@ -72,6 +77,7 @@ jq -e 'all(.orders[]; .bracketStop != null and .bracketStop > 0)' "$W/$first.ord
 jq -e '([.orders[].ticker]) as $o | all(.watch[]; .bracketStop != null and .bracketStop > 0 and .expected > 0 and .cost > 0 and (.ticker as $t | $o | index($t) | not))
        and ([.watch[] | .expected] as $e | $e == ($e | sort | reverse))' "$W/$first.orders" > /dev/null \
   || { echo "FAIL: the watchlist: an entry without a stop or an expected gain, out of order, or one of the orders"; jq -c '.watch[] | {ticker, expected, bracketStop}' "$W/$first.orders"; exit 1; }
+jq -e 'any(.orders[]; .ticker | startswith("B:"))' "$W/two.json" > /dev/null || { jq -c "[.orders[].ticker]" "$W/two.json"; echo "FAIL: the shares of an exchange closed on the last day are not there to buy"; exit 1; }
 # the desk's learnt brackets day by day: every order's, each day's take-profit over its buy and its stop under it
 jq -e --slurpfile o "$W/$first.orders" '([$o[0].orders[].ticker] - keys) == [] and all(.[][]; (.[2] == null or .[3] == null or .[1] == null) or (.[2] > .[1] and .[3] < .[1]))' "$W/$first.levels" > /dev/null \
   || { echo "FAIL: the learnt brackets: an order without its days, or a take-profit under its buy or a stop over it"; exit 1; }

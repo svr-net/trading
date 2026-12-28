@@ -695,7 +695,7 @@ int main(int argc, char** argv) {
       else uni.insert(tk);
     }
     for (std::size_t i = 0; i < N; ++i)
-      if (!uni.count(d.tickers[i])) in[(T - 1) * N + i] = 0;
+      if (!uni.count(d.tickers[i]) || !(d.C[(T - 1) * N + i] > 0)) in[(T - 1) * N + i] = 0;  // not given, or not trading today
   }
   // --lead: the lead market's move from each close to the next open (a rescan's last day is a session still going on)
   if (!o.lead.empty()) {
