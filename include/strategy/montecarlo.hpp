@@ -128,7 +128,7 @@ inline double mcSlot(const Data& d, std::size_t t0, std::size_t i, const std::ve
     if (!in) {  // the buy: its first session only
       if (kq > 1) return 0.0;
       bool late = false;
-      if (o <= lim) E = o;
+      if (o <= lim && b.traded()) E = o;
       else if (ord.allDay && l < lim && covers(lim, true)) E = lim, late = true;
       else return 0.0;
       in = true;

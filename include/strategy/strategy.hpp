@@ -41,6 +41,9 @@ struct Data {
   struct Entry {
     double O = kNaN, H = kNaN, L = kNaN, V = kNaN, first = kNaN;
     bool highFirst = false;
+    // whether anything traded as a buy went in (first: that bar's traded value; NaN: not known, taken as traded): where
+    // nothing did, its price is only the last one before, and no order fills at it
+    bool traded() const { return first != 0; }
   };
   std::vector<Entry> entry;
   std::size_t entryFrom = 0;          // the first session whose entries most shares have

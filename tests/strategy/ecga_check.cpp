@@ -301,6 +301,20 @@ int main() {
     expect(at(0) == 2, "count: free to split, two orders", double(at(0)), 2);
     expect(at(0.02) == 1, "count: a dearer round trip for each, one order", double(at(0.02)), 1);
   }
+  {  // the buy: at a price something traded at; where nothing did, no order fills (its value not known: taken as traded)
+    Data d;
+    d.T = 2, d.N = 1, d.entryFrom = 1;
+    d.O = d.H = d.L = d.C = d.Cf = {100, 100}, d.V = {1e6, 1e6}, d.entry.resize(2);
+    McOrder ord;
+    ord.lim = 1.01, ord.hold = 1;
+    const auto fills = [&](double first) {
+      d.entry[1] = {99, 101, 98, 1e6, first};
+      bool bought = false;
+      mcSlot(d, 0, 0, {1}, ord, 1.0, 1.0, nullptr, &bought);
+      return bought;
+    };
+    expect(!fills(0) && fills(5000) && fills(std::numeric_limits<double>::quiet_NaN()), "buy: none where nothing traded as it went in");
+  }
   std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
   return failures ? 1 : 0;
 }

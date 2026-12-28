@@ -478,7 +478,7 @@ class DiffNet {
   static constexpr double kLr = 0.003, kB1 = 0.9, kB2 = 0.999, kDecay = 1e-4;
   // the primal-dual weights: each tolerance, its step (on its excess relative to the tolerance), its bounds
   static constexpr double kEpsDisp = 1e-4, kEpsGauge = 1e-2, kEta = 0.5, kLamLo = 1e-3, kLamHi = 1e2;
-  static constexpr std::uint32_t kFormat = 4;  // 4: the calibration's error; 3: the behaviour calibrated (2: the ECGA encoder; 1: the 15-16-1 network)
+  static constexpr std::uint32_t kFormat = 5;  // 5: only trades that could be made; 4: the calibration's error; 3: the behaviour calibrated (2: the ECGA encoder; 1: the 15-16-1 network)
   static constexpr std::size_t kBatch = 128, kBlock = 16;  // a minibatch; the fused kernel's block of samples
   using Grad = ecga::Grad;
   struct Cond {  // a reset's points (the samples of one horizon's end): their mean point, dispersion, band slope
@@ -706,7 +706,8 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
   const double a = d.Cf[t * N + i], b = d.Cf[(t + h) * N + i];
   if (!(a > 0 && b > 0) || !nnPaths(d, t, i, s, out.S)) return false;
   std::vector<std::size_t> days;
-  out.trade = tr && tr->vol > 0 && d.entryAt(t + 1, i).O > 0;  // a session without its entry says nothing of the trade
+  const auto in = d.entryAt(t + 1, i);
+  out.trade = tr && tr->vol > 0 && in.O > 0 && in.traded();  // a session without its entry, or with nothing traded at it, says nothing of the trade
   if (out.trade) {
     mcDays(t + 1, d.T - 1, s, days);
     bool bought = false;
@@ -722,9 +723,10 @@ inline bool nnSample(const Data& d, std::size_t t, std::size_t i, const double* 
 
 // The behaviour's trades in a file (the learn cache's behaviour.bin), for the other markets to learn from: each known
 // trade's outcome day (yyyymmdd), its traits (the ranks, then the trade's own) and its result after its costs (nv).
+constexpr std::uint32_t kTradesMark = 0x32424D46U;  // "FMB2" (the first, "OFMB", held buys where nothing traded: not read)
 inline bool nnSaveTrades(const std::string& path, const std::vector<NnSample>& all, const std::vector<std::string>& days) {
   std::ofstream f(path, std::ios::binary);
-  const std::uint32_t head[2] = {0x424D464FU, std::uint32_t(NnProfile::kT)};  // "OFMB", the traits a trade has
+  const std::uint32_t head[2] = {kTradesMark, std::uint32_t(NnProfile::kT)};  // the traits a trade has
   f.write(reinterpret_cast<const char*>(head), sizeof head);
   for (const NnSample& s : all)
     if (s.trade && s.own && s.ready < days.size()) {
@@ -742,7 +744,7 @@ inline std::vector<NnSample> nnLoadTrades(const std::string& path, const std::ve
   std::vector<NnSample> out;
   std::ifstream f(path, std::ios::binary);
   std::uint32_t head[2] = {};
-  if (!f.read(reinterpret_cast<char*>(head), sizeof head) || head[0] != 0x424D464FU || head[1] != NnProfile::kT) return out;
+  if (!f.read(reinterpret_cast<char*>(head), sizeof head) || head[0] != kTradesMark || head[1] != NnProfile::kT) return out;
   std::vector<int> own(days.size());
   for (std::size_t t = 0; t < days.size(); ++t) own[t] = dayNum(days[t]);
   std::int32_t day = 0;
