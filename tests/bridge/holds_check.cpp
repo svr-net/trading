@@ -657,6 +657,11 @@ static std::string rescanCheck() {
   check(ddd.size() == 1 && ddd[0]->order.limit == 99 && ddd[0]->order.type == "LMT" && ddd[0]->order.tif == "DAY",
         "the watched share over its new limit: a buy working at it, a day order: " + acted);
   check(!aStop.empty() && aStop[0]->order.aux == 340 && contains(acted, "its stop 330 -> 340 (the rescan's)"), "the held position's stop moved to the rescan's: " + acted);
+  // a take-profit learnt under the price paid (349, its costs on top) stays over it: never a sure loss
+  answer["orders"][1]["bracketTake"] = 345.0;
+  const std::string under = check5(9, 7);
+  const auto aTake = b.where([](const T& t) { return t.share.symbol == "AAA" && t.order.action == "SELL" && t.order.type == "LMT" && t.status != "Cancelled"; });
+  check(aTake.size() == 1 && aTake[0]->order.limit >= 349, "the take-profit learnt at 345 kept at the price paid, 349, or over: " + under);
   const ojson rs = state(st)["rescan"];
   check(rs.value("asked", 0) == 3 && rs.value("answered", false) && rs.value("chosen", 0) == 3 && !rs.value("at", std::string()).empty(), "the last rescan kept in the state: " + rs.dump());
   answer = ojson{{"orders", ojson::array({{{"ticker", "EEE"}, {"limit", 51.0}, {"bracketStop", 48.0}, {"days", 1}}, {{"ticker", "DDD"}, {"limit", 99.0}, {"bracketStop", 95.0}, {"days", 1}, {"capital", 1000}}})}};
