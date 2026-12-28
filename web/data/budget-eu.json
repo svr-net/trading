@@ -264,13 +264,13 @@
   "2026-12-24": 0.0,
   "2026-12-28": 0.0
  },
- "total": 2379.2407718120808,
+ "total": 2379.225191754554,
  "currency": "EUR",
  "slots": [
   1
  ],
  "next": 1,
- "amount": 2379.2407718120808,
+ "amount": 2379.225191754554,
  "chosen": {
   "dayentry=0,learnsize=2048,mccost=1": 0,
   "dayentry=0,learnsize=2048,mccost=0": 0,
