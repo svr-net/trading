@@ -9,8 +9,8 @@
   "INDEX": 0.05,
   "UK": 0.05,
   "US": 0.05,
-  "US-late": 0.05,
-  "US-momentum": 0.05
+  "US-late": 0.0,
+  "US-momentum": 0.0
  },
  "record": {
   "2026-01-07": 0.0,
@@ -264,28 +264,28 @@
   "2026-12-24": 0.0,
   "2026-12-28": 0.0
  },
- "total": 2380.193552253116,
+ "total": 2380.1240412272286,
  "currency": "EUR",
  "slots": [
   1
  ],
- "next": 1,
- "amount": 2380.193552253116,
+ "next": 3,
+ "amount": 793.3746804090762,
  "chosen": {
-  "dayentry=0,learnsize=2048,mccost=1": 0,
-  "dayentry=0,learnsize=2048,mccost=0": 0,
-  "dayentry=0,learnsize=4096,mccost=1": 0,
-  "dayentry=0,learnsize=4096,mccost=0": 0,
-  "dayentry=0,learnsize=8192,mccost=1": 0,
-  "dayentry=0,learnsize=8192,mccost=0": 525
+  "learnsize=2048,mccost=1": 0,
+  "learnsize=2048,mccost=0": 0,
+  "learnsize=4096,mccost=1": 0,
+  "learnsize=4096,mccost=0": 0,
+  "learnsize=8192,mccost=1": 0,
+  "learnsize=8192,mccost=0": 525
  },
  "annual": {
-  "dayentry=0,learnsize=2048,mccost=1": 0.0,
-  "dayentry=0,learnsize=2048,mccost=0": 0.0,
-  "dayentry=0,learnsize=4096,mccost=1": 0.0,
-  "dayentry=0,learnsize=4096,mccost=0": 0.0,
-  "dayentry=0,learnsize=8192,mccost=1": 0.0,
-  "dayentry=0,learnsize=8192,mccost=0": 0.0
+  "learnsize=2048,mccost=1": 0.0,
+  "learnsize=2048,mccost=0": 0.0,
+  "learnsize=4096,mccost=1": 0.0,
+  "learnsize=4096,mccost=0": 0.0,
+  "learnsize=8192,mccost=1": 0.0,
+  "learnsize=8192,mccost=0": 0.0
  },
  "auto": {
   "annual": 0.0,
@@ -301,9 +301,8 @@
   "lastYearYearly": 0.0
  },
  "learnt": {
-  "settings": "dayentry=0,learnsize=8192,mccost=0",
+  "settings": "learnsize=8192,mccost=0",
   "params": {
-   "dayentry": 0.0,
    "learnsize": 8192.0,
    "mccost": 0.0
   }
