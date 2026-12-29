@@ -31,6 +31,7 @@
 
 #include "bridge/broker.hpp"
 #include "bridge/calendar.hpp"
+#include "bridge/fills.hpp"
 #include "scan/near.hpp"
 #include "scan/opening.hpp"
 
@@ -456,7 +457,7 @@ class Holds {
       if (plan.empty() && !bought.count(sym)) continue;
       const double cap = has(plan, "qty") ? num(plan, "qty") : (bought.count(sym) ? bought[sym] : 0.0);
       const double q = cap > 0 ? std::min(p.qty, cap) : p.qty;
-      const double entry = p.avgCost > 0 ? p.avgCost : (paid.count(sym) ? paid[sym] : 0.0) / std::max(1e-9, bought.count(sym) ? bought[sym] : 0.0);
+      const double entry = paid.count(sym) && bought[sym] > 0 ? paid[sym] / bought[sym] : p.avgCost;  // IBKR's average has the commission in it
       if (!(entry > 0)) {
         lines_.push_back(sym + ": IBKR holds it, bought by the book, but no price paid known: NOT RECORDED");
         continue;
@@ -749,7 +750,8 @@ class Holds {
   // The near-close buy (scan/near.hpp): the market's shares ranked by the evening's models on their prices now, the best
   // that the money buys bought at market under its learnt stop, and sold at the week's last close at the latest. One a day,
   // for its part of the market's money (evening.slots), less in a wild share (near::partOf); none on the week's last session, nor on prices for less than half
-  // the shares, nor with less than half that part left (its costs weigh too much on less).
+  // the shares, nor with less than half that part left (its costs weigh too much on less). The test and each share must
+  // also pay what IBKR charged the market's last order over what they counted (29 Dec: EUR 4 where they counted 1.25).
   void nearClose(const ojson& book) {
     const auto say = [&](const std::string& s) { lines_.push_back("near the close: " + s); };
     const auto [session, sessions] = calendar::weekSession(market_, today_);
@@ -758,6 +760,8 @@ class Holds {
     const near::Book evening = near::Book::from(book.at("near"));
     const double unit = market_ == "UK" ? 100.0 : 1.0, part = (has(st_, "money") ? num(st_, "money") : 0) / evening.slots, money = std::min(part, moneyLeft());
     if (!(money > part / 2)) return say("no money of the market's left: nothing bought");
+    const double charge = lastCharge(market_), dearer = 2 * std::max(0.0, charge - evening.test.value("commission", 0.0));  // a round trip, over what the test counted
+    if (!(evening.test.value("after", 0.0) > dearer / evening.test.value("order", part))) return say("its test makes nothing after costs, IBKR charging " + g(charge) + " an order: nothing bought");
     std::vector<const near::Listed*> listed;
     std::vector<Share> shares;
     for (const auto& l : evening.shares) {
@@ -777,10 +781,19 @@ class Holds {
     }
     if (2 * priced < shares.size() || !priced) return say("prices for " + std::to_string(priced) + " of " + std::to_string(shares.size()) + " shares: nothing bought");
     const long long days = sessions - session + 1;
-    for (const auto& p : near::rank(evening.models, offers, evening.market5)) {
+    struct Buy {
+      near::Pick p;
+      double px, qty;
+    };
+    std::vector<Buy> buys;
+    for (near::Pick p : near::rank(evening.models, offers, evening.market5)) {
+      const double px = offers[p.offer].now.close * scale[p.offer], qty = sharesFor({{"ticker", listed[p.offer]->ticker}}, money * near::partOf(p.vol), px / unit);
+      if (qty >= 1 && (p.gain -= dearer / (qty * px / unit)) > 0) buys.push_back({p, px, qty});
+    }
+    std::stable_sort(buys.begin(), buys.end(), [](const Buy& a, const Buy& b) { return a.p.gain > b.p.gain; });
+    for (const auto& [p, px, qty] : buys) {
       const std::string& ticker = listed[p.offer]->ticker;
-      const double px = offers[p.offer].now.close * scale[p.offer], qty = sharesFor({{"ticker", ticker}}, money * near::partOf(p.vol), px / unit);
-      const Share c = qty < 1 ? Share{} : ib_.qualify(shares[p.offer]);
+      const Share c = ib_.qualify(shares[p.offer]);
       if (!c.valid()) continue;
       const auto& l = evening.limits;
       const double stopAt = l.stopAt(px, px, p.vol), takeAt = l.takeAt(px, p.vol);

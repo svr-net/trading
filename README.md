@@ -70,7 +70,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   about 10 minutes before the close with a quarter, a half or all of the market's money (as its test paid the surest), less in a share wilder than 4% a
   session so that each risks about as much, under a learnt stop, and sells it at the week's last close at the latest. Each evening tests it again on the
   5-minute bars (`near-close:` in the scan), every day judged by models taught on the weeks before; it buys only while
-  that test makes money after costs.
+  that test makes money after costs, those IBKR charged the market's last order (`lastCharge`) included.
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the

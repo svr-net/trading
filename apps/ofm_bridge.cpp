@@ -436,7 +436,6 @@ class Bridge {
       ojson bk = sized(m, book::sharesOfAll(), book::latestSplit());
       bk["near"] = ojson::parse(*evening.body);
       if (const std::string old = stale(bk["near"], m); !old.empty()) return {false, old + ": no near-close buy"};
-      if (!(bk["near"]["test"].value("after", 0.0) > 0)) return {true, "its test makes nothing after costs: no near-close buy"};
       const auto r = holds(m, "near", bk);
       return {r.code == 0, r.last, !r.lines.empty(), r.lines};
     });
