@@ -159,6 +159,10 @@ await step('another market (EU): nothing held there, and back', async () => {
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /AAA/.test(document.getElementById('today').textContent), null, { timeout: 10000 });
 });
+await step('a share under its heading (the cell to tap padded as the others)', async () => {
+  const left = await page.evaluate(() => ['th', 'td'].map((c) => getComputedStyle(document.querySelector(`#positions ${c}`)).paddingLeft));
+  if (left[0] !== left[1] || left[0] === '0px') throw new Error(`the heading ${left[0]}, the share ${left[1]}`);
+});
 await step('positions first, before the market tiles, each with its market, session, bracket and protection status', async () => {
   await page.waitForFunction(() => {
     const pos = document.getElementById('positions'), mk = document.getElementById('markets');
