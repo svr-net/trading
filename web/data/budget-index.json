@@ -8,7 +8,7 @@
   "EU": 0.05,
   "INDEX": 0.05,
   "UK": 0.05,
-  "US": 0.3878799911892407
+  "US": 0.38778787254634034
  },
  "record": {
   "2026-01-08": 0.0,
@@ -262,33 +262,33 @@
   "2026-12-28": 0.0,
   "2026-12-29": 0.0
  },
- "total": 2379.9670421860023,
+ "total": 2379.909515819751,
  "currency": "EUR",
  "slots": [
   1
  ],
  "next": 1,
- "amount": 2379.9670421860023,
+ "amount": 2379.909515819751,
  "chosen": {
-  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=250": 1924,
+  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=250": 1717,
   "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=375,recovery=1,tradewindow=250": 16,
   "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=1500,recovery=1,tradewindow=250": 0,
-  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 93,
+  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 300,
   "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=125": 2,
   "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=500": 209
  },
  "annual": {
-  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=250": -0.006841491719789563,
-  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=375,recovery=1,tradewindow=250": -0.012263195410940042,
-  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=1500,recovery=1,tradewindow=250": -0.006841491719789563,
-  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": -0.030252714729256575,
-  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=125": -0.020451848945775605,
-  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=500": -0.0058756522826507954
+  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=250": -0.0068415193306340175,
+  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=375,recovery=1,tradewindow=250": -0.012263192998509876,
+  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=1500,recovery=1,tradewindow=250": -0.0068415193306340175,
+  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": -0.027778646117442084,
+  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=125": -0.020451880847235936,
+  "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=500": -0.005875650484741892
  },
  "auto": {
-  "annual": -0.008542105546449253,
-  "cumulative": -0.07354718010995603,
-  "sharpe": -0.5731500607597956
+  "annual": -0.008542116603368415,
+  "cumulative": -0.07354727211369126,
+  "sharpe": -0.5731504599800475
  },
  "expected": {
   "daily": -1.3053233882947111e-05,
@@ -299,7 +299,7 @@
   "lastYearYearly": 0.0
  },
  "learnt": {
-  "settings": "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=250",
+  "settings": "groups=4,halflife=480,hold=2,learnsize=2048,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250",
   "params": {
    "groups": 4.0,
    "halflife": 480.0,
@@ -308,7 +308,7 @@
    "mccost": 0.0,
    "mcesl": 0.1,
    "mcwindow": 750.0,
-   "recovery": 1.0,
+   "recovery": 0.0,
    "tradewindow": 250.0
   }
  }

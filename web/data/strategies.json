@@ -125,7 +125,7 @@
      "minvalue": 100000,
      "hold": 2.0,
      "halflife": 480.0,
-     "recovery": 1.0,
+     "recovery": 0.0,
      "groups": 4.0,
      "entrypart": 0.2,
      "learnsize": 2048.0,
