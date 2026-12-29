@@ -42,7 +42,7 @@ function table(t, head, rows, empty) {
       if (under) td.colSpan = head.length;
       td.append(under ? el('span', v) : v);
       if (c) td.className = c;
-      if (onClick) { td.classList.add('link'); td.addEventListener('click', onClick); }
+      if (onClick) { td.classList.add('link'); td.tabIndex = 0; td.addEventListener('click', onClick); td.addEventListener('keydown', (e) => { if (e.key === 'Enter') onClick(); }); }
     }
   }
 }
@@ -314,13 +314,15 @@ async function openChart(markets, ticker, levels) {
     const key = Object.keys(all).find((k) => k === ticker || code(k) === code(ticker));
     if (!key) continue;
     state.chart = { bars: all[key].map(([d, o, h, l, c, by, tk, sl, pw, pb]) => ({ d, o, h, l, c, by, tk, sl, pw, pb })), levels, ticker, m };
-    drawChart();
+    focusBar(state.chart.bars.length - 1);
+    if (!$('chart-period').contains(document.activeElement)) $('chart').focus({ preventScroll: true });
     const bands = state.chart.bars.some((b) => b.tk != null || b.sl != null), chances = state.chart.bars.some((b) => b.pw != null || b.pb != null);
     $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published)${bands ? ' · the bracket as bands (each session\'s learnt one, stepping at every 5-minute check that moved it): buy to take-profit green, stop to buy red, the buy dashed' : ''}${chances ? ' · its chances of a net profit at each check (0 to 100%): once bought, the purple line; with its fill (a buy), dashed' : ''}${levels ? ` · the bracket working, from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
     $('chart-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     return;
   }
   state.chart = null;
+  $('chart-bar').textContent = '';
   $('chart').getContext('2d').clearRect(0, 0, $('chart').width, $('chart').height);
   $('chart-note').textContent = state.period === '5min' ? 'No 5-minute bars for this share in the store yet (they come in after each market\'s report).' : 'No chart: the page publishes the bars of the shares on the desk, and this one has none yet.';
 }
@@ -349,6 +351,7 @@ function drawChart() {
   const pad = (hi - lo) * 0.06 || 0.01; lo -= pad; hi += pad;
   const L = 8, R = 64, T = 8, B = 22, w = (W - L - R) / (bars.length + (order && levels.length ? 1 : 0));
   const y = (p) => T + (H - T - B) * (1 - (p - lo) / (hi - lo));
+  ch.barAt = (x) => Math.floor((x - L) / w);
   g.font = '11px "IBM Plex Mono", monospace';
   g.fillStyle = col('--muted', '#5a6575');
   g.strokeStyle = col('--rule', '#d8dde5');
@@ -428,8 +431,27 @@ function drawChart() {
     g.beginPath(); g.moveTo(x0, y(p)); g.lineTo(x1, y(p)); g.stroke(); g.setLineDash([]);
     g.fillText(name, Math.max(L, x0 - g.measureText(name).width - 4), y(p) + 4);
   }
+  const at = L + (ch.at + 0.5) * w;  // the bar in focus
+  g.strokeStyle = col('--ink', '#1b2330'); g.setLineDash([2, 3]);
+  g.beginPath(); g.moveTo(at, T); g.lineTo(at, H - B); g.stroke(); g.setLineDash([]);
 }
-$('chart-close').addEventListener('click', () => { $('chart-card').hidden = true; });
+// The chart's focus: one bar, by a finger, the mouse or the arrow keys, its line on the chart and its numbers below it.
+function focusBar(k) {
+  const ch = state.chart;
+  if (!ch) return;
+  ch.at = Math.max(0, Math.min(ch.bars.length - 1, k));
+  drawChart();
+  const b = ch.bars[ch.at], said = [['open', b.o], ['high', b.h], ['low', b.l], ['close', b.c], ['buy', b.by], ['take-profit', b.tk], ['stop', b.sl]];
+  $('chart-bar').textContent = [b.d, ...said.filter(([, v]) => v != null).map(([n, v]) => `${n} ${pct(v, 1)}`), ...(b.pb ?? b.pw) == null ? [] : [`P(net gain) ${prob(b.pb ?? b.pw)}`]].join(' · ');
+}
+const closeChart = () => { $('chart-card').hidden = true; };
+for (const e of ['pointerdown', 'pointermove']) $('chart').addEventListener(e, (x) => focusBar(state.chart?.barAt(x.offsetX)));
+$('chart').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') return closeChart();
+  const n = state.chart?.bars.length, to = { ArrowLeft: state.chart?.at - 1, ArrowRight: state.chart?.at + 1, Home: 0, End: n - 1 }[e.key];
+  if (n && to != null) { e.preventDefault(); focusBar(to); }
+});
+$('chart-close').addEventListener('click', closeChart);
 for (const b of $('chart-period').children) b.addEventListener('click', () => { state.period = b.dataset.p; store('deskPeriod', state.period); if (state.open) openChart(...state.open); });
 window.addEventListener('resize', drawChart);
 

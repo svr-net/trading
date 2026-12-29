@@ -86,7 +86,8 @@ body.desk { background: var(--bg); }
 details > summary { cursor: pointer; }
 /* the share chart (tap a share) */
 .card table td.link { color: var(--accent); cursor: pointer; text-decoration: underline dotted; }
-#chart { width: 100%; display: block; }
+#chart { width: 100%; display: block; cursor: crosshair; touch-action: pan-y; }  /* a finger sideways moves over the bars, up and down the page */
+#chart-bar { margin: 6px 0 0; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 button.ghost { font: 600 13px var(--body); padding: 7px 12px; border-radius: 8px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); cursor: pointer; }
 
 /* the parameters beside the chart: the trade's and the model's, side by side where there is room */
