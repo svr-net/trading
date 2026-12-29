@@ -8,9 +8,7 @@
   "EU": 0.05,
   "INDEX": 0.05,
   "UK": 0.05,
-  "US": 0.05,
-  "US-late": 0.046875,
-  "US-momentum": 0.046875
+  "US": 0.3881853853995035
  },
  "record": {
   "2026-01-07": 0.0,
@@ -264,39 +262,39 @@
   "2026-12-24": 0.0,
   "2026-12-28": 0.0
  },
- "total": 2380.171979865772,
+ "total": 2380.1282358581016,
  "currency": "EUR",
  "slots": [
   1
  ],
- "next": 4,
- "amount": 595.042994966443,
+ "next": 1,
+ "amount": 2380.1282358581016,
  "chosen": {
-  "learnsize=8192,mccost=1": 53,
-  "learnsize=8192,mccost=0": 104,
-  "learnsize=4096,mccost=1": 6,
-  "learnsize=4096,mccost=0": 90,
-  "learnsize=2048,mccost=1": 25,
-  "learnsize=2048,mccost=0": 1965
+  "learnsize=8192,mccost=1": 12,
+  "learnsize=8192,mccost=0": 138,
+  "learnsize=4096,mccost=1": 16,
+  "learnsize=4096,mccost=0": 86,
+  "learnsize=2048,mccost=1": 221,
+  "learnsize=2048,mccost=0": 1770
  },
  "annual": {
-  "learnsize=8192,mccost=1": -0.014514017842516286,
-  "learnsize=8192,mccost=0": -0.01753754790082388,
-  "learnsize=4096,mccost=1": -0.011777497307979397,
-  "learnsize=4096,mccost=0": -0.014381481790292645,
-  "learnsize=2048,mccost=1": -0.008372608231215465,
-  "learnsize=2048,mccost=0": -0.010737891875649578
+  "learnsize=8192,mccost=1": -0.02153195590442117,
+  "learnsize=8192,mccost=0": -0.0238595096485401,
+  "learnsize=4096,mccost=1": -0.014795410664554006,
+  "learnsize=4096,mccost=0": -0.0173674014703317,
+  "learnsize=2048,mccost=1": -0.011164732628662874,
+  "learnsize=2048,mccost=0": -0.014324240572472667
  },
  "auto": {
-  "annual": -0.01433013401083535,
-  "cumulative": -0.1205620711683382,
-  "sharpe": -0.5710715057048923
+  "annual": -0.017124665909485165,
+  "cumulative": -0.14250789645341794,
+  "sharpe": -0.7471481566517815
  },
  "expected": {
-  "daily": -1.6526917595482243e-05,
-  "yearly": -0.004156156824679069,
-  "ordersPerDay": 0.16406598305840392,
-  "filled": 0.2418478260869565,
+  "daily": -3.3677667484024375e-05,
+  "yearly": -0.008451002918847261,
+  "ordersPerDay": 0.16049933125278645,
+  "filled": 0.20277777777777778,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
