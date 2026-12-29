@@ -938,8 +938,10 @@ class Holds {
     if (!found.empty()) st_["discover"]["tried"] = st_["discover"].value("tried", 0) + int(found.size());
     if (bars.empty()) return;
     // the positions: each judged by holding it from now, over the sessions it has left (its holding period less the
-    // closes it has been held through; today's included)
+    // closes it has been held through; today's included), at most the week's
     std::map<std::string, long long> left;
+    const auto [session, sessions] = calendar::weekSession(market_, today_);
+    const long long weekLeft = std::max(1, sessions - session + 1);
     for (const auto& [tk, cd] : cands) {
       if (!cd.held || !bars.count(tk)) continue;
       if (cd.where == "guarded") {
@@ -948,7 +950,7 @@ class Holds {
       }
       const ojson p = asMap(map(cd.where)[cd.sym]);
       const long long days = has(p, "days") && num(p, "days") > 0 ? (long long)num(p, "days") : 1LL, closes = has(p, "closes") ? (long long)num(p, "closes") : 0LL;
-      left[tk] = std::max(1LL, days - closes);
+      left[tk] = std::clamp(days - closes, 1LL, weekLeft);
     }
     const ojson out = rescan_(bars, left);
     const bool answered = out.is_object() && out.contains("orders") && out["orders"].is_array();
@@ -1477,6 +1479,7 @@ class Holds {
 
   void close() {
     protect();
+    const bool weekOver = calendar::weekLast(market_, today_) == today_;
     bool unsold = false;
     std::vector<std::string> order;
     std::map<std::string, std::pair<double, double>> got;
@@ -1530,10 +1533,10 @@ class Holds {
       }
       const Ticks ticks = ib_.ticks(c);
       const long long last = !has(pos, "days") || num(pos, "days") == 0 ? 5 : (long long)num(pos, "days");
-      if (closes >= last) {
+      if (closes >= last || weekOver) {  // never held past its week
         cancelStops(sym);
         const auto [ok, msg] = sellOut(ib_, c, qty, ref_ + "-close", true);
-        lines_.push_back(sym + ": its last day (" + std::to_string(last) + "): " + msg);
+        lines_.push_back(sym + (closes >= last ? ": its last day (" + std::to_string(last) + "): " : ": the week's last close: ") + msg);
         if (!ok) pos.erase("offered"), unsold = true;  // still held: its stop and take-profit go back on below
         continue;
       }

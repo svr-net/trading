@@ -738,7 +738,7 @@ int main(int argc, char** argv) {
   constexpr double kHeldStopMax = 5.0;
   const std::size_t tradeW = std::max<std::size_t>(20, std::size_t(P["tradewindow"]));
   // hold: the sessions a trade may be held at most; each trade learns its own holding period, 1 to hold sessions (1:
-  // sold at the close of the day it is bought), with its buy and bracket
+  // sold at the close of the day it is bought) and never past its week's last close, with its buy and bracket
   const std::size_t holdN = std::max<std::size_t>(1, std::size_t(P["hold"]));
   const bool holding = holdN > 1;  // a trade may be held over the night
   std::vector<std::size_t> tradeHs;  // the holding periods learnt for the trades placed (the report)
@@ -769,6 +769,24 @@ int main(int argc, char** argv) {
   std::unordered_map<std::uint64_t, int> lcMon;  // each entry used this run: its trade's month (yyyymm)
   std::vector<int> dayMon(T);
   for (std::size_t t = 0; t < T; ++t) dayMon[t] = std::atoi(d.days[t].substr(0, 4).c_str()) * 100 + std::atoi(d.days[t].substr(5, 2).c_str());
+  // the sessions left in the week a trade decided on day t is bought in, the buy's own included (a rescan buys on its
+  // last day, the evening on the next); past the data's last week, its weekdays
+  std::vector<std::size_t> weekLeft(T);
+  {
+    std::vector<long> no(T);  // days since Monday 29 Dec 1969
+    for (std::size_t t = 0; t < T; ++t) {
+      std::tm x{};
+      x.tm_year = dayMon[t] / 100 - 1900, x.tm_mon = dayMon[t] % 100 - 1, x.tm_mday = std::atoi(d.days[t].substr(8, 2).c_str());
+      no[t] = long(timegm(&x) / 86400) + 3;
+    }
+    for (std::size_t t = 0; t < T; ++t) {
+      const std::size_t b = rescan ? t : t + 1;
+      const long day = b < T ? no[b] : no[t] + (no[t] % 7 < 4 ? 1 : 7 - no[t] % 7);
+      std::size_t u = b;
+      while (u < T && no[u] / 7 == day / 7) ++u;
+      weekLeft[t] = u < T ? u - b : std::size_t(std::max(1L, 5 - day % 7));
+    }
+  }
   std::string lcPath, checksPath;
   std::size_t lcHits = 0, lcMiss = 0;
   if (lcOn) {
@@ -835,7 +853,7 @@ int main(int argc, char** argv) {
     const std::size_t q0 = t + 1 > tradeW + 2 ? (rescan ? windowFrom(t) - 1 : t - tradeW - 2) : 0;
     for (std::size_t q = q0; q <= t; ++q) h = rescan ? sessionPrint(h, q * N + i) : dayPrint(h, q * N + i);
     h = fnv(h, d.days[q0].data(), 4);
-    h = fnv(h, d.days[t].data(), d.days[t].size());
+    h = fnv(fnv(h, d.days[t].data(), d.days[t].size()), &weekLeft[t], sizeof weekLeft[t]);
     return fnv(h, &tradeW, sizeof tradeW);
   };
   // The part of an order that fills as it goes in: at most `entrypart` of what its first 5-minute bar trades (the
@@ -1132,7 +1150,7 @@ int main(int argc, char** argv) {
     bool protect = false;  // a position no bracket of is expected to gain: the bracket that costs it least
     const auto scoreOf = [&](std::size_t kq, std::size_t f) -> double {
       const std::size_t hq = kq % nXH / nX, bq = kq % nX % nB;
-      if (holdFrom && (kq / nXH != 0 || hq >= holdFrom)) return -1e300;  // a position: held from now, its sessions left
+      if (hq >= (holdFrom ? holdFrom : weekLeft[t]) || (holdFrom && kq / nXH != 0)) return -1e300;  // to the week's last close; a position: held from now, its sessions left
       // never without a stop, held over the night or not (a position is protected from its fill: without one a trade
       // lost up to 27% overnight in the UK's backtest, and on 8 Dec MOON, bought for the day without one, fell 17% in
       // its first hour), and at most stopmax daily volatilities under the buy's limit
