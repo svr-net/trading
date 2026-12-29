@@ -930,10 +930,7 @@ class Holds {
         for (double& v : x) v /= cands.at(tk).scale;
       bars[tk] = std::move(got[k]);
     }
-    if (!found.empty()) {
-      ojson& d = st_["discover"];
-      d["tried"] = d.value("tried", 0) + int(found.size()), d["searched"] = d.value("searched", 0) + int(discovered);
-    }
+    if (!found.empty()) st_["discover"]["tried"] = st_["discover"].value("tried", 0) + int(found.size());
     if (bars.empty()) return;
     // the positions: each judged by holding it from now, over the sessions it has left (its holding period less the
     // closes it has been held through; today's included)
@@ -952,6 +949,8 @@ class Holds {
     const bool answered = out.is_object() && out.contains("orders") && out["orders"].is_array();
     // the last rescan, kept in the book's state (mirrored to the store): when, on how many shares, its answer
     st_["rescan"] = {{"at", utcStamp(now)}, {"asked", bars.size()}, {"discovered", discovered}, {"answered", answered}, {"chosen", answered ? out["orders"].size() : 0}};
+    if (ojson& d = st_["discover"]; d.is_object())  // searched once the engine has judged them; its answers missing in a row
+      d["searched"] = d.value("searched", 0) + (answered ? int(discovered) : 0), d["unanswered"] = answered ? 0 : d.value("unanswered", 0) + 1;
     if (!answered) {
       lines_.push_back("the 5-minute rescan did not answer: the book kept as it was");
       return;

@@ -1,6 +1,6 @@
 // The engine's 5-minute rescan from the bridge (bridge::rescan::run), against a stand-in engine: the session so far
 // added to the evening's bars as one row of the engine's columns, the engine run in the day's folder with the evening's
-// arguments, its network and learn cache, its learners' actors kept in the session's folder; the evening's bars read once
+// arguments, its network and learn cache; the evening's bars read once
 // and kept (read again when the file changes), the shares' lines in the file's order; its orders read back; nothing
 // when it fails or takes too long; through a link to one file of later sessions too (the replay's), only the lines before the
 // session. Each check learnt from its minute: the shares' past sessions split after as many
@@ -51,7 +51,7 @@ int main() {
     std::ofstream(engine) << "#!/bin/sh\n" << body << "\n";
     ::chmod(engine.c_str(), 0755);
   };
-  stand(R"(echo "$@" > args.txt; echo "$OFM_LEARN_CACHE" > lc.txt; echo "$OFM_ACTORS" > actors.txt; cp now.csv seen.csv; cp now.txt seen.txt; cp split.csv seen-split.csv
+  stand(R"(echo "$@" > args.txt; echo "$OFM_LEARN_CACHE" > lc.txt; cp now.csv seen.csv; cp now.txt seen.txt; cp split.csv seen-split.csv
 echo '{"asOf":"2026-12-09","orders":[{"ticker":"AAA","limit":100.5}]}' > now.json)");
   const bridge::rescan::Bars bars{{"AAA", {{100, 101, 99, 100.5}, {100.5, 102, 100, 101.5}}}};
   const auto out = bridge::rescan::run("UK", "2026-12-09", bars);
@@ -64,7 +64,6 @@ echo '{"asOf":"2026-12-09","orders":[{"ticker":"AAA","limit":100.5}]}' > now.jso
   expect(args.find("--csv now.csv --costs UK --capital 5000 --slots 3 --split split.csv --rescan now.txt --net net.bin --orders now.json") != std::string::npos &&
              slurp(day / "seen.txt") == "AAA\n" && slurp(day / "lc.txt") == (day / "lc").string() + "\n",
          "the evening's arguments, the candidates, the network and the learn cache: " + args);
-  expect(slurp(day / "actors.txt") == (day / "actors").string() + "\n" && fs::is_directory(day / "actors"), "the learners' actors kept in the session's folder");
   // two bars today: 7 Dec split after its second (08:10 on): the price then 101 over the close 100, the high after 104,
   // the low 95 (the high first in the same bar: unknown), 60 of its 80 traded after, the next bar opening at 101; 8 Dec has
   // nothing after its second bar; today's (9 Dec) never read
@@ -86,18 +85,18 @@ echo '{"asOf":"2026-12-09","orders":[{"ticker":"AAA","limit":100.5}]}' > now.jso
                              "2026-12-08,BBB,50,51,49,50,200,1\n2026-12-09,AAA,100,101,99,100.5,0,\n2026-12-09,BBB,50,51,49,50.5,0,\n";
     expect(slurp(day / "seen.csv") == want, "the evening's file read again once changed, the shares' lines in its order: " + slurp(day / "seen.csv"));
   }
-  {  // a long history: each share's last kCheckSessions sessions only, then the session so far
-    const auto dayOf = [](int k) { return std::format("{:%F}", std::chrono::sys_days{std::chrono::year{2022} / 1 / 1} + std::chrono::days{k}); };
+  {  // a long history: each share's last kCheckSessions sessions, from the first one's quarter, then the session so far
+    const auto dayOf = [](int k) { return std::format("{:%F}", std::chrono::sys_days{std::chrono::year{2021} / 12 / 30} + std::chrono::days{k}); };
     std::ofstream csv(day / "stocks.csv");
     csv << "date,ticker,open,high,low,close,volume,lowfirst\n";
-    for (int k = 0; k < int(bridge::rescan::kCheckSessions) + 2; ++k) csv << dayOf(k) << ",AAA,99,101,98,100,5000,0\n";
+    for (int k = 0; k < int(bridge::rescan::kCheckSessions) + 5; ++k) csv << dayOf(k) << ",AAA,99,101,98,100,5000,0\n";
     csv.close();
     stand(R"(cp now.csv seen.csv; echo '{"orders":[]}' > now.json)");
     bridge::rescan::run("UK", "2026-12-09", {{"AAA", {{100, 101, 99, 100.5}}}});
     const std::string got = slurp(day / "seen.csv");
-    expect(std::count(got.begin(), got.end(), '\n') == long(bridge::rescan::kCheckSessions) + 2 && got.find(dayOf(1) + ",") == std::string::npos &&
+    expect(std::count(got.begin(), got.end(), '\n') == long(bridge::rescan::kCheckSessions) + 5 && got.find(dayOf(1) + ",") == std::string::npos &&
                got.find("\n" + dayOf(2) + ",AAA") != std::string::npos && got.find("\n2026-12-09,AAA") != std::string::npos,
-           "the last " + std::to_string(bridge::rescan::kCheckSessions) + " sessions and today's only");
+           "the last " + std::to_string(bridge::rescan::kCheckSessions) + " sessions, from their quarter's start, and today's only");
   }
   stand("exit 3");
   expect(bridge::rescan::run("UK", "2026-12-09", bars).is_null(), "the engine failed: no answer");

@@ -98,6 +98,16 @@ for r in 1 2; do
 done
 { grep -q "learning: [1-9][0-9]* read back from the learn cache, 0 learnt" "$W/cc2.out" && cmp -s "$W/cc1.json" "$W/cc2.json" && cmp -s "$W/rescan.json" "$W/cc1.json"; } \
   || { echo "FAIL: the checks' learning kept: not read back, or other orders"; grep -h "learning" "$W/cc1.out" "$W/cc2.out"; exit 1; }
+# the checks' learners kept from session to session (OFM_ACTORS, a replay's): seven sessions on, their sums read back and
+# extended make the same orders as learnt from scratch
+mkdir -p "$W/actors"
+last=$(tail -n +2 "$W/full.csv" | cut -d, -f1 | sort -u | tail -n 8 | head -n 1)
+{ head -n 1 "$W/full.csv"; tail -n +2 "$W/full.csv" | awk -F, -v d="$last" '$1 <= d'; } > "$W/before.csv"
+for c in before full; do
+  OFM_LEARN_CACHE="$W/lc" OFM_ACTORS="$W/actors" "$BIN" --csv "$W/$c.csv" --costs US $LIVE --rescan "$W/rescan.txt" --orders "$W/act-$c.json" > "$W/act-$c.out" || { echo "FAIL: the rescan with its actors did not run"; exit 1; }
+done
+{ grep -q "actors: 0 read back, [1-9]" "$W/act-before.out" && grep -q "actors: [1-9][0-9]* read back, [1-9]" "$W/act-full.out" && cmp -s "$W/rescan.json" "$W/act-full.json"; } \
+  || { echo "FAIL: the checks' actors: not read back, or other orders"; grep -h "actors" "$W/act-before.out" "$W/act-full.out"; exit 1; }
 # every held share's level (the other books' positions keep their limits at them) has a stop, at most 5 daily
 # volatilities under the price now
 jq -e '(.levels | length) > 0 and all(.levels[]; .stop > 0 and (1 - .stop / .close) / .sigma <= 5 + 1e-9)' "$W/rescan.json" > /dev/null \
