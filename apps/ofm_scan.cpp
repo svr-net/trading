@@ -1850,7 +1850,7 @@ int cmdNear(const std::vector<std::string>& a) {
   const auto costs = [&](const std::string& m) {
     return Costs::read(m, true, m == "UK" ? "tools/eoddata/aim.txt" : "", store + "/spreads/" + m, m == "EU" || m == "APAC" ? "tools/venues.txt" : "");
   };
-  const near::Book b = near::evening(market, store, a[3], costs, money > 0 ? money / near::kSlots : near::kOrder);
+  const near::Book b = near::evening(market, store, a[3], costs, money > 0 ? money : near::kOrder * near::kSlots);
   writeFile(store + "/orders/" + market + "-near.json", b.json().dump());
   writeFile(a[4], b.test.dump());
   std::printf("near-close: %s after %s: %d bought of %d sessions, %d won, %+.2f%% a trade before costs, %+.2f%% after at %.0f an order; %zu shares to rank next\n", market.c_str(), b.asOf.c_str(),
@@ -2616,7 +2616,19 @@ int cmdTest() {
     const near::Bar week[2] = {{0, 100, 110, 99, 108, 1}, {1, 108, 109, 100, 101, 1}};
     const near::Held trail = near::heldTo(week, 2, 100, 0.02, {3, 0, true}), fixed = near::heldTo(week, 2, 100, 0.02, {3, 0, false});
     check(std::fabs(trail.made - (1.1 * std::exp(-0.06) - 1)) < 1e-9 && trail.sessions == 2 && std::fabs(fixed.made - 0.01) < 1e-9, "near-close: a stop under the highest price of the sessions before; without one, sold at the last close");
-    std::cout << "near-close: taught by the weeks before alone, a model read back the same, its limits; OK\n";
+    near::Market m;
+    m.least = 1;
+    std::map<int, std::vector<near::Quoted>> offered;  // a Monday and a Tuesday, two shares that fall
+    for (std::size_t k = 0; k < 2; ++k) {
+      near::Share s{k ? "BBB" : "AAA", {}, 0};
+      for (int d = 504; d < 704; ++d) s.bars.push_back({d, 100, 101, 99, 100.0 + d % 2, 1e6});
+      for (int d : {704, 705, 706, 707, 708, 711}) s.bars.push_back({d, 98, 98.5, 97.5, 98, 1e6}), m.moved[d] = {0, 0};
+      for (int d = 704; d < 706; ++d) offered[d].push_back({k, std::size_t(d - 504), *near::pastOf(s.bars.data() + (d - 504)), {d, 98, 98, 95, 96, 0}, 96});
+      m.shares.push_back(std::move(s));
+    }
+    const auto bought = [&](int slots) { return near::tested(m, offered, {near::Models{{before}}}, {slots, 1000, {0.001, 0.001}}).trades.size(); };
+    check(bought(4) == 2 && bought(1) == 1, "near-close: one buy a day, into a free position");
+    std::cout << "near-close: taught by the weeks before alone, a model read back the same, its limits, its positions; OK\n";
   }
   {  // a share's opening: its first three bars swing (an outlier among the day's), the rest are quiet; its depth under
      // the last close the deepest of the sessions' falls before then, a news day's left out
