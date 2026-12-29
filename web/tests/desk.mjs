@@ -37,7 +37,7 @@ const files = {
     sessions: [{ day: today, opens: new Date(Date.now() - 3600e3).toISOString(), closes: new Date(Date.now() + 7200e3).toISOString() }],
     shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }],
     day: { pnl: 15, currency: 'GBP', bought: 1, held: 1 },
-    held: [{ ticker: 'AAA', qty: 10, since: '2026-12-02', entry: 349.5, price: 351, take: 372.1, stop: 302.4, takeRel: 0.0601, stopRel: -0.1385, session: '2 of 2', open: 15, ret: 0.0043, status: 'stop and take-profit working', protected: true }] }),
+    held: [{ ticker: 'AAA', qty: 10, since: '2026-12-02', entry: 349.5, price: 351, take: 372.1, stop: 302.4, takeRel: 0.0601, stopRel: -0.1385, session: '2 of 2', open: 15, ret: 0.0043, p: 0.29, status: 'stop and take-profit working', protected: true }] }),
   // each daily bar with its day's learnt bracket (the buy, the take-profit, the stop: the scan's), the first day without
   'charts/UK.json': JSON.stringify({ AAA: [...Array.from({ length: 26 }, (_, i) => [`2026-11-${String(i + 1).padStart(2, '0')}`, 0, 0.01, -0.01, 0]), ['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01, -0.02, 0.01, -0.04], ['2026-12-01', -0.01, 0.01, -0.012, 0.0, -0.01, 0.02, -0.03]] }),
   'charts5/UK.json': JSON.stringify({ AAA: [['12-07 16:20', -0.002, 0.001, -0.003, -0.001, -0.004, 0.012, -0.02], ['12-07 16:25', -0.001, 0.0, -0.002, 0.0, -0.004, 0.012, -0.02]] }),
@@ -119,7 +119,7 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.click('#markets button[data-m="UK"]');
 });
 await step('the account and positions from bridge/cloud/account.json', async () => {
-  await page.waitForFunction(() => /10,234\.50/.test(document.getElementById('account').textContent) && /15\.25GBP/.test(document.getElementById('account').textContent.replace(/\s/g, '')) && /AAA/.test(document.getElementById('positions').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /Current position profit\+15\.25GBPAAA \+15\.00 GBP/.test(document.getElementById('account').textContent) && /10,234\.50/.test(document.getElementById('account').textContent) && /15\.25GBP/.test(document.getElementById('account').textContent.replace(/\s/g, '')) && /AAA/.test(document.getElementById('positions').textContent), null, { timeout: 15000 });
 });
 await step('Today from bridge/cloud/UK/state.json', async () => {
   await page.waitForFunction(() => /bought, held/.test(document.getElementById('today').textContent), null, { timeout: 15000 });

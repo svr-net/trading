@@ -12,8 +12,8 @@ body.desk { background: var(--bg); }
 .pill[data-state="bad"] { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
 
 .desk-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
-.desk-tiles .v.pos { color: var(--good); }
-.desk-tiles .v.neg { color: var(--bad); }
+.desk-tiles .pos { color: var(--good); }
+.desk-tiles .neg { color: var(--bad); }
 
 /* the markets: one card each, its clock, session and day */
 .markets { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
