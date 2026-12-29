@@ -1,8 +1,8 @@
 {
   "buys": true,
   "markets": {
-    "UK": true,
-    "EU": true,
+    "UK": false,
+    "EU": false,
     "US": true,
     "APAC": true,
     "INDEX": true
