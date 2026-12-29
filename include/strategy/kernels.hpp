@@ -58,9 +58,23 @@ inline double robustVol(const std::vector<double>& win, std::vector<double>& scr
   return std::sqrt(std::max(0.0, s2 / double(n) - (s1 / double(n)) * (s1 / double(n))));
 }
 
+// Each exchange's last session at or before each day (Data::sessionAt): it traded a day when any of its shares has a bar.
+inline void sessions(Data& d) {
+  std::map<std::string, std::uint32_t> id;
+  d.venue.resize(d.N);
+  for (std::size_t i = 0; i < d.N; ++i) d.venue[i] = id.emplace(d.tickers[i].substr(0, d.tickers[i].find(':') + 1), id.size()).first->second;
+  const std::size_t G = id.size();
+  d.session.assign(d.T * G, 0);
+  for (std::size_t t = 0; t < d.T; ++t) {
+    if (t > 0) std::copy_n(&d.session[(t - 1) * G], G, &d.session[t * G]);
+    for (std::size_t i = 0; i < d.N; ++i)
+      if (d.C[t * d.N + i] > 0) d.session[t * G + d.venue[i]] = std::uint32_t(t);
+  }
+}
+
 // One share's sweep over its days, fused: the carried-forward close, its log return, the rolling volatility (its
 // outliers rolled to their bound, robustVol), the median traded value of the last bars, and the first bar. Each
-// output at day t uses days <= t only.
+// output at day t uses days <= t only. A day its exchange was closed keeps its last session's traded value.
 inline void fusedShare(Data& d, std::size_t i, const PrepareSpec& s) {
   const std::size_t T = d.T, N = d.N;
   double last = kNaN;
@@ -100,7 +114,7 @@ inline void fusedShare(Data& d, std::size_t i, const PrepareSpec& s) {
       std::nth_element(tmp.begin(), tmp.begin() + long(tmp.size() / 2), tmp.end());
       d.value[k] = tmp[tmp.size() / 2];
     } else {
-      d.value[k] = kNaN;
+      d.value[k] = d.sessionAt(t, i) < t ? d.value[k - N] : kNaN;
     }
     if (std::isfinite(cf)) last = cf;
   }
@@ -112,18 +126,19 @@ struct UniverseSpec {
   std::size_t seen = 22;     // ... before it is seen: learnt from, and in the market's return
 };
 
-// One day's universe and market return, fused: each share live after the close of t (a real bar, a median traded
-// value of at least minValue and a volatility), seen with `seen` sessions of history (the model learns from it, and
-// the day's mean return is over these: the market's, whatever a strategy's warm-up) and tradable with `warmup`.
+// One day's universe and market return, fused: each share live after the close of t (a real bar in its exchange's
+// last session, a median traded value of at least minValue and a volatility), seen with `seen` sessions of history
+// (the model learns from it, and the day's mean return is over these with a bar that day: the market's, whatever a
+// strategy's warm-up) and tradable with `warmup`.
 inline void fusedDay(Data& d, std::size_t t, const UniverseSpec& u, std::vector<char>& in, std::vector<char>& seen) {
   const std::size_t N = d.N;
   double s = 0, n = 0;
   for (std::size_t i = 0; i < N; ++i) {
     const std::size_t k = t * N + i;
-    const bool live = std::isfinite(d.C[k]) && d.first[i] < d.T && std::isfinite(d.sigma[k]) && d.sigma[k] > 0 && std::isfinite(d.value[k]) &&
+    const bool live = std::isfinite(d.Cf[k]) && d.first[i] < d.T && std::isfinite(d.sigma[k]) && d.sigma[k] > 0 && std::isfinite(d.value[k]) &&
                       d.value[k] >= u.minValue;
     seen[k] = live && t >= d.first[i] + u.seen, in[k] = live && t >= d.first[i] + u.warmup;
-    if (seen[k] && std::isfinite(d.ret[k])) s += d.ret[k], n += 1;
+    if (seen[k] && std::isfinite(d.C[k]) && std::isfinite(d.ret[k])) s += d.ret[k], n += 1;
   }
   d.mkt[t] = n > 0 ? s / n : 0.0;
 }
@@ -148,7 +163,8 @@ inline std::vector<double> leadMoves(const std::map<std::string, double>& moves,
 // US's worst, t -5.1). The market's open on its lead (beta, each day): the least-squares slope of its shares' mean gap
 // from the close to the next open (each |log| under 0.2, a stale open, exactly the close before, left out; 30 shares at
 // least) on the lead's move, over the `window` sessions before whose next open is known (60 at least, else 0); the
-// reference ref = Cf exp(beta lead). Each day's from the days before only.
+// reference ref = Cf exp(beta lead), the moves of every day since the share's last session with it (its exchange closed).
+// Each day's from the days before only.
 inline void leadRefs(Data& d, std::size_t window) {
   const std::size_t T = d.T, N = d.N;
   d.leadBeta.assign(T, 0.0), d.ref = d.Cf;
@@ -172,7 +188,7 @@ inline void leadRefs(Data& d, std::size_t window) {
     const double vx = sxx - sx * sx / std::max(n, 1.0);
     d.leadBeta[t] = n >= 60 && vx > 0 ? (sxy - sx * sy / n) / vx : 0.0;
     const double k = std::exp(d.leadBeta[t] * d.lead[t]);
-    for (std::size_t i = 0; i < N; ++i) d.ref[t * N + i] = d.Cf[t * N + i] * k;
+    for (std::size_t i = 0; i < N; ++i) d.ref[t * N + i] = (d.sessionAt(t, i) < t ? d.ref[(t - 1) * N + i] : d.Cf[t * N + i]) * k;
   }
 }
 
@@ -181,6 +197,7 @@ inline void prepare(Data& d, const PrepareSpec& p, const UniverseSpec& u, std::v
   const std::size_t T = d.T, N = d.N;
   d.Cf.assign(T * N, kNaN), d.ret.assign(T * N, kNaN), d.sigma.assign(T * N, kNaN), d.value.assign(T * N, kNaN);
   d.first.assign(N, T), d.mkt.assign(T, 0.0), in.assign(T * N, 0), seen.assign(T * N, 0);
+  sessions(d);
   b.parallelFor(N, [&](std::size_t a, std::size_t e) {
     for (std::size_t i = a; i < e; ++i) fusedShare(d, i, p);
   });

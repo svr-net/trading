@@ -608,27 +608,28 @@ class DiffNet {
 
 // The features of every tradable share at day t (known after its close), ranked across the day's shares; false
 // for a share without its last two closes. A feature a share lacks (too young for it, or no bar) takes the middle
-// rank, so the features need no full year: the model learns from the second month of the data. out[i * kNF + k].
+// rank, so the features need no full year: the model learns from the second month of the data. A share whose
+// exchange was closed at t has those of its last session. out[i * kNF + k].
 constexpr std::size_t kNnFirst = 22;  // the first day with features (a month of bars)
-inline void nnFeatures(const Data& d, std::size_t t, const char* in, std::vector<double>& out, std::vector<char>& ok, const Backend* be = nullptr) {
+inline void nnFeatures(const Data& d, std::size_t day, const char* in, std::vector<double>& out, std::vector<char>& ok, const Backend* be = nullptr) {
   const std::size_t N = d.N;
   out.assign(N * kNF, 0.0), ok.assign(N, 0);
-  if (t < kNnFirst) return;
+  if (day < kNnFirst) return;
   const auto lr = [&](std::size_t a, std::size_t b, std::size_t i) {
     const double x = d.Cf[a * N + i], y = d.Cf[b * N + i];
     return x > 0 && y > 0 ? std::log(y / x) : kNaN;
   };
-  const std::size_t y0 = t > 251 ? t - 251 : 1;  // the year's first day (or the data's)
+  const auto yearFrom = [](std::size_t t) { return t > 251 ? t - 251 : std::size_t(1); };  // the year's first day (or the data's)
   std::vector<std::vector<double>> raw(kNR, std::vector<double>(N, kNaN));
   // One fused pass over each share's last year (in parallel on the back end): the year's high close and the 63- and
   // 252-session volatilities together, then its last bars.
   const auto share = [&](std::size_t a, std::size_t e) {
     for (std::size_t i = a; i < e; ++i) {
-      const std::size_t x = t * N + i;
-      if (!in[i] || !std::isfinite(d.ret[x]) || !(d.Cf[x] > 0)) continue;
+      const std::size_t t = d.sessionAt(day, i), x = t * N + i;
+      if (t < kNnFirst || !in[i] || !std::isfinite(d.ret[x]) || !(d.Cf[x] > 0)) continue;
       ok[i] = 1;
       double hi = 0, s63 = 0, q63 = 0, c63 = 0, s252 = 0, q252 = 0, c252 = 0;
-      for (std::size_t q = y0; q <= t; ++q) {
+      for (std::size_t q = yearFrom(t); q <= t; ++q) {
         const double c = d.Cf[q * N + i], r = d.ret[q * N + i];
         hi = std::max(hi, c > 0 ? c : 0.0);
         if (std::isfinite(r)) {
@@ -657,11 +658,11 @@ inline void nnFeatures(const Data& d, std::size_t t, const char* in, std::vector
     std::sort(v.begin(), v.end());
     for (std::size_t r = 0; r < v.size(); ++r) out[v[r].second * kNF + k] = v.size() > 1 ? double(r) / double(v.size() - 1) - 0.5 : 0.0;
   }
-  const std::size_t q63 = t > 62 ? t - 62 : 1;
+  const std::size_t q63 = day > 62 ? day - 62 : 1;
   double m12 = 0, s = 0, s2 = 0;
-  for (std::size_t q = y0; q <= t; ++q) m12 += d.mkt[q];
-  for (std::size_t q = q63; q <= t; ++q) s += d.mkt[q], s2 += d.mkt[q] * d.mkt[q];
-  const double n63 = double(t - q63 + 1), mv = std::sqrt(std::max(0.0, s2 / n63 - (s / n63) * (s / n63)));
+  for (std::size_t q = yearFrom(day); q <= day; ++q) m12 += d.mkt[q];
+  for (std::size_t q = q63; q <= day; ++q) s += d.mkt[q], s2 += d.mkt[q] * d.mkt[q];
+  const double n63 = double(day - q63 + 1), mv = std::sqrt(std::max(0.0, s2 / n63 - (s / n63) * (s / n63)));
   for (std::size_t i = 0; i < N; ++i)
     if (ok[i]) out[i * kNF + 12] = std::clamp(2 * m12, -1.5, 1.5), out[i * kNF + 13] = std::clamp(50 * mv - 0.5, -1.5, 1.5), out[i * kNF + 14] = 1.0;
 }
