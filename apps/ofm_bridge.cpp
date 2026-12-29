@@ -819,10 +819,10 @@ class Bridge {
   }
   // A share's last year of sessions from the store's daily bars, read once a day.
   std::vector<chance::Session> sessionsOf(const std::string& m, const std::string& code) {
-    const std::string key = m + " " + code, day = today(m);
+    const std::string id = m + " " + code, day = today(m);
     {
       std::lock_guard<std::mutex> l(m_);
-      if (const auto it = pasts.find(key); it != pasts.end() && it->second.first == day) return it->second.second;
+      if (const auto it = pasts.find(id); it != pasts.end() && it->second.first == day) return it->second.second;
     }
     const std::string dir = "ibkr/" + m + "/daily";
     const auto names = store::list(dir);
@@ -830,7 +830,7 @@ class Bridge {
     for (std::size_t k = names.size() > 13 ? names.size() - 13 : 0; k < names.size(); ++k) months.push_back(store::get(dir + "/" + names[k]).value_or(""));
     const auto past = chance::sessions(months, code);
     std::lock_guard<std::mutex> l(m_);
-    return (pasts[key] = {day, past}).second;
+    return (pasts[id] = {day, past}).second;
   }
   void readTrades(const std::string& m) {
     auto t = modelTickers(m);
