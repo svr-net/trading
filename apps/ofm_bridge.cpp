@@ -116,7 +116,7 @@ class Bridge {
   bool fetches() const { return role != "trade"; }
   static bool dataStep(const std::string& s) { return s == "bars" || s == "intraday"; }
   const std::string key = env("BRIDGE_KEY", ""), version = env("BRIDGE_VERSION", "unknown");
-  const fs::path history = book::historyDir(), cache = book::cacheDir();
+  const fs::path history = historyDir(), cache = book::cacheDir();
   const std::string started = stamp();
   const steady_clock::time_point startedAt = steady_clock::now();
   Mirror mirror;
@@ -637,7 +637,7 @@ class Bridge {
       std::error_code ec;
       fs::create_directories(history, ec);
       if (!(fs::exists(kept) && fs::file_size(kept) > 100))
-        if (const auto k = store::getDaily(m); k && k->size() > 100) store::writeAtomic(kept, *k);
+        if (const auto k = store::getDaily(m); k && k->size() > 100) csv::writeAtomic(kept, *k);
       const bool have = fs::exists(kept) && fs::file_size(kept) > 100;
       rec::pause().clearIfFree();
       // each share's history fetched whole once (rec::kWhole: 10 years), its first day at IBKR kept in the store's

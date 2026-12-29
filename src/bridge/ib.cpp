@@ -28,6 +28,7 @@
 #include "PriceIncrement.h"
 #include "bar.h"
 
+#include "bridge/fills.hpp"
 #include "bridge/holds.hpp"
 
 namespace bridge {
@@ -908,7 +909,7 @@ std::vector<Fill> Ib::fills() {
     if (cr != m.commissions.end()) f.commission = cr->second.first, f.realizedPnl = cr->second.second;
     out.push_back(f);
   }
-  return out;
+  return withNoted(out, std::filesystem::path(historyDir()) / "fills.json", clock()());
 }
 
 std::string Ib::hhmmUtc(const std::string& t) {

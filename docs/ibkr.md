@@ -89,7 +89,8 @@ UK, 16:10 New York for the US, or with *Record results*) the day's fills from IB
 and sold, at what prices, the return, IBKR's realised profit and loss after its commissions, and the
 commissions. *Your broker* shows it as a table with the days, the fill rate, the share of winning
 trades and the total. It is shown only where the bridge answers (your own devices); nothing of it is
-published.
+published. IB Gateway lists only the fills since midnight London, inside APAC's session from October to
+April: each one is noted as it is seen (`history/fills.json`) and counts until its market's day ends.
 
 ## 2g. Opening auctions and IBKR's daily bars (research)
 

@@ -71,6 +71,36 @@ static std::string close() {
   return r.out() + "\n" + again.out() + "\n";
 }
 
+// The fills the gateway no longer lists after midnight London: kept until the day ends in their market (Sydney's buys
+// at 23:15 UTC in its summer), never into the next one, each once.
+static std::string noted() {
+  using namespace std::chrono;
+  const auto file = std::filesystem::temp_directory_path() / "ofm-steps-check" / "fills.json";
+  std::filesystem::remove_all(file.parent_path());
+  const auto at = [](int day, int h, int m) { return sys_seconds{sys_days{2026y / 12 / 28} + days(day)} + hours(h) + minutes(m); };
+  const auto fill = [](const char* id, const char* sym, const char* ref, const char* time) {
+    bridge::Fill f;
+    f.share.symbol = sym, f.side = "BOT", f.shares = 100, f.price = 1.25, f.ref = ref, f.execId = id, f.time = time, f.commission = 6;
+    return f;
+  };
+  const auto ids = [&](const std::vector<bridge::Fill>& listed, sys_seconds now) {
+    std::string s;
+    for (const auto& f : bridge::withNoted(listed, file, now)) s += f.execId + " " + f.share.symbol + " " + f.time + ";";
+    return s;
+  };
+  const auto uk = fill("1", "AAA", "ofm-UKH-2026-12-28", "15:00"), us = fill("2", "BBB", "ofm-USM-2026-12-28", "20:35"), au = fill("3", "CCC", "ofm-APACH-2026-12-29", "23:15"),
+             sg = fill("4", "DDD", "ofm-APACH-2026-12-29", "01:10");
+  check(ids({uk, us, au}, at(0, 23, 20)) == "1 AAA 15:00;2 BBB 20:35;3 CCC 23:15;", "before midnight: what the gateway lists, each once");
+  check(ids({}, at(1, 0, 5)) == "2 BBB 20:35;3 CCC 23:15;", "after midnight London: New York's and Sydney's days go on, London's ended");
+  check(ids({sg}, at(1, 5, 40)) == "3 CCC 23:15;4 DDD 01:10;", "New York's day ended; APAC's first buy beside its later one");
+  check(bridge::withNoted({sg}, file, at(1, 5, 45))[0].commission == 6, "a noted fill whole");
+  check(ids({}, at(1, 13, 5)).empty(), "Sydney's day ended");
+  { std::ofstream(file) << "[{"; }
+  check(ids({sg}, at(1, 1, 15)) == "4 DDD 01:10;" && ids({}, at(1, 1, 20)) == "4 DDD 01:10;", "a broken file: the gateway's list, noted again");
+  std::filesystem::remove_all(file.parent_path());
+  return "";
+}
+
 // The report: today's fills by share, the day's and the hold book's, with the return and how it was sold.
 static std::string report() {
   FakeBroker b;
@@ -242,6 +272,7 @@ int main() {
   show(leftovers(), "leftovers: the model's shares from earlier days sold at the next price, the hold book's never, a waiting sale not doubled; OK");
   show(close(), "close: today's orders cancelled, what they bought sold at the close, never twice; OK");
   show(report(), "report: today's fills by share with the return and how it was sold, the hold book's with its stops' sales, and every fill with its order; OK");
+  show(noted(), "fills: those the gateway no longer lists after midnight London kept to the end of their market's day; OK");
   show(tiles(), "tiles: the account's tiles, the profits from IBKR's ledger in the base currency; OK");
   show(state(), "state: the desk's Today (bought and sold, waiting to buy, held from an earlier day, the hold book's working stops, the day at a glance, the held rows); OK");
 }

@@ -46,19 +46,6 @@ inline std::string& lastStale() {
   return s;
 }
 
-inline void writeAtomic(const fs::path& p, const std::string& data) {
-  fs::create_directories(p.parent_path());
-  const fs::path tmp = p.string() + ".tmp";
-  {
-    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    f << data;
-    f.close();
-    if (!f) throw std::runtime_error("cannot write " + tmp.string() + " (the folder's owner or the disk)");
-  }
-  fs::rename(tmp, p);
-}
-
-
 // The store's clone (EOD_CLONE, else the cache's eod.git; EOD_URL: another remote, the checks' stand-in).
 inline eod::git::Bare& clone() {
   static eod::git::Bare b(env("EOD_CLONE", (fs::path(cacheRoot()) / "eod.git").string()), env("EOD_URL", "https://github.com/svr-net/eod.git"),

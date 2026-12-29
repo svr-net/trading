@@ -25,7 +25,6 @@ namespace fs = std::filesystem;
 inline const std::vector<std::string> MARKETS{"UK", "EU", "US", "APAC", "INDEX"};
 inline double capital() { return std::stod(env("CAPITAL", "5000")); }
 inline std::string cacheDir() { return env("ORDERS_DIR", "/tmp/ofm-orders"); }
-inline std::string historyDir() { return env("HISTORY_DIR", env("ORDERS_DIR", "/tmp/ofm-orders")); }
 
 // The day's orders file: a local one (ORDERS_FILE_<MARKET>), else svr-net/eod's orders/<MARKET>.json through the
 // store's disk cache (unchanged: a 304; GitHub not answering: the last good copy).
@@ -44,7 +43,7 @@ inline fs::path fetch(const std::string& market) {
     throw std::runtime_error("orders/" + market + ".json not readable: the EOD_TOKEN has no access to svr-net/eod (Repository access, Contents read), or the " +
                              market + " job has not written it yet");
   const fs::path out = fs::path(cacheDir()) / (market + ".json");
-  store::writeAtomic(out, *r.body);
+  csv::writeAtomic(out, *r.body);
   return out;
 }
 

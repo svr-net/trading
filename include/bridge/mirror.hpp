@@ -38,7 +38,7 @@ class Mirror {
   std::atomic<bool> dirty{false}, held{false};
   std::mutex lock;
 
-  explicit Mirror(std::filesystem::path d = book::historyDir()) : dir(std::move(d)), on(env("STATE_MIRROR", "1") != "0") {}
+  explicit Mirror(std::filesystem::path d = historyDir()) : dir(std::move(d)), on(env("STATE_MIRROR", "1") != "0") {}
 
   void changed() { dirty = true; }
 
@@ -106,7 +106,7 @@ class Mirror {
   static bool kept(const std::string& rel, const std::string& today = std::format("{:%F}", std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now()))) {
     std::string f = rel;
     std::replace(f.begin(), f.end(), '\\', '/');
-    if (f == "history.jsonl" || f == "buys-on" || f == "buys-off-markets") return true;
+    if (f == "history.jsonl" || f == "fills.json" || f == "buys-on" || f == "buys-off-markets") return true;
     // each book's state (the multi-day book's holds-, weekly momentum's momentum-, the last half-hour's late-<MARKET>.json;
     // 21 Dec: momentum's and the last half-hour's were not kept, lost at every run's start) and the models
     const bool json = f.size() > 5 && f.compare(f.size() - 5, 5, ".json") == 0;

@@ -2,7 +2,10 @@
 #pragma once
 
 #include <cstdlib>
+#include <filesystem>
+#include <format>
 #include <fstream>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -17,6 +20,8 @@ inline std::string env(const char* name, const std::string& fallback = "") {
   const char* v = std::getenv(name);
   return v && *v ? std::string(v) : fallback;
 }
+// The bridge's own folder (its state and history, mirrored to the store).
+inline std::string historyDir() { return env("HISTORY_DIR", env("ORDERS_DIR", "/tmp/ofm-orders")); }
 
 namespace csv {
 
@@ -77,6 +82,19 @@ inline std::string slurp(const std::string& path) {
   std::ostringstream s;
   s << f.rdbuf();
   return s.str();
+}
+
+// The file replaced whole: written beside it under a name of its own (two steps can write the same file), then renamed.
+inline void writeAtomic(const std::filesystem::path& p, const std::string& data) {
+  std::filesystem::create_directories(p.parent_path());
+  const std::filesystem::path tmp = std::format("{}.{:08x}.tmp", p.string(), std::random_device{}());
+  {
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    f << data;
+    f.close();
+    if (!f) throw std::runtime_error("cannot write " + tmp.string() + " (the folder's owner or the disk)");
+  }
+  std::filesystem::rename(tmp, p);
 }
 
 inline std::vector<Row> read(const std::string& path) { return parse(slurp(path)); }
