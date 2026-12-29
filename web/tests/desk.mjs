@@ -144,6 +144,17 @@ await step("a chart: a held share's bars as moves from its last close, its take-
   await page.waitForFunction(() => /3 daily bars from IBKR/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-close');
 });
+await step('the chart in focus: a bar by the arrow keys and by touch, its numbers below it; Escape closes it', async () => {
+  await page.click('#today tbody td.link');
+  const bar = (d) => page.waitForFunction((x) => document.activeElement.id === 'chart' && document.getElementById('chart-bar').textContent.startsWith(x), d, { timeout: 10000 });
+  await bar('2026-12-01 · open -1.0% · high +1.0% · low -1.2% · close +0.0%');
+  await page.keyboard.press('ArrowLeft');
+  await bar('2026-11-30');
+  await page.click('#chart', { position: { x: 12, y: 100 } });
+  await bar('2026-11-27');
+  await page.keyboard.press('Escape');
+  if (!await page.evaluate(() => document.getElementById('chart-card').hidden)) throw new Error('still open');
+});
 await step('the next session: how long each order may be held', async () => {
   await page.waitForFunction(() => /Held up to/.test(document.getElementById('next').textContent), null, { timeout: 15000 });
 });
