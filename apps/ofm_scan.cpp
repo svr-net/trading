@@ -2710,7 +2710,10 @@ int cmdTest() {
     check(four.trades.size() == 2 && run(1).trades.size() == 1, "near-close: one buy a day, into a free position");
     double made = 0;
     for (const auto& [d, x] : four.record(m)) made += x;
-    check(four.record(m).size() == 6 && std::fabs(made - (four.trades[0].after + four.trades[1].after) / 4) < 1e-12 && four.sure(m) > 0, "near-close: every session in its record, together what it made");
+    check(four.record(m).size() == 6 && std::fabs(made - (four.trades[0].after + four.trades[1].after) / 4) < 1e-12, "near-close: every session in its record, together what it made");
+    near::Test many = four;
+    while (many.trades.size() < near::kEnough) many.trades.push_back(four.trades[many.trades.size() % 2]);
+    check(many.sure(m) > 0 && four.sure(m) < -1e9, "near-close: its positions chosen only on trades enough to tell");
     check(four.trades[0].part == 1 && near::partOf(2 * near::kFullVol) == 0.5, "near-close: a full position in a calm share, half in one twice as wild");
     std::cout << "near-close: taught by the weeks before alone, a model read back the same, its limits, its positions; OK\n";
   }

@@ -193,9 +193,10 @@ inline Spread spreadOver(const Market& m, const Costs& costs, double money, int 
   for (const auto& x : m.shares) s.cost.push_back(costs.roundTrip(s.order, x.ticker, x.bars.back().close / m.unit));
   return s;
 }
+inline constexpr std::size_t kEnough = 200;  // the least past trades a choice of the test rests on
 struct Test {
   std::vector<Trade> trades;
-  Limits limits = kLimits[1];  // those that made most of the picks before (200 at least)
+  Limits limits = kLimits[1];  // those that made most of the picks before
   int days = 0;                // the sessions judged
   Spread spread;
   std::map<int, double> record(const Market& m) const {  // each session's result after costs, a part of the market's money, from the first buy on
@@ -205,7 +206,8 @@ struct Test {
     for (const auto& t : trades) r[t.sold] += t.part * t.after / spread.slots;
     return r;
   }
-  double sure(const Market& m) const {  // what it made over how much it swung on the way
+  double sure(const Market& m) const {  // what it made over how much it swung on the way; too few trades: least of all
+    if (trades.size() < kEnough) return -INFINITY;
     double sum = 0, squares = 1e-12;
     for (const auto& [d, x] : record(m)) sum += x, squares += x * x;
     return sum / std::sqrt(squares);
@@ -263,7 +265,7 @@ inline Test tested(const Market& m, const std::map<int, std::vector<Quoted>>& da
   Test out;
   out.days = int(dates.size()), out.spread = std::move(spread);
   const auto& [slots, order, cost, costs] = out.spread;
-  std::array<std::pair<double, int>, kLimits.size()> made{};         // each limits' results over the picks of the weeks before
+  std::array<std::pair<double, std::size_t>, kLimits.size()> made{};         // each limits' results over the picks of the weeks before
   std::vector<std::array<double, kLimits.size()>> week;              // this week's
   std::vector<std::string> bought;                                   // this week's shares: a share once a week
   for (std::size_t t = 0; t < dates.size(); ++t) {
@@ -271,7 +273,7 @@ inline Test tested(const Market& m, const std::map<int, std::vector<Quoted>>& da
       for (const auto& r : week)
         for (std::size_t l = 0; l < kLimits.size(); ++l) made[l].first += r[l], made[l].second++;
       week.clear(), bought.clear();
-      if (made[0].second >= 200)
+      if (made[0].second >= kEnough)
         out.limits = kLimits[std::size_t(std::max_element(made.begin(), made.end(), [](const auto& a, const auto& b) { return a.first < b.first; }) - made.begin())];
     }
     const auto& quoted = days.at(dates[t]);
@@ -302,7 +304,7 @@ inline Test tested(const Market& m, const std::map<int, std::vector<Quoted>>& da
 
 // --- the evening ------------------------------------------------------------------------------------------------------
 // The market's book for its next near-close buy: its money (`moneyFor` its test's record, the account's split) spread over
-// as many positions as its test made the surest money with, the limits that test ends on, the models taught on every week so far and the
+// as many positions as its test made the surest money with (the most while it has few trades), the limits that test ends on, the models taught on every week so far and the
 // shares to rank. `fund`: it buys only while this index fund is under its average ("": any day).
 inline Book evening(const std::string& market, const std::string& fund, const std::filesystem::path& store, const std::string& intraday, const std::function<Costs(const std::string&)>& costs,
                     const std::function<double(const std::map<int, double>&)>& moneyFor) {
