@@ -172,10 +172,17 @@ struct Test {
   Limits limits = kLimits[1];  // those that made most of the picks before (200 at least)
   int days = 0;                // the sessions judged
   Spread spread;
-  double made() const {  // after costs, a part of the market's money
-    double sum = 0;
-    for (const auto& t : trades) sum += t.after;
-    return sum / spread.slots;
+  std::map<int, double> record(const Market& m) const {  // each session's result after costs, a part of the market's money, from the first buy on
+    std::map<int, double> r;
+    if (!trades.empty())
+      for (auto d = m.moved.find(trades.front().day); d != m.moved.end(); ++d) r[d->first] = 0;
+    for (const auto& t : trades) r[t.sold] += t.after / spread.slots;
+    return r;
+  }
+  double sure(const Market& m) const {  // what it made over how much it swung on the way
+    double sum = 0, squares = 1e-12;
+    for (const auto& [d, x] : record(m)) sum += x, squares += x * x;
+    return sum / std::sqrt(squares);
   }
 };
 // A share-day as the bridge would have seen it: the price kDelay minutes before the buy, and the average price traded in
@@ -267,9 +274,11 @@ inline Test tested(const Market& m, const std::map<int, std::vector<Quoted>>& da
 }
 
 // --- the evening ------------------------------------------------------------------------------------------------------
-// The market's book for its next near-close buy with `money`: spread over as many positions as its test paid the most, the
-// limits that test ends on, the models taught on every week so far and the shares to rank.
-inline Book evening(const std::string& market, const std::filesystem::path& store, const std::string& intraday, const std::function<Costs(const std::string&)>& costs, double money) {
+// The market's book for its next near-close buy: its money (`moneyFor` its test's record, the account's split) spread over
+// as many positions as its test made the surest money with, the limits that test ends on, the models taught on every week so far and the
+// shares to rank.
+inline Book evening(const std::string& market, const std::filesystem::path& store, const std::string& intraday, const std::function<Costs(const std::string&)>& costs,
+                    const std::function<double(const std::map<int, double>&)>& moneyFor) {
   Market own;
   std::vector<Lesson> lessons;
   for (const auto& t : teachers()) {
@@ -282,9 +291,16 @@ inline Book evening(const std::string& market, const std::filesystem::path& stor
   const auto days = quotedDays(own, market, intraday);
   const auto models = taughtFor(days, lessons);
   const Costs own1 = costs(market);
-  std::array<Test, 3> tests;
-  inParallel(tests.size(), [&](std::size_t k) { tests[k] = tested(own, days, models, spreadOver(own, own1, money, kSlots >> k)); });
-  const Test& t = *std::max_element(tests.begin(), tests.end(), [](const Test& a, const Test& b) { return a.made() < b.made(); });
+  Test t;
+  double money = moneyFor({});
+  for (int round = 0; round < 3; ++round) {  // tested again on the money its record earns it, while that moves by a tenth
+    std::array<Test, 3> tests;
+    inParallel(tests.size(), [&](std::size_t k) { tests[k] = tested(own, days, models, spreadOver(own, own1, money, kSlots >> k)); });
+    t = *std::max_element(tests.begin(), tests.end(), [&](const Test& a, const Test& b) { return a.sure(own) < b.sure(own); });
+    const double earned = moneyFor(t.record(own));
+    if (std::fabs(earned / money - 1) < 0.1) break;
+    money = earned;
+  }
   const int last = own.moved.rbegin()->first;
   Book b;
   b.asOf = dateOf(last), b.limits = t.limits, b.slots = t.spread.slots;
@@ -307,6 +323,7 @@ inline Book evening(const std::string& market, const std::filesystem::path& stor
   }
   const double n = std::max<double>(1, double(t.trades.size()));
   b.test = {{"market", market}, {"asOf", b.asOf}, {"slots", b.slots}, {"order", t.spread.order}, {"sessions", t.days}, {"bought", t.trades.size()}, {"won", won}, {"before", before / n}, {"after", after / n}};
+  for (const auto& [d, x] : t.record(own)) b.test["record"][dateOf(d)] = std::round(x * 1e6) / 1e6;
   for (const auto& [y, v] : years) b.test["years"].push_back({{"year", y}, {"bought", v.second}, {"after", v.first / v.second}});
   for (std::size_t k = t.trades.size() > 5 ? t.trades.size() - 5 : 0; k < t.trades.size(); ++k)
     b.test["last"].push_back({{"bought", dateOf(t.trades[k].day)}, {"sold", dateOf(t.trades[k].sold)}, {"ticker", t.trades[k].ticker}, {"after", t.trades[k].after}});
