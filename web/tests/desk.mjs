@@ -39,7 +39,7 @@ const files = {
     day: { pnl: 15, currency: 'GBP', bought: 1, held: 1 },
     held: [{ ticker: 'AAA', qty: 10, since: '2026-12-02', entry: 349.5, price: 351, take: 372.1, stop: 302.4, takeRel: 0.0601, stopRel: -0.1385, session: '2 of 2', open: 15, ret: 0.0043, status: 'stop and take-profit working', protected: true }] }),
   // each daily bar with its day's learnt bracket (the buy, the take-profit, the stop: the scan's), the first day without
-  'charts/UK.json': JSON.stringify({ AAA: [['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01, -0.02, 0.01, -0.04], ['2026-12-01', -0.01, 0.01, -0.012, 0.0, -0.01, 0.02, -0.03]] }),
+  'charts/UK.json': JSON.stringify({ AAA: [...Array.from({ length: 26 }, (_, i) => [`2026-11-${String(i + 1).padStart(2, '0')}`, 0, 0.01, -0.01, 0]), ['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01, -0.02, 0.01, -0.04], ['2026-12-01', -0.01, 0.01, -0.012, 0.0, -0.01, 0.02, -0.03]] }),
   'charts5/UK.json': JSON.stringify({ AAA: [['12-07 16:20', -0.002, 0.001, -0.003, -0.001, -0.004, 0.012, -0.02], ['12-07 16:25', -0.001, 0.0, -0.002, 0.0, -0.004, 0.012, -0.02]] }),
   // the history as the C++ tools publish it (ofm_scan desk, from the bridge's records: BBB's day in its state copy, AAA's in
   // bridge/cloud/history.jsonl)
@@ -135,13 +135,13 @@ await step('Today: a share bought today and held under its bracket in one row: t
 });
 await step("a chart: a held share's bars as moves from its last close, its take-profit and stop on it, daily and 5-minute", async () => {
   await page.click('#today tbody td.link');
-  await page.waitForFunction(() => /3 daily bars from IBKR, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /29 daily bars from IBKR, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.waitForFunction(() => { const t = document.getElementById('params-trade').textContent;
     return /Paid.*349\.500/.test(t) && /Session.*2 of 2/.test(t) && /Stop at IBKR.*302\.400/.test(t); }, null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="5min"]');
   await page.waitForFunction(() => /2 5-minute bars from IBKR, the last 3 sessions, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="daily"]');
-  await page.waitForFunction(() => /3 daily bars from IBKR/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /29 daily bars from IBKR/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-close');
 });
 await step('the chart in focus: a bar by the arrow keys and by touch, its numbers below it; Escape closes it', async () => {
@@ -151,9 +151,22 @@ await step('the chart in focus: a bar by the arrow keys and by touch, its number
   await page.keyboard.press('ArrowLeft');
   await bar('2026-11-30');
   await page.click('#chart', { position: { x: 12, y: 100 } });
-  await bar('2026-11-27');
+  await bar('2026-11-01');
   await page.keyboard.press('Escape');
   if (!await page.evaluate(() => document.getElementById('chart-card').hidden)) throw new Error('still open');
+});
+await step('the chart zoomed: half the bars round the one in focus, the arrow keys move it along, and all of them back', async () => {
+  await page.click('#today tbody td.link');
+  const bar = (d) => page.waitForFunction((x) => document.getElementById('chart-bar').textContent.startsWith(x), d, { timeout: 10000 });
+  await bar('2026-12-01');
+  const first = async (d) => { await page.click('#chart', { position: { x: 12, y: 100 } }); await bar(d); };
+  await page.click('#chart-zoom button[aria-label="Zoom in"]');
+  await first('2026-11-15');  // half of the 29
+  await page.keyboard.press('ArrowLeft');
+  await bar('2026-11-14');
+  await page.keyboard.press('0');
+  await first('2026-11-01');
+  await page.click('#chart-close');
 });
 await step('the next session: how long each order may be held', async () => {
   await page.waitForFunction(() => /Held up to/.test(document.getElementById('next').textContent), null, { timeout: 15000 });
