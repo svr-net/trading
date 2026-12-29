@@ -3,7 +3,7 @@
   "markets": {
     "UK": true,
     "EU": true,
-    "US": true,
+    "US": false,
     "APAC": true,
     "INDEX": true
   },
