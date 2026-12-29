@@ -55,6 +55,7 @@
     <section class="card wide" id="chart-card" hidden aria-labelledby="chart-title">
       <div class="card-head"><h2 id="chart-title">Chart</h2><button type="button" class="ghost" id="chart-close">Close</button></div>
       <div class="seg" id="chart-period" role="tablist" aria-label="Chart period"><button type="button" role="tab" data-p="daily" aria-selected="true">Daily</button><button type="button" role="tab" data-p="5min" aria-selected="false">5 min</button></div>
+      <div class="seg" id="chart-zoom" role="group" aria-label="Zoom"><button type="button" data-z="0.5" aria-label="Zoom in">+</button><button type="button" data-z="2" aria-label="Zoom out">−</button><button type="button" data-z="Infinity">All</button></div>
       <canvas id="chart" height="320" tabindex="0" aria-labelledby="chart-title" aria-describedby="chart-bar"></canvas>
       <p class="small" id="chart-bar" aria-live="polite"></p>
       <p class="muted small" id="chart-note"></p>

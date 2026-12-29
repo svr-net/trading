@@ -313,8 +313,9 @@ async function openChart(markets, ticker, levels) {
     const all = await chartsOf(m);
     const key = Object.keys(all).find((k) => k === ticker || code(k) === code(ticker));
     if (!key) continue;
-    state.chart = { bars: all[key].map(([d, o, h, l, c, by, tk, sl, pw, pb]) => ({ d, o, h, l, c, by, tk, sl, pw, pb })), levels, ticker, m };
-    focusBar(state.chart.bars.length - 1);
+    const bars = all[key].map(([d, o, h, l, c, by, tk, sl, pw, pb]) => ({ d, o, h, l, c, by, tk, sl, pw, pb }));
+    state.chart = { bars, levels, ticker, m, at: bars.length - 1 };
+    viewBars(0, bars.length);
     if (!$('chart-period').contains(document.activeElement)) $('chart').focus({ preventScroll: true });
     const bands = state.chart.bars.some((b) => b.tk != null || b.sl != null), chances = state.chart.bars.some((b) => b.pw != null || b.pb != null);
     $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published)${bands ? ' · the bracket as bands (each session\'s learnt one, stepping at every 5-minute check that moved it): buy to take-profit green, stop to buy red, the buy dashed' : ''}${chances ? ' · its chances of a net profit at each check (0 to 100%): once bought, the purple line; with its fill (a buy), dashed' : ''}${levels ? ` · the bracket working, from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
@@ -336,22 +337,23 @@ function drawChart() {
   const g = c.getContext('2d');
   g.scale(dpr, dpr);
   g.clearRect(0, 0, W, H);
-  const bars = ch.bars, lv = ch.levels || {};
-  // the bracket from the buy: a position's from the session it was bought; an order's on the next session (a slot
-  // after the last bar)
+  const bars = ch.bars.slice(ch.from, ch.from + ch.n), lv = ch.levels || {};  // the bars in view
+  // the bracket from the buy: a position's from the session it was bought; an order's, or one bought after the last bar,
+  // on the next session (a slot after it)
   const day = (x) => (x.length >= 10 ? x.slice(5, 10) : x.slice(0, 5));  // MM-DD of a daily or a 5-minute bar
-  const order = !lv.since, from = order ? bars.length : Math.max(0, bars.findIndex((b) => day(b.d) >= day(lv.since)));
-  const levels = [];
-  if (lv.limit != null) levels.push(['buy', lv.limit, col('--accent', '#1f5f8b')]);
-  if (lv.takeRel != null) levels.push(['take-profit', lv.takeRel, col('--good', '#1d7a4f')]);
-  if (lv.stopRel != null) levels.push(['stop', lv.stopRel, col('--bad', '#b3362f')]);
+  const bought = lv.since ? ch.bars.findIndex((b) => day(b.d) >= day(lv.since)) : -1;
+  const from = Math.max(0, (bought < 0 ? ch.bars.length : bought) - ch.from), slot = from === bars.length && bought < 0;
+  const shown = from < bars.length || slot, levels = [];
+  if (shown && lv.limit != null) levels.push(['buy', lv.limit, col('--accent', '#1f5f8b')]);
+  if (shown && lv.takeRel != null) levels.push(['take-profit', lv.takeRel, col('--good', '#1d7a4f')]);
+  if (shown && lv.stopRel != null) levels.push(['stop', lv.stopRel, col('--bad', '#b3362f')]);
   const fin = (v) => v != null && Number.isFinite(v);
   const bandVals = bars.flatMap((b) => [b.tk, b.sl, b.by].filter(fin));
   let lo = Math.min(...bars.map((b) => b.l), ...levels.map((x) => x[1]), ...bandVals), hi = Math.max(...bars.map((b) => b.h), ...levels.map((x) => x[1]), ...bandVals);
   const pad = (hi - lo) * 0.06 || 0.01; lo -= pad; hi += pad;
-  const L = 8, R = 64, T = 8, B = 22, w = (W - L - R) / (bars.length + (order && levels.length ? 1 : 0));
+  const L = 8, R = 64, T = 8, B = 22, w = (W - L - R) / (bars.length + (slot && levels.length ? 1 : 0));
   const y = (p) => T + (H - T - B) * (1 - (p - lo) / (hi - lo));
-  ch.barAt = (x) => Math.floor((x - L) / w);
+  ch.barAt = (x) => ch.from + (x - L) / w;
   g.font = '11px "IBM Plex Mono", monospace';
   g.fillStyle = col('--muted', '#5a6575');
   g.strokeStyle = col('--rule', '#d8dde5');
@@ -395,7 +397,7 @@ function drawChart() {
     g.strokeStyle = g.fillStyle = up ? col('--good', '#1d7a4f') : col('--bad', '#b3362f');
     g.beginPath(); g.moveTo(x, y(b.h)); g.lineTo(x, y(b.l)); g.stroke();
     const top = y(Math.max(b.o, b.c)), bot = y(Math.min(b.o, b.c));
-    g.fillRect(x - Math.max(1, w * 0.35), top, Math.max(2, w * 0.7), Math.max(1, bot - top));
+    g.fillRect(x - Math.min(10, Math.max(1, w * 0.35)), top, Math.min(20, Math.max(2, w * 0.7)), Math.max(1, bot - top));
   });
   // the chances of a net profit the bridge aimed at, at each check (lines over the bars, on their own 0 to 100%
   // scale): once bought (a held share's, or a buy's given it fills) solid, a buy's with its fill dashed
@@ -422,8 +424,8 @@ function drawChart() {
   g.fillText(bars[bars.length - 1]?.d || '', W - R - 70, H - 6);
   // the bracket working, from the buy to now, in the same bands: buy to take-profit dimmed green, stop to buy dimmed
   // red (no buy level: stop to take-profit dimmed blue), each level a line over it
-  const x0 = L + (from < 0 ? 0 : from) * w, x1 = W - R;
-  const slab = (a, b, color) => { if (a != null && b != null) { g.globalAlpha = 0.13; g.fillStyle = color; g.fillRect(x0, y(a), x1 - x0, y(b) - y(a)); g.globalAlpha = 1; } };
+  const x0 = L + from * w, x1 = W - R;
+  const slab = (a, b, color) => { if (shown && a != null && b != null) { g.globalAlpha = 0.13; g.fillStyle = color; g.fillRect(x0, y(a), x1 - x0, y(b) - y(a)); g.globalAlpha = 1; } };
   if (lv.limit != null) slab(lv.takeRel, lv.limit, good), slab(lv.limit, lv.stopRel, bad);
   else slab(lv.takeRel, lv.stopRel, accent);
   for (const [name, p, c2] of levels) {
@@ -431,23 +433,53 @@ function drawChart() {
     g.beginPath(); g.moveTo(x0, y(p)); g.lineTo(x1, y(p)); g.stroke(); g.setLineDash([]);
     g.fillText(name, Math.max(L, x0 - g.measureText(name).width - 4), y(p) + 4);
   }
-  const at = L + (ch.at + 0.5) * w;  // the bar in focus
+  const at = L + (ch.at - ch.from + 0.5) * w;  // the bar in focus
   g.strokeStyle = col('--ink', '#1b2330'); g.setLineDash([2, 3]);
   g.beginPath(); g.moveTo(at, T); g.lineTo(at, H - B); g.stroke(); g.setLineDash([]);
 }
-// The chart's focus: one bar, by a finger, the mouse or the arrow keys, its line on the chart and its numbers below it.
+// The chart's view: n bars from one of them on, the bar in focus one of these.
+const within = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+function viewBars(from, n) {
+  const ch = state.chart, all = ch.bars.length;
+  ch.n = within(Math.round(n), Math.min(10, all), all);
+  ch.from = within(Math.round(from), 0, all - ch.n);
+  focusBar(within(ch.at, ch.from, ch.from + ch.n - 1));
+}
+// k times the bars in view, the one in focus kept where it is
+function zoom(k) {
+  const ch = state.chart;
+  if (ch) { const n = within(ch.n * k, Math.min(10, ch.bars.length), ch.bars.length); viewBars(ch.at - (ch.at - ch.from) * n / ch.n, n); }
+}
+// The chart's focus: one bar, by a finger, the mouse or the arrow keys (the view follows), its line on the chart and its
+// numbers below it.
 function focusBar(k) {
   const ch = state.chart;
   if (!ch) return;
-  ch.at = Math.max(0, Math.min(ch.bars.length - 1, k));
+  ch.at = within(k, 0, ch.bars.length - 1);
+  ch.from = within(ch.from, ch.at - ch.n + 1, ch.at);
   drawChart();
   const b = ch.bars[ch.at], said = [['open', b.o], ['high', b.h], ['low', b.l], ['close', b.c], ['buy', b.by], ['take-profit', b.tk], ['stop', b.sl]];
   $('chart-bar').textContent = [b.d, ...said.filter(([, v]) => v != null).map(([n, v]) => `${n} ${pct(v, 1)}`), ...(b.pb ?? b.pw) == null ? [] : [`P(net gain) ${prob(b.pb ?? b.pw)}`]].join(' · ');
 }
 const closeChart = () => { $('chart-card').hidden = true; };
-for (const e of ['pointerdown', 'pointermove']) $('chart').addEventListener(e, (x) => focusBar(state.chart?.barAt(x.offsetX)));
+const point = (x) => { const ch = state.chart; if (ch) focusBar(within(Math.floor(ch.barAt(x)), ch.from, ch.from + ch.n - 1)); };
+let pinch = null;  // the bars under two fingers: they stay under them, apart or along
+const fingers = (e) => { const x = $('chart').getBoundingClientRect().left; return [...e.touches].map((t) => t.clientX - x).sort((a, b) => a - b); };
+for (const e of ['pointerdown', 'pointermove']) $('chart').addEventListener(e, (x) => { if (!pinch) point(x.offsetX); });
+$('chart').addEventListener('touchstart', (e) => { if (e.touches.length === 2 && state.chart) { e.preventDefault(); pinch = fingers(e).map(state.chart.barAt); } }, { passive: false });
+$('chart').addEventListener('touchmove', (e) => {
+  if (!pinch || e.touches.length !== 2) return;
+  e.preventDefault();
+  const [a, b] = fingers(e), w = Math.max(1, b - a) / Math.max(0.5, pinch[1] - pinch[0]);
+  viewBars(pinch[0] - (a - 8) / w, ($('chart').clientWidth - 72) / w);
+}, { passive: false });
+for (const e of ['touchend', 'touchcancel']) $('chart').addEventListener(e, (x) => { if (!x.touches.length) pinch = null; });
+$('chart').addEventListener('wheel', (e) => { if (e.ctrlKey) { e.preventDefault(); point(e.offsetX); zoom(Math.exp(within(e.deltaY, -50, 50) / 100)); } }, { passive: false });
+for (const b of $('chart-zoom').children) b.addEventListener('click', () => zoom(Number(b.dataset.z)));
 $('chart').addEventListener('keydown', (e) => {
   if (e.key === 'Escape') return closeChart();
+  const k = { '+': 0.5, '=': 0.5, '-': 2, 0: Infinity }[e.key];
+  if (k && !e.ctrlKey && !e.metaKey) return zoom(k);
   const n = state.chart?.bars.length, to = { ArrowLeft: state.chart?.at - 1, ArrowRight: state.chart?.at + 1, Home: 0, End: n - 1 }[e.key];
   if (n && to != null) { e.preventDefault(); focusBar(to); }
 });
