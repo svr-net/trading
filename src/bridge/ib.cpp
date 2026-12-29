@@ -484,49 +484,41 @@ Share Ib::qualifyOne(const Share& s) {
   return pick(r->details, s);
 }
 
-// Today's finished bars of `minutes` (1 or 5): the latest session's bars, the last one (still forming) left out.
+// A day's bars alone: IBKR's delayed bars are the session before's for the market's first quarter of an hour, and taken
+// as today's they had every position judged, and its bracket moved, on yesterday's close (29 Dec, ACN and ANF at 14:36).
+Ib::DayBars Ib::dayBars(const std::vector<Bar>& all, const std::string& day) {
+  std::string want = day;
+  std::erase(want, '-');
+  const auto dayOf = [](const Bar& b) { return b.time.substr(0, 8); };
+  DayBars d;
+  for (std::size_t q = 0; q < all.size(); ++q)
+    if (dayOf(all[q]) < want) d.prevClose = all[q].close;
+    else if (dayOf(all[q]) == want && q + 1 < all.size()) d.bars.push_back({all[q].open, all[q].high, all[q].low, all[q].close});
+  return d;
+}
+
 // 5-minute bars: read once per 5 minutes per share (kept for every step that asks in them), two sessions at a time
 // (the session before's close kept with them, for lastClose).
 // A request IBKR does not answer in its time: no more asked in those 5 minutes (the bars last kept), so a check whose
 // shares' bars go unanswered waits one request's time, not every share's (16 Dec: 13 minutes, every market's checks).
-std::vector<std::array<double, 4>> Ib::todayBars(const Share& s, int minutes) {
-  const auto dayOf = [](const std::string& t) { return t.substr(0, t.find_first_of(" \t")); };
-  if (minutes == 1) {
-    const auto all = history(s, "", "1 D", "1 min", 30, "1-minute bars");
-    std::vector<std::array<double, 4>> out;
-    if (all.empty()) return out;
-    const std::string day = dayOf(all.back().time);
-    for (std::size_t k = 0; k + 1 < all.size(); ++k)
-      if (dayOf(all[k].time) == day) out.push_back({all[k].open, all[k].high, all[k].low, all[k].close});
-    return out;
-  }
+std::vector<std::array<double, 4>> Ib::todayBars(const Share& s, int minutes, const std::string& day) {
+  if (minutes == 1) return dayBars(history(s, "", "1 D", "1 min", 30, "1-minute bars"), day).bars;
   const std::string key = s.conId ? std::to_string(s.conId) : s.symbol + "@" + s.exchange;
   const long long period = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() / 300;
   {
     std::lock_guard<std::mutex> l(barsM_);
     const auto it = barsKept_.find(key);
-    if (it != barsKept_.end() && it->second.period == period) return it->second.bars;
-    if (barsQuiet_ == period) return it != barsKept_.end() ? it->second.bars : std::vector<std::array<double, 4>>{};
+    if (it != barsKept_.end() && it->second.period == period && it->second.day == day) return it->second.bars;
+    if (barsQuiet_ == period) return it != barsKept_.end() && it->second.day == day ? it->second.bars : std::vector<std::array<double, 4>>{};
   }
   const auto all = intradayBars(s, "", "2 D", 30);
   if (all.empty() && unanswered(barsError())) {
     std::lock_guard<std::mutex> l(barsM_);
     barsQuiet_ = period;
     const auto it = barsKept_.find(key);
-    return it != barsKept_.end() ? it->second.bars : std::vector<std::array<double, 4>>{};
+    return it != barsKept_.end() && it->second.day == day ? it->second.bars : std::vector<std::array<double, 4>>{};
   }
-  Kept k;
-  k.period = period;
-  if (!all.empty()) {
-    const std::string day = dayOf(all.back().time);
-    for (std::size_t q = 0; q + 1 < all.size(); ++q)
-      if (dayOf(all[q].time) == day) k.bars.push_back({all[q].open, all[q].high, all[q].low, all[q].close});
-    for (std::size_t q = all.size(); q-- > 0;)
-      if (dayOf(all[q].time) != day) {
-        k.prevClose = all[q].close;
-        break;
-      }
-  }
+  const Kept k{dayBars(all, day), period, day};
   std::lock_guard<std::mutex> l(barsM_);
   barsKept_[key] = k;
   return k.bars;

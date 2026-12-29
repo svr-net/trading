@@ -186,7 +186,7 @@ class Sim : public bridge::Broker {
     --it;
     return it->second.empty() ? NAN : it->second.back().c;
   }
-  std::vector<std::array<double, 4>> todayBars(const bridge::Share& s, int) override {
+  std::vector<std::array<double, 4>> todayBars(const bridge::Share& s, int, const std::string&) override {
     std::vector<std::array<double, 4>> r;
     for (const auto& b : session(s.symbol))
       if (endOf(b) <= now()) r.push_back({b.o, b.h, b.l, b.c});

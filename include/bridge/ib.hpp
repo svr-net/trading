@@ -57,7 +57,13 @@ class Ib : public Broker {
   int place(const Share& s, const NewOrder& o) override;
   void cancel(int orderId) override;
   Fate fate(int orderId, int seconds) override;
-  std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes) override;
+  std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes, const std::string& day) override;
+  // A day's finished bars (the last one, still forming, left out) and the close of the session before it.
+  struct DayBars {
+    std::vector<std::array<double, 4>> bars;
+    double prevClose = NAN;
+  };
+  static DayBars dayBars(const std::vector<Bar>& all, const std::string& day);
   double lastClose(const Share& s) override;
   // The requests asked side by side (each): IBKR answers up to 50 historical requests at once, and has lifted its
   // pacing limits for bars of a minute and longer (its 60 in 10 minutes holds only for bars of 30 seconds or less)
@@ -116,10 +122,9 @@ class Ib : public Broker {
   bool replace(int id);
   // today's 5-minute bars kept for the 5 minutes they were read in (every step of a check, and the other markets',
   // ask IBKR once), with the session before's close; the bar requests of the last ten minutes
-  struct Kept {
+  struct Kept : DayBars {
     long long period = -1;
-    std::vector<std::array<double, 4>> bars;
-    double prevClose = NAN;
+    std::string day;
   };
   std::mutex barsM_;
   std::map<std::string, Kept> barsKept_;
