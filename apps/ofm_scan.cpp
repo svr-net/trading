@@ -511,14 +511,13 @@ struct Choice {
   int next = 0;
 };
 
-// Walk-forward: each day the k with the best shrunk mean over the window before it. Its record starts once it chooses:
+// Walk-forward: each day the k with the best shrunk mean over the window before it, `start` (the one in use) unless
+// another did better: a market that traded nothing all year has no case for a change. Its record starts once it chooses:
 // the first `least` days, before it has a record to choose on, are no choice of its (the first listed would stand in
 // for one: EU's and INDEX's first 60 days, 23 Dec, on their worst setting, the auction-only ones chosen on every day after),
-// so they are not in its days. `next` before `least` days: `start` (none given: the last k, the most trades).
-Choice choose(const std::map<int, Record>& series, std::size_t window = 250, std::size_t least = 60, std::optional<int> start = std::nullopt) {
+// so they are not in its days.
+Choice choose(const std::map<int, Record>& series, std::size_t window, std::size_t least, int start) {
   Choice c;
-  std::vector<int> ks;
-  for (const auto& [k, r] : series) ks.push_back(k);
   std::set<std::string> common;
   bool first = true;
   for (const auto& [k, r] : series) {
@@ -534,15 +533,16 @@ Choice choose(const std::map<int, Record>& series, std::size_t window = 250, std
   const std::vector<std::string> all(common.begin(), common.end());
   const auto best = [&](std::size_t upto) {
     const std::size_t lo = upto > window ? upto - window : 0;
-    if (upto - lo < least) return start && series.count(*start) ? *start : ks.back();
-    int bk = ks.back();
-    double bv = -1e300;
-    for (auto it = ks.rbegin(); it != ks.rend(); ++it) {  // ties to the most trades (Python's max over reversed ks)
+    if (upto - lo < least) return start;
+    const auto score = [&](int k) {
       std::vector<double> x;
-      for (std::size_t i = lo; i < upto; ++i) x.push_back(series.at(*it).at(all[i]));
-      const double v = shrunk(x);
-      if (v > bv) bv = v, bk = *it;
-    }
+      for (std::size_t i = lo; i < upto; ++i) x.push_back(series.at(k).at(all[i]));
+      return shrunk(x);
+    };
+    int bk = start;
+    double bv = score(start);
+    for (const auto& [k, r] : series)
+      if (const double v = score(k); v > bv) bv = v, bk = k;
     return bk;
   };
   for (std::size_t i = least; i < all.size(); ++i) {
@@ -914,35 +914,61 @@ std::pair<std::uintmax_t, std::size_t> pruneChecks(const fs::path& dir, const st
   return {kept, gone.size()};
 }
 
-// A market's learnt settings (its live.learn: {"hold": [0, 1], "learnsize": [1024, 2048, 4096]}): every combination of
-// their values, each its label ("hold=0,learnsize=2048") and its --param overrides (after the live params, so
-// they win); no learn: one, the live params alone. Not entrypart (the fills every combination is judged by), at
-// most 8 combinations (each a budget run and a replay every scan).
+// A market's learnt settings: its live.learn gives each one's range ({"hold": [1, 5], "mccost": [0, 1]}), its live.params
+// where it started. A night runs the settings in use (the last book's) and, for as many of them in turn as its runs
+// allow, one step either way (a half and the double, within the range; a switch the other way), the rest as in use: the
+// choice, on each run's own days, is what the next night starts from. Each its label ("hold=2,mccost=1") and its --param
+// overrides (after the live params, so they win); no learn: one, the live params alone. Never what a fill costs or how
+// much of one is had (stopslip, entrypart, minvalue): learnt on the backtest they would only flatter it.
+constexpr std::size_t kNightRuns = 8;
 struct Variant {
   std::string label;              // its settings, said (none: the live params alone)
   std::vector<std::string> args;  // its --param overrides
   ojson params = ojson::object();
 };
-std::vector<Variant> learnVariants(const ojson& live, const std::string& market) {
-  std::vector<Variant> variants{Variant{}};
-  if (!live.contains("learn")) return variants;
-  if (!live["learn"].is_object()) die(market + ": bad learn");
-  for (auto it = live["learn"].begin(); it != live["learn"].end(); ++it) {
-    if (!std::regex_match(it.key(), std::regex("^[a-z][a-z0-9_]{0,30}$")) || it.key() == "entrypart" || !it.value().is_array() || it.value().empty()) die(market + ": bad learn");
-    std::vector<Variant> next;
-    for (const auto& v : variants)
-      for (const auto& x : it.value()) {
-        if (!x.is_number()) die(market + ": bad learn");
-        Variant w = v;
-        w.label += (w.label.empty() ? "" : ",") + it.key() + "=" + g(x.get<double>());
-        w.args.push_back("--param"), w.args.push_back(it.key() + "=" + g(x.get<double>()));
-        w.params[it.key()] = x.get<double>();
-        next.push_back(w);
-      }
-    variants = next;
+std::vector<Variant> learnVariants(const ojson& live, const ojson& inUse, long night, const std::string& market) {
+  if (!live.contains("learn")) return {Variant{}};
+  struct Setting {
+    std::string name;
+    double lo, hi, now;
+  };
+  std::vector<Setting> settings;
+  for (const auto& [name, range] : live["learn"].items()) {
+    const auto number = [&](const ojson& o) { return o.is_object() && o.contains(name) && o[name].is_number(); };
+    static const std::set<std::string> facts{"stopslip", "entrypart", "minvalue"};
+    if (facts.count(name) || !range.is_array() || range.size() != 2 || !range[0].is_number() || !range[1].is_number() || !(range[0] < range[1]) || !number(live["params"]))
+      die(market + ": bad learn: " + name);
+    const double lo = range[0], hi = range[1];
+    settings.push_back({name, lo, hi, std::clamp((number(inUse) ? inUse : live["params"])[name].get<double>(), lo, hi)});
   }
-  if (variants.size() > 8) die(market + ": learn: " + std::to_string(variants.size()) + " combinations (at most 8: each a budget run and a replay every scan)");
-  return variants;
+  const auto with = [&](std::size_t changed, double to) {
+    Variant v;
+    for (std::size_t k = 0; k < settings.size(); ++k) {
+      const std::string x = settings[k].name + "=" + g(k == changed ? to : settings[k].now);
+      v.label += (k ? "," : "") + x, v.args.push_back("--param"), v.args.push_back(x);
+      v.params[settings[k].name] = k == changed ? to : settings[k].now;
+    }
+    return v;
+  };
+  std::vector<Variant> runs{with(settings.size(), 0)};
+  const std::size_t n = settings.size(), aNight = (kNightRuns - 1) / 2;  // the settings a night moves
+  for (std::size_t q = 0; q < std::min(n, aNight); ++q) {
+    const std::size_t k = (std::size_t(night) * aNight + q) % n;
+    const Setting& x = settings[k];
+    const auto step = [&](double to) {
+      to = std::clamp(x.lo == std::floor(x.lo) && x.hi == std::floor(x.hi) ? std::round(to) : to, x.lo, x.hi);
+      if (to != x.now) runs.push_back(with(k, to));
+    };
+    if (x.lo == 0 && x.hi == 1) step(1 - x.now);
+    else step(x.now / 2), step(x.now * 2);
+  }
+  return runs;
+}
+
+// The settings the market's last published book was made with (none: null).
+ojson settingsOf(const std::string& market) {
+  ojson book;
+  return tryOJson("data/eoddata/orders/" + market + ".json", book) && book.contains("settings") ? book["settings"] : ojson();
 }
 
 int cmdRun(const std::vector<std::string>& args) {
@@ -990,12 +1016,9 @@ int cmdRun(const std::vector<std::string>& args) {
     }
   std::vector<std::string> argsM = model;
   for (const auto& x : s.value("args", ojson::array())) argsM.push_back(x.get<std::string>());
-  // live.learn: the settings a market learns for itself, each with its candidate values ({"hold": [0, 1], "learnsize":
-  // [1024, 2048, 4096]}): every combination run (a budget run each, replayed as the others) and chosen walk-forward with the number
-  // of trades, each day the one whose year before was best (its replay's shrunk mean), the live book the chosen one's. So
-  // every market has its own settings, chosen again every scan on its own record. Not entrypart: the replay's fills
-  // (the yardstick every combination is judged by) stay the live params'.
-  const std::vector<Variant> variants = learnVariants(s, market);
+  // the settings the market learns, tonight's runs of them: chosen walk-forward with the number of trades, each day the
+  // one whose year before was best, the live book the chosen one's and the next night's start
+  const std::vector<Variant> variants = learnVariants(s, settingsOf(market), long(std::time(nullptr) / 86400), market);
   fs::create_directories("report");
   ojson index{{"market", market}, {"strategies", ojson::array()}};
   const auto entry = [&](const ojson& extra) {
@@ -1255,7 +1278,7 @@ int cmdRun(const std::vector<std::string>& args) {
     std::string each;
     for (std::size_t i = 0; i < slots.size(); ++i) each += (i ? ", " : "") + std::to_string(slots[i]) + ": " + thousands(runTotal / slots[i]);
     lines.push_back("budget: " + market + " " + thousands(runTotal) + " a day run over k trades (each " + each + ")" +
-                    (variants.size() > 1 ? " and " + std::to_string(variants.size()) + " combinations of its learnt settings" : std::string()) +
+                    (variants.size() > 1 ? " and " + std::to_string(variants.size()) + " runs of its learnt settings (those in use, and a step either way)" : std::string()) +
                     "; each day the one whose year before was best (walk-forward)");
   }
   ojson annual = ojson::object(), chosen = ojson::object();
@@ -1375,6 +1398,10 @@ int cmdRun(const std::vector<std::string>& args) {
     int best = nxt;
     double bestV = -1;
     std::string tried;
+    // the store keeps the learnt trades of the final runs alone, the next night's settings in use: the steps not chosen,
+    // different ones every night, are let go with what else no run after this mark wrote
+    if (const char* kept = std::getenv("OFM_LEARN_CACHE"); kept && fs::exists(fs::path(kept) / ".run-start"))
+      fs::last_write_time(fs::path(kept) / ".run-start", fs::file_time_type::clock::now());
     const auto values = finalRuns(tries);
     for (int kk : tries) {
       const double v = values.at(kk);
@@ -1472,7 +1499,7 @@ int cmdRun(const std::vector<std::string>& args) {
   // and how deep it goes; the bridge keeps the share's stop that much further down until it is over
   if (!intraday.empty()) {
     std::size_t sessions = 60;  // the engine's half-life, as the replay learns it
-    if (s.contains("params") && s["params"].contains("halflife") && s["params"]["halflife"].is_number()) sessions = std::size_t(std::max(2, s["params"]["halflife"].get<int>()));
+    if (const double h = chosenV.params.value("halflife", 0.0); h > 0) sessions = std::size_t(std::max(2.0, h));
     int openings = 0, asked = 0;
     for (const char* list : {"orders", "watch", "unfunded"})
       if (book.contains(list))
@@ -1486,6 +1513,7 @@ int cmdRun(const std::vector<std::string>& args) {
         }
     std::cout << "budget:   the openings learnt from the 5-minute bars (the bridge's checks use them): " << openings << " of " << asked << " shares\n";
   }
+  if (variants.size() > 1) book["settings"] = chosenV.params;  // the next night's start
   writeFile("data/budget/orders-" + K + ".json", book.dump());
   if (publish) {
     // the split published before stays the newest until the publishing makes this one, on every market's newest
@@ -2320,6 +2348,11 @@ int cmdTest() {
   check(std::count(c.picks.begin(), c.picks.end(), 2) == 0, "the walk-forward choice: the start (the losing one) not in its record");
   const Choice unchosen = choose(series, 250, days.size() + 1, 2);
   check(unchosen.days.empty() && unchosen.next == 2, "the walk-forward choice: no record yet: the start next");
+  std::map<int, Record> idle{{0, {}}, {1, {}}, {2, {}}};
+  for (auto& [k, r] : idle)
+    for (const auto& d : days) r[d] = 0;
+  const Choice kept = choose(idle, 250, 60, 1);
+  check(kept.next == 1 && std::count(kept.picks.begin(), kept.picks.end(), 1) == long(kept.picks.size()), "the walk-forward choice: no trade all year: the one in use kept");
   check(shrunk({0.01, -0.01, 0.01, -0.01}) == 0.0, "a mean of no significance not shrunk to 0");
   {  // the rules: each a whole split within the cap; equal: the same to every market that gains; the learnt rule the one
      // whose walk-forward splits grew most
@@ -2440,21 +2473,28 @@ int cmdTest() {
       check(carried && fresh_ && std::fabs(floorB.value("splitCap", 0.0) - 1.0) < 1e-12 && std::fabs(capB.value("splitCap", 0.0) - 0.6) < 1e-12 && capB["split"].value("UK", 1.0) <= 0.6 + 1e-12,
             "the split's filter carried under the same cap and started afresh at a new one (UK " + f("%.0f%%", 100 * capB["split"].value("UK", 0.0)) + " at a cap of 60%)");
     }
-    {  // each market's learnt settings: every combination, the later setting fastest; none without learn
-      const auto none = learnVariants(ojson::parse(R"({"params": {"hold": 2}})"), "T");
-      const auto vs = learnVariants(ojson::parse(R"({"params": {"hold": 2}, "learn": {"hold": [0, 1], "learnsize": [0, 2048]}})"), "T");
-      std::string labels;
-      for (const auto& v : vs) labels += (labels.empty() ? "" : "; ") + v.label;
-      check(none.size() == 1 && none[0].label.empty() && none[0].args.empty() && vs.size() == 4 &&
-                labels == "hold=0,learnsize=0; hold=0,learnsize=2048; hold=1,learnsize=0; hold=1,learnsize=2048" &&
-                vs[1].args == std::vector<std::string>{"--param", "hold=0", "--param", "learnsize=2048"} && vs[3].params.value("learnsize", 0.0) == 2048,
-            "a market's learnt settings: every combination (" + labels + ")");
+    {  // each market's learnt settings: the ones in use and a step either way, other settings the next night; none without learn
+      const ojson live = ojson::parse(R"({"params": {"a": 2, "b": 0.1, "c": 1, "d": 8, "e": 3}, "learn": {"a": [1, 5], "b": [0.05, 0.4], "c": [0, 1], "d": [1, 8], "e": [1, 5]}})");
+      const auto said = [&](const ojson& inUse, long night) {
+        std::string all;
+        for (const auto& v : learnVariants(live, inUse, night, "T")) all += (all.empty() ? "" : "; ") + v.label;
+        return all;
+      };
+      const auto none = learnVariants(ojson::parse(R"({"params": {"hold": 2}})"), ojson(), 0, "T");
+      check(none.size() == 1 && none[0].label.empty() && none[0].args.empty(), "no settings to learn: the live ones alone");
+      check(said(ojson(), 0) == "a=2,b=0.1,c=1,d=8,e=3; a=1,b=0.1,c=1,d=8,e=3; a=4,b=0.1,c=1,d=8,e=3; a=2,b=0.05,c=1,d=8,e=3; a=2,b=0.2,c=1,d=8,e=3; a=2,b=0.1,c=0,d=8,e=3",
+            "the first night's settings: " + said(ojson(), 0));
+      check(said(ojson::parse(R"({"a": 4, "d": 99})"), 1) == "a=4,b=0.1,c=1,d=8,e=3; a=4,b=0.1,c=1,d=4,e=3; a=4,b=0.1,c=1,d=8,e=2; a=4,b=0.1,c=1,d=8,e=5; a=2,b=0.1,c=1,d=8,e=3; a=5,b=0.1,c=1,d=8,e=3",
+            "the next night's, from the ones chosen, inside their ranges: " + said(ojson::parse(R"({"a": 4, "d": 99})"), 1));
+      const auto vs = learnVariants(live, ojson(), 0, "T");
+      check(vs[1].args == std::vector<std::string>{"--param", "a=1", "--param", "b=0.1", "--param", "c=1", "--param", "d=8", "--param", "e=3"} && vs[1].params.value("a", 0.0) == 1,
+            "a night's run: its settings as the engine takes them");
     }
     const Record r = recordOf(ojson::parse(R"({"2026-06-05": 0.01, "2026-06-08": null, "2026-06-09": -0.002})"));
     check(r.size() == 2 && r.at("2026-06-05") == 0.01 && !r.count("2026-06-08"), "a published record's day without a number left out");
   }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
-            << SPLIT_WINDOW << " sessions only; more than the floor only on an edge; the walk-forward choice; each market's learnt settings, every combination; OK\n";
+            << SPLIT_WINDOW << " sessions only; more than the floor only on an edge; the walk-forward choice; each market's learnt settings, from those in use a step either way; OK\n";
   {  // the live check: an open market's 5-minute checks and its real trades
     const auto state = [](const char* checks) {
       return ojson::parse(std::string(R"({"sessions":[{"day":"2026-12-29","opens":"2026-12-29T08:00:00Z","closes":"2026-12-29T16:30:00Z"}],"checks":)") + checks + "}");

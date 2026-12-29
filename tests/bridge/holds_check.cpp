@@ -226,6 +226,25 @@ static std::string bracketHold() {
   return placed + first + prot + last;
 }
 
+// A trade with sessions left is sold at its week's last close all the same (Thursday 31 Dec: the US is closed on the Friday).
+static std::string weekEnd() {
+  const std::string saved = TODAY;
+  TODAY = "2026-12-31";
+  at("America/New_York", 15, 52);
+  FakeBroker b;
+  const bridge::Share x = b.qualify({0, "XXX", "", "", ""});
+  bridge::Fill f;
+  f.share = x, f.side = "BOT", f.shares = 10, f.price = 100;
+  b.fillList.push_back(f);
+  const fs::path st = dir / "holds-US-week.json";
+  save(st, {{"positions", {{"XXX", {{"conId", (long long)x.conId}, {"qty", 10}, {"entry", 100.0}, {"since", "2026-12-30"}, {"closes", 1}, {"days", 5}, {"bracketStop", 95.0}}}}}});
+  const std::string out = run(b, "US", "close", st, ojson(), TODAY);
+  const auto sale = b.where([](const T& t) { return t.order.action == "SELL" && t.order.ref.ends_with("-close"); });
+  check(sale.size() == 1 && sale[0]->order.qty == 10 && contains(out, "the week's last close"), "sold at the week's last close: " + out);
+  TODAY = saved;
+  return out;
+}
+
 static std::string liquidateBook() {
   FakeBroker b;
   const fs::path st = dir / "holds-US-liq.json";
@@ -1055,11 +1074,14 @@ static std::string otherBooks() {
 
 int main() {
   // the checks' day: today, or the next day every exchange they place on has a full session (a closed exchange's shares
-  // are not placed, and CI runs on weekends and holidays too: on 26 Dec, ASX's Boxing Day, APAC's placing found no buy)
+  // are not placed, and CI runs on weekends and holidays too: on 26 Dec, ASX's Boxing Day, APAC's placing found no buy),
+  // never a week's last (everything is sold at its close)
   TODAY = std::format("{:%F}", floor<days>(system_clock::now()));
   const auto allOpen = [](const std::string& d) {
     for (const char* x : {"LSE", "ENX", "XETR", "NYSE", "ASX", "SGX"})
       if (!bridge::calendar::exchangeSession(x, d) || !bridge::calendar::exchangeEarly(x, d).empty()) return false;
+    for (const char* m : {"UK", "US", "APAC"})
+      if (bridge::calendar::weekLast(m, d) == d) return false;
     return true;
   };
   while (!allOpen(TODAY)) TODAY = dayPlus(TODAY, 1);
@@ -1084,6 +1106,7 @@ int main() {
   check(bridge::tickerOf({7, "WKL", "SMART", "AEB", "EUR"}, "EU") == "AMS:WKL" && bridge::tickerOf({8, "IFX", "IBIS", "IBIS", "EUR"}, "INDEX") == "FRA:IFX" &&
             bridge::tickerOf({9, "BRK B", "SMART", "NYSE", "USD"}, "US") == "BRK.B" && bridge::tickerOf({10, "VTU", "LSE", "LSE", "GBP"}, "UK") == "VTU",
         "tickerOf: the engine's name of an IBKR share");
+  show(weekEnd(), "a trade with sessions left sold at its week's last close, a holiday's Thursday; OK");
   show(openingCheck(), "a share's opening: its stop kept down by its learnt drop until its opening's noise is over, then back at its level; again before each open; OK");
   show(refreshTablesCheck(), "a scan during the session: its learnt openings refresh the plans at the next check (nothing else, an older book's dip tables dropped), the buy at the rescan's limit; a share it no longer lists not bought, bought again when listed again; OK");
   show(fundedLaterCheck(), "a market given money during the session: its money from the newest split at the next check, its book's shares watched, the rescan buys; OK");

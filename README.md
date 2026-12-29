@@ -39,13 +39,16 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   share's own replayed days forecast alone ran the wrong way: in APAC's 14 years their best fifth of orders made
   −0.11% each after costs, the worst +0.02%, the best of a share's days being the most volatile shares' luck. Every
   run reports its orders' forecasts against what they made (`its forecasts:`).
-- **Each market's own settings (`live.learn` in `config/markets.json`):** the settings a market lists (the order size its
-  trades are learnt at, `learnsize`; how much of each order's round trip the simulation charges, `mccost`) are learnt per
-  market: every combination is backtested at each scan and chosen walk-forward, each day the one whose year before was best,
-  and only the one chosen is replayed through its 5-minute checks (a scan's record and nearly all of its work). The chosen record starts at its first choice (60 days in), with no stand-in setting's
-  days before it. Every market's buys fill, as they go in, at
-  most 20% of their first 5-minute bar (`entrypart`, not learnt: the yardstick every combination is judged by).
-- **Held up to 2 sessions (`hold`), each trade its own period:** learnt with its buy and bracket (1 or 2 sessions,
+- **Each market learns its own settings:** `live.params` in `config/markets.json` is where a market started and `live.learn`
+  each setting's range: the longest a trade may be held (at most the 5 sessions allowed), the order size its trades are learnt
+  at, the share of a round trip the simulation charges, the loss it may risk, the groups its shares are sorted into, and how
+  far back it learns. Every scan runs the settings in use and, for three of them in turn, a step either way (half and double),
+  chooses walk-forward, each day the one whose year before was best, and starts the next night from the choice (`settings` in
+  the published book). Only the chosen one is replayed through its 5-minute checks. The record starts at its first choice (60
+  days in); it leans to the good side, as the settings in use were themselves chosen on much of the same year. What a fill
+  costs and how much of one is had (`stopslip`, `entrypart`, `minvalue`) are never learnt: the backtest would only flatter
+  itself with them.
+- **Held at most `hold` sessions and never past the week's last close, each trade its own period:** learnt with its buy and bracket (from 1 session,
   scored per session held); the bracket is fixed at the buy and, held overnight, always has a stop; it works at IBKR from the
   fill (good till cancelled, kept working by the bridge's checks); the trade sells at the take-profit, the stop, or the
   close of its last session.

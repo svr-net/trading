@@ -155,7 +155,7 @@ jobs:
           # the replay's sessions are the record the split is made on
           ofm ofm_scan run --market "$MARKET" --intraday data/intraday "${PUBLISH[@]}" -- --csv data/stocks.csv --costs "$MARKET" --pricing tiered --capital "$CAPITAL" "${STAMP[@]}" "${SPREADS[@]}" "${LEAD[@]}" > report/strategies.log || { cat report/strategies.log; exit 1; }
           grep -E "^strategies|^budget|^strategy:" report/strategies.log || true  # the strategy's headline in the log
-          # configurations and months no longer run (the one file a setting of before, read once, too)
+          # the settings not chosen, and the months no longer run (the final runs' own are newer than the scan's mark)
           find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; find "$OFM_LEARN_CACHE" -mindepth 1 -type d -empty -delete; rm -f "$OFM_LEARN_CACHE/.run-start"
           echo "learn cache: $(find "$OFM_LEARN_CACHE" -name '*.bin' | wc -l) files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
           { echo '```'; cat report/ofm.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
