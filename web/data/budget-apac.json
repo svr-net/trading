@@ -8,9 +8,7 @@
   "EU": 0.05,
   "INDEX": 0.05,
   "UK": 0.05,
-  "US": 0.05,
-  "US-late": 0.0,
-  "US-momentum": 0.0
+  "US": 0.3881853853995035
  },
  "record": {
   "2026-08-20": 0.0,
@@ -107,13 +105,13 @@
   "2026-12-28": 0.0,
   "2026-12-29": 0.0
  },
- "total": 3907.6837156040265,
+ "total": 3907.694537631831,
  "currency": "AUD",
  "slots": [
   1
  ],
  "next": 1,
- "amount": 3907.6837156040265,
+ "amount": 3907.694537631831,
  "chosen": {
   "learnsize=2048,mccost=1": 0,
   "learnsize=2048,mccost=0": 0,
@@ -123,8 +121,8 @@
   "learnsize=8192,mccost=0": 93
  },
  "annual": {
-  "learnsize=2048,mccost=1": 0.0,
-  "learnsize=2048,mccost=0": 0.0,
+  "learnsize=2048,mccost=1": -0.023329625531487447,
+  "learnsize=2048,mccost=0": -0.023329625531487447,
   "learnsize=4096,mccost=1": 0.0,
   "learnsize=4096,mccost=0": 0.0,
   "learnsize=8192,mccost=1": 0.0,
@@ -138,7 +136,7 @@
  "expected": {
   "daily": 0.0,
   "yearly": 0.0,
-  "ordersPerDay": 0.010752688172043012,
+  "ordersPerDay": 0.0,
   "filled": 0.0,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0

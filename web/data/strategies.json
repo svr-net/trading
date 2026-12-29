@@ -78,7 +78,6 @@
      "minvalue": 100000,
      "hold": 2,
      "recovery": 1,
-     "viable": 0.3,
      "groups": 4,
      "entrypart": 0.2,
      "learnsize": 8192.0,
