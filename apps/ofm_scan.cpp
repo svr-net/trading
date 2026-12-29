@@ -65,8 +65,8 @@ const std::size_t SPLIT_WINDOW = 250;  // the split's memory: a year of after-co
                                        // a Sharpe from 20 days is noise, and a weak month shut out the one market with an edge)
 const double HALF_LIFE = 60;           // a day this many sessions old counts half as much as the last
 // The split's filter state a book carries counts only from a scan that stamped it with this (the books before it were
-// the old engine's, or 26 Dec's, the UK's share funded whatever its record: no start for a split learnt on every market's).
-const int SPLIT_STATE = 3;
+// learnt without the near-close buys: no start for a split learnt on them).
+const int SPLIT_STATE = 4;
 // the least share of the account's money a split gives a market: under it none (the bridge's and the page's rule too)
 const double SPLIT_FLOOR = 1e-6;
 const std::map<std::string, std::string> CURRENCY{{"UK", "GBP"}, {"EU", "EUR"}, {"US", "USD"}, {"APAC", "AUD"}, {"INDEX", "EUR"}, {"FOREX", "USD"}};
@@ -642,6 +642,19 @@ double dailyOf(const ojson& acc, const std::map<std::string, double>& rates) {
   return daily;
 }
 
+// A market's near-close buys as its test has them (scan/near.hpp): each session's result, a part of the market's money. This
+// scan's own (report/near.json) once made, else as published; none while the bridge makes none of them.
+Record nearOf(const std::string& market, bool own) {
+  ojson n;
+  if (!(own && tryOJson("report/near.json", n)) && tryOJson("web/data/" + lower(market) + ".json", n)) n = n.value("near", ojson::object());
+  if (!n.is_object() || !(n.value("after", 0.0) > 0) || !fresh({{"date", n.value("asOf", std::string())}})) return {};
+  return recordOf(n.value("record", ojson::object()));
+}
+Record plus(Record a, const Record& b) {
+  for (const auto& [d, x] : b) a[d] += x;
+  return a;
+}
+
 // The account's split of its money across the markets, and this market's share of it: the learnt rule on every market's
 // record as published (web/data/budget-*.json) and this market's own, moved from the newest published split (the store's
 // books) by this one's evidence.
@@ -670,7 +683,7 @@ Split splitOf(const ojson& config, const std::string& market, const Record& reco
     return shown ? r : Record{};
   };
   for (const auto& [m, bb] : pub)
-    if (m != market && fresh(bb)) recs[m] = evidence(m, recordOf(bb.value("record", ojson::object())));
+    if (m != market && fresh(bb)) recs[m] = evidence(m, plus(recordOf(bb.value("record", ojson::object())), nearOf(m, false)));
   recs[market] = evidence(market, record);
   if (!edges.empty()) splitEdges = edges;
   floor_ = paper ? acc.value("paper_floor", 0.05) : 0.0;
@@ -1229,7 +1242,7 @@ int cmdRun(const std::vector<std::string>& args) {
   std::string splitEdges;  // fund_t: each market's case for more than its floor, said
   if (daily > 0) {  // this market's share of the account's limit, on the records as this scan finds them: its orders'
                     // money. The published split is made again at publishing, on every market's newest record (split).
-    const Split sp = splitOf(config, market, record, daily, rates, paper);
+    const Split sp = splitOf(config, market, plus(record, nearOf(market, false)), daily, rates, paper);
     std::cout << sp.moved << "\n";
     alloc = sp.alloc, share = sp.share, floor_ = sp.floor, splitRule = sp.rule, splitEdges = sp.edges;
     total = daily * share * rates.at(mcur);
@@ -1540,7 +1553,7 @@ int cmdSplit(const std::vector<std::string>& a) {
     std::cout << "split: " << market << ": no limit, rate or budget: none made\n";
     return 0;
   }
-  const Split sp = splitOf(config, market, recordOf(own.value("record", ojson::object())), daily, rates, acc.value("paper", false));
+  const Split sp = splitOf(config, market, plus(recordOf(own.value("record", ojson::object())), nearOf(market, true)), daily, rates, acc.value("paper", false));
   double share = sp.share, total = daily * share * rates.at(mcur);
   if (total < MIN_ORDER) total = 0.0, share = 0.0;  // less than one order is no money, as in the scan
   ojson al = ojson::object();
@@ -1838,19 +1851,28 @@ int cmdLive(const std::vector<std::string>& a) {
   return faults ? 1 : 0;
 }
 
-// near MARKET STORE INTRADAY REPORT: the market's near-close buys (scan/near.hpp) tested on its 5-minute bars at the order
-// its money makes, learnt again on every market's bars and written for the bridge (STORE/orders/<MARKET>-near.json), its
-// test (results only) to REPORT.
+// near MARKET STORE INTRADAY REPORT: the market's near-close buys (scan/near.hpp) tested on its 5-minute bars at the money
+// the account's split gives it on that test and its own record (report/budget.json), learnt again on every market's bars
+// and written for the bridge (STORE/orders/<MARKET>-near.json), its test (results only) to REPORT.
 int cmdNear(const std::vector<std::string>& a) {
   if (a.size() < 5) die("near MARKET STORE INTRADAY REPORT");
   const std::string market = a[1], store = a[2];
-  ojson orders;
-  tryOJson(store + "/orders/" + market + ".json", orders);
-  const double money = orders.contains("budget") ? orders["budget"].value("total", 0.0) : 0.0;
+  const ojson config = readOJson("config/markets.json"), acc = config.value("account", ojson::object());
+  const auto rates = fxRates("data/futures.csv");
+  const double daily = dailyOf(acc, rates);
+  ojson budget;
+  tryOJson("report/budget.json", budget);
+  const Record ordinary = recordOf(budget.value("record", ojson::object()));
+  const auto moneyFor = [&](const std::map<int, double>& test) {
+    Record r = ordinary;
+    for (const auto& [d, x] : test) r[near::dateOf(d)] += x;
+    const double money = rates.count(CURRENCY.at(market)) ? daily * splitOf(config, market, r, daily, rates, acc.value("paper", false)).share * rates.at(CURRENCY.at(market)) : 0.0;
+    return money >= MIN_ORDER ? money : near::kOrder * near::kSlots;
+  };
   const auto costs = [&](const std::string& m) {
     return Costs::read(m, true, m == "UK" ? "tools/eoddata/aim.txt" : "", store + "/spreads/" + m, m == "EU" || m == "APAC" ? "tools/venues.txt" : "");
   };
-  const near::Book b = near::evening(market, store, a[3], costs, money > 0 ? money : near::kOrder * near::kSlots);
+  const near::Book b = near::evening(market, store, a[3], costs, moneyFor);
   writeFile(store + "/orders/" + market + "-near.json", b.json().dump());
   writeFile(a[4], b.test.dump());
   std::printf("near-close: %s after %s: %d bought of %d sessions, %d won, %+.2f%% a trade before costs, %+.2f%% after at %.0f an order; %zu shares to rank next\n", market.c_str(), b.asOf.c_str(),
@@ -2626,8 +2648,12 @@ int cmdTest() {
       for (int d = 704; d < 706; ++d) offered[d].push_back({k, std::size_t(d - 504), *near::pastOf(s.bars.data() + (d - 504)), {d, 98, 98, 95, 96, 0}, 96});
       m.shares.push_back(std::move(s));
     }
-    const auto bought = [&](int slots) { return near::tested(m, offered, {near::Models{{before}}}, {slots, 1000, {0.001, 0.001}}).trades.size(); };
-    check(bought(4) == 2 && bought(1) == 1, "near-close: one buy a day, into a free position");
+    const auto run = [&](int slots) { return near::tested(m, offered, {near::Models{{before}}}, {slots, 1000, {0.001, 0.001}}); };
+    const near::Test four = run(4);
+    check(four.trades.size() == 2 && run(1).trades.size() == 1, "near-close: one buy a day, into a free position");
+    double made = 0;
+    for (const auto& [d, x] : four.record(m)) made += x;
+    check(four.record(m).size() == 6 && std::fabs(made - (four.trades[0].after + four.trades[1].after) / 4) < 1e-12 && four.sure(m) > 0, "near-close: every session in its record, together what it made");
     std::cout << "near-close: taught by the weeks before alone, a model read back the same, its limits, its positions; OK\n";
   }
   {  // a share's opening: its first three bars swing (an outlier among the day's), the rest are quiet; its depth under
