@@ -37,7 +37,7 @@ const files = {
     sessions: [{ day: today, opens: new Date(Date.now() - 3600e3).toISOString(), closes: new Date(Date.now() + 7200e3).toISOString() }],
     shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }],
     day: { pnl: 15, currency: 'GBP', bought: 1, held: 1 },
-    held: [{ ticker: 'AAA', qty: 10, since: '2026-12-02', entry: 349.5, price: 351, take: 372.1, stop: 302.4, takeRel: 0.0601, stopRel: -0.1385, session: '2 of 2', open: 15, ret: 0.0043 }] }),
+    held: [{ ticker: 'AAA', qty: 10, since: '2026-12-02', entry: 349.5, price: 351, take: 372.1, stop: 302.4, takeRel: 0.0601, stopRel: -0.1385, session: '2 of 2', open: 15, ret: 0.0043, status: 'stop and take-profit working', protected: true }] }),
   // each daily bar with its day's learnt bracket (the buy, the take-profit, the stop: the scan's), the first day without
   'charts/UK.json': JSON.stringify({ AAA: [['2026-11-27', -0.02, -0.01, -0.03, -0.015], ['2026-11-30', -0.015, 0.005, -0.02, -0.01, -0.02, 0.01, -0.04], ['2026-12-01', -0.01, 0.01, -0.012, 0.0, -0.01, 0.02, -0.03]] }),
   'charts5/UK.json': JSON.stringify({ AAA: [['12-07 16:20', -0.002, 0.001, -0.003, -0.001, -0.004, 0.012, -0.02], ['12-07 16:25', -0.001, 0.0, -0.002, 0.0, -0.004, 0.012, -0.02]] }),
@@ -115,7 +115,7 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /no money for this market/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="EU"]');
   await page.waitForFunction(() => { const t = document.getElementById('next').textContent;
-    return /Near the open/.test(t) && /placed · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
+    return /placed near the open · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
   await page.click('#markets button[data-m="UK"]');
 });
 await step('the account and positions from bridge/cloud/account.json', async () => {
@@ -130,7 +130,7 @@ await step("the markets' clocks from the bridge's calendar (its sessions): the U
 });
 await step('Today: a share bought today and held under its bracket in one row: the take-profit and stop working, its second session', async () => {
   await page.waitForFunction(() => { const t = document.getElementById('today'), r = [...t.querySelectorAll('tbody tr')].filter((x) => /AAA/.test(x.textContent));
-    return r.length === 1 && /bought, held/.test(r[0].textContent) && /372\.100/.test(r[0].textContent) && /302\.400/.test(r[0].textContent) && /2 of 2/.test(r[0].textContent)
+    return r.length === 1 && /^bought, held/.test(r[0].nextElementSibling?.querySelector('td.under')?.textContent) && ![...t.querySelectorAll('th')].some((x) => x.textContent === 'State') && /372\.100/.test(r[0].textContent) && /302\.400/.test(r[0].textContent) && /2 of 2/.test(r[0].textContent)
       && /\+15\.00/.test(r[0].textContent) && !document.getElementById('held') && /checks every 5 minutes/.test(document.getElementById('today-note').textContent); }, null, { timeout: 15000 });
 });
 await step("a chart: a held share's bars as moves from its last close, its take-profit and stop on it, daily and 5-minute", async () => {
@@ -167,7 +167,8 @@ await step('positions first, before the market tiles, each with its market, sess
   await page.waitForFunction(() => {
     const pos = document.getElementById('positions'), mk = document.getElementById('markets');
     const heads = [...pos.querySelectorAll('th')].map((x) => x.textContent);
-    return heads.includes('Status') && heads.includes('Market') && heads.includes('Session') && (pos.compareDocumentPosition(mk) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const under = pos.querySelector('tbody tr:nth-child(2) td.under');
+    return !heads.includes('Status') && under?.textContent === 'stop and take-profit working' && under.colSpan === heads.length && heads.includes('Market') && heads.includes('Session') && (pos.compareDocumentPosition(mk) & Node.DOCUMENT_POSITION_FOLLOWING);
   }, null, { timeout: 10000 });
 });
 await step('the market section as wide as the tiles above it', async () => {
