@@ -908,6 +908,63 @@ static std::string discoveryCheck() {
   return out;
 }
 
+// The near-close buy: the share the evening's models rank first on the prices now, a quarter of the money, its stop following
+// its finished sessions' highest price, left alone by the rescan and sold at the week's last close.
+static std::string nearCheck() {
+  struct Filled : FakeBroker {  // a market buy fills while the step waits
+    void sleep(double) override {
+      for (auto* t : where([](const T& x) { return x.order.action == "BUY" && x.order.type == "MKT" && x.status != "Filled"; })) fill(t, t->order.qty, 98);
+    }
+  } b;
+  const std::string saved = TODAY;
+  TODAY = "2026-12-02";  // a Wednesday
+  std::vector<near::Traits> x(6000, near::Traits{});
+  std::vector<const near::Traits*> at0;
+  std::vector<float> y;
+  for (std::size_t i = 0; i < x.size(); ++i) x[i][0] = float(i % 7) - 3, at0.push_back(&x[i]), y.push_back(x[i][0] < 0 ? 1.f : -1.f);  // a fall today pays
+  near::Book evening;
+  evening.asOf = "2026-12-01", evening.limits = {3, 0, true}, evening.test = {{"after", 0.01}};
+  evening.models.each.resize(1), evening.models.each[0].fit(at0, y);
+  std::vector<near::Bar> bars;
+  for (int k = 0; k <= near::kPast; ++k) bars.push_back({k, 100, 101, 99, 100.0 + (k % 2 ? 1 : 0), 1e6});
+  const near::Past past = *near::pastOf(bars.data() + bars.size());
+  for (const char* t : {"BBB", "CCC", "DDD", "EEE"}) evening.shares.push_back({t, past, 0.001});
+  const auto quote = [](double last) { return std::map<std::string, double>{{"close", 100}, {"open", 100}, {"high", 102}, {"low", 97}, {"last", last}}; };
+  b.quoteOf = {{"BBB", quote(101)}, {"DDD", quote(98)}, {"EEE", quote(101.5)}};  // CCC: no price
+  ojson bk = book("uk", 2, 3, ojson::array());
+  bk["budget"] = {{"total", 5000.0}}, bk["near"] = evening.json();
+  const fs::path st = dir / "holds-UK-near.json";
+  at("Europe/London", 16, 21);
+  std::string out = run(b, "UK", "near", st, bk);
+  const auto buys = b.where([](const T& t) { return t.order.action == "BUY"; });
+  check(buys.size() == 1 && buys[0]->share.symbol == "DDD" && buys[0]->order.type == "MKT" && buys[0]->order.qty == std::floor(125000 / 98.0), "the best share bought, a quarter of the money: " + out);
+  T* stop = b.find("DDD", "SELL");
+  const ojson pos = state(st)["positions"]["DDD"];
+  const double vol = pos["near"]["vol"];
+  check(stop->order.type == "STP" && stop->order.tif == "GTC" && stop->order.aux < 98 && stop->order.parentId == buys[0]->id, "never without its stop: " + out);
+  check(pos["since"] == TODAY && pos["closes"] == 1 && pos["days"] == 3 && pos["entry"] == 98.0, "recorded as it filled, its sessions the week's left: " + pos.dump());
+  const auto protect = [&] {
+    bridge::Holds h(b, "UK", "protect", st, 5000, TODAY);
+    h.setRescan([](const auto&, const auto&) { return ojson{{"orders", ojson::array()}}; });  // the engine would sell it
+    out += h.run(ojson()) + "\n";
+  };
+  const auto stopNow = [&](double top) { return std::fabs(stop->order.aux - bridge::roundTo(top * std::exp(-3 * vol), 0.5, "down")) < 1e-9 && stop->status != "Cancelled"; };
+  TODAY = "2026-12-03", b.bars5 = {{"DDD", {{100, 110, 99, 108}}}};
+  at("Europe/London", 11, 0), protect();
+  check(stopNow(98), "under the price paid until a session is over, not sold by the rescan: " + out);
+  at("Europe/London", 16, 20), out += run(b, "UK", "close", st, ojson());
+  TODAY = "2026-12-04", b.bars5.clear();
+  at("Europe/London", 7, 50), protect();
+  check(stopNow(110), "then under its highest price: " + out);
+  at("Europe/London", 16, 20), out += run(b, "UK", "close", st, ojson());
+  check(b.where([](const T& t) { return t.order.action == "SELL" && t.order.type == "MKT"; }).size() == 1, "sold at the week's last close: " + out);
+  bk["near"]["asOf"] = "2026-12-03";
+  out += run(b, "UK", "near", st, bk);
+  check(b.where([](const T& t) { return t.order.action == "BUY"; }).size() == 1 && contains(out, "the week's last session: nothing bought"), "none on the week's last session: " + out);
+  TODAY = saved;
+  return out;
+}
+
 // The bridge's other books' shares (weekly momentum's): never this book's (21 Dec: momentum's U,
 // GMAB and MANH, on the book's watch list, recorded as its own from its plans, given its stops, U offered for sale).
 static std::string otherBooks() {
@@ -1019,6 +1076,7 @@ int main() {
   show(closeOrders(), "hold book: no closing-auction order: the exit level offered by a day limit in its bracket's group (on its own when refused), the last day sold at market before the close; OK");
   show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
   show(discoveryCheck(), "the checks discover the market's other shares in turn (priced as the evening's close says), the rescan buys one from the price now: one of today's plans, judged by the later checks; OK");
+  show(nearCheck(), "the near-close buy: the best share on the prices now with its stop, following its highest price, kept from the rescan, sold at the week's last close; OK");
   show(otherBooks(), "the other books' shares: never this book's (let go with their orders here, never recorded from a watched plan, never bought); OK");
   show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);

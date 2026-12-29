@@ -51,7 +51,7 @@ static Day walk(const std::string& m, const std::string& day, sch::World w0, con
   sch::World w = w0;
   const auto* z = sch::zoneOf(m);
   const auto start = z->to_sys(local_days{bridge::parseDay(day).time_since_epoch()}, choose::earliest);
-  const std::set<std::string> markOnOk{"bars", "intraday", "leftovers", "close", "hold-place", "hold-close", "report"};
+  const std::set<std::string> markOnOk{"bars", "intraday", "leftovers", "close", "hold-place", "hold-close", "hold-near", "report"};
   for (auto t = floor<seconds>(start); t < start + hours(24); t += seconds(30)) {
     w.now = t;
     for (const auto& s : sch::due(m, w)) {
@@ -100,7 +100,8 @@ int main() {
          "UK: the report 16:45, the daily bars 17:00, the 5-minute bars 17:15, the flat check 16:50");
   // New York (the same day: its own clock)
   const Day us = walk("US", "2026-12-02", auto0);
-  expect(us.first("place", "US") == "09:35" && us.first("close", "US") == "15:40", "US: New York's own times (place 09:35, close 15:40)");
+  expect(us.first("place", "US") == "09:35" && us.first("close", "US") == "15:40" && us.first("hold-near", "US") == "15:45" && us.count("hold-near") == 1,
+         "US: New York's own times (place 09:35, close 15:40, the near-close buy 15:45)");
   // a Saturday: only the weekly bars; a Sunday: nothing
   const Day sat = walk("UK", "2026-12-05", auto0), sun = walk("UK", "2026-12-06", auto0);
   expect(sat.first("bars", "UK") == "06:00" && sat.starts.size() == 1 && sun.starts.empty(), "Saturday: the weekly bars at 06:00 only; Sunday: nothing");
@@ -113,6 +114,7 @@ int main() {
   expect(started == std::set<std::string>{"close", "report"}, "IB Gateway down: only the close and the report tried");
   // the book's close failing: caught up 10 minutes after the close, at most 3 times
   const Day miss = walk("UK", "2026-12-02", auto0, {"hold-close"});
+  expect(miss.count("hold-near") == 0, "the book's close failing: no near-close buy");
   expect(miss.count("hold-close") == 3 && miss.first("hold-record", "UK") == "16:30" && miss.count("hold-record") == 1,
          "the book's close failing: tried 3 times, caught up at 16:30 by hold-record");
   // the leftovers failing: the placing still follows once they were tried (not done, not running)

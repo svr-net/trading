@@ -191,6 +191,10 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
     out.push_back("hold-place");
   if (hold && up && between(close(0), close(9)) && !isDone("hold-close") && !protect && mayTry(w, "hold-close", 2, 3))
     out.push_back("hold-close");
+  // the near-close buy (scan/near.hpp), after the close's sales, from 5 minutes before its time to 5 after
+  if (const auto n = near::times().find(m); hold && up && w.buysOn && n != near::times().end() && isDone("hold-close") && !protect &&
+      between(at(m, opening::hhmm(n->second.buy), w.now, -5 - early), at(m, opening::hhmm(n->second.buy), w.now, 5 - early)) && !isDone("hold-near") && mayTry(w, "hold-near", 3, 2))
+    out.push_back("hold-near");
   // its window missed (IB Gateway down or hung at the close, 24 Nov): caught up within 6 hours of the close
   if (hold && up && between(close(10), close(360)) && isDone("hold-place") && !isDone("hold-close") && !running("hold-close") &&
       !protect && mayTry(w, "hold-record", 10, 3))

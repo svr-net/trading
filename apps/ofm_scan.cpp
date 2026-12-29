@@ -50,6 +50,7 @@
 #include "strategy/spreads.hpp"
 #include "scan/lead.hpp"
 #include "scan/live.hpp"
+#include "scan/neartest.hpp"
 #include "scan/months.hpp"
 
 extern char** environ;
@@ -1837,6 +1838,26 @@ int cmdLive(const std::vector<std::string>& a) {
   return faults ? 1 : 0;
 }
 
+// near MARKET STORE INTRADAY REPORT: the market's near-close buys (scan/near.hpp) tested on its 5-minute bars at the order
+// its money makes, learnt again on every market's bars and written for the bridge (STORE/orders/<MARKET>-near.json), its
+// test (results only) to REPORT.
+int cmdNear(const std::vector<std::string>& a) {
+  if (a.size() < 5) die("near MARKET STORE INTRADAY REPORT");
+  const std::string market = a[1], store = a[2];
+  ojson orders;
+  tryOJson(store + "/orders/" + market + ".json", orders);
+  const double money = orders.contains("budget") ? orders["budget"].value("total", 0.0) : 0.0;
+  const auto costs = [&](const std::string& m) {
+    return Costs::read(m, true, m == "UK" ? "tools/eoddata/aim.txt" : "", store + "/spreads/" + m, m == "EU" || m == "APAC" ? "tools/venues.txt" : "");
+  };
+  const near::Book b = near::evening(market, store, a[3], costs, money > 0 ? money / near::kSlots : near::kOrder);
+  writeFile(store + "/orders/" + market + "-near.json", b.json().dump());
+  writeFile(a[4], b.test.dump());
+  std::printf("near-close: %s after %s: %d bought of %d sessions, %d won, %+.2f%% a trade before costs, %+.2f%% after at %.0f an order; %zu shares to rank next\n", market.c_str(), b.asOf.c_str(),
+              b.test.value("bought", 0), b.test.value("sessions", 0), b.test.value("won", 0), 100 * b.test.value("before", 0.0), 100 * b.test.value("after", 0.0), b.test.value("order", 0.0), b.shares.size());
+  return 0;
+}
+
 // The desk's charts (SITE/store/charts/<MARKET>.json): each desk share's last 90 daily bars from IBKR (the store's
 // ibkr/<MARKET>/daily/<yyyy-mm>.csv: date,ticker,open,high,low,close) as moves from its last close, no prices published.
 // The desk's shares: the next session's orders (SITE/data/<market>.json), today's and the held (SITE/store/bridge/cloud/
@@ -2579,6 +2600,24 @@ int cmdTest() {
     fs::remove_all(cd);
     std::cout << "charts: the desk's shares' last 90 bars and last 3 sessions of 5-minute bars as moves from the last close (today's from the bridge's checks), the brackets stepping at each check, no prices; OK\n";
   }
+  {  // the near-close learner: taught by the weeks before the one it judges alone, its limits as the bridge works them
+    std::vector<near::Lesson> lessons;
+    for (int i = 0; i < 60000; ++i) {
+      near::Traits f{};
+      f[0] = float(i % 7) - 3;
+      const int week = i % 60;
+      lessons.push_back({week, f, (f[0] < 0) == (week < 50) ? 1.f : -1.f});  // from week 50 the opposite pays
+    }
+    near::Traits fell{}, rose{};
+    fell[0] = -2, rose[0] = 2;
+    const near::Model before = near::taught(lessons, 50, 0), after = near::taught(lessons, 60, 0);
+    check(before(fell) > 0.9f && before(rose) < -0.9f && after(fell) < before(fell) - 0.1f, "near-close: a week's models never see it or a later one");
+    check(near::Model::from(ojson::parse(before.json().dump()))(fell) == before(fell), "near-close: a model read back forecasts the same");
+    const near::Bar week[2] = {{0, 100, 110, 99, 108, 1}, {1, 108, 109, 100, 101, 1}};
+    const near::Held trail = near::heldTo(week, 2, 100, 0.02, {3, 0, true}), fixed = near::heldTo(week, 2, 100, 0.02, {3, 0, false});
+    check(std::fabs(trail.made - (1.1 * std::exp(-0.06) - 1)) < 1e-9 && trail.sessions == 2 && std::fabs(fixed.made - 0.01) < 1e-9, "near-close: a stop under the highest price of the sessions before; without one, sold at the last close");
+    std::cout << "near-close: taught by the weeks before alone, a model read back the same, its limits; OK\n";
+  }
   {  // a share's opening: its first three bars swing (an outlier among the day's), the rest are quiet; its depth under
      // the last close the deepest of the sessions' falls before then, a news day's left out
     opening::Days d;
@@ -2610,7 +2649,7 @@ int cmdTest() {
 
 int main(int argc, char** argv) {
   std::vector<std::string> a(argv + 1, argv + argc);
-  if (a.empty()) die("usage: ofm_scan run|split|track|mail|index|desk|charts|lowfirst|lead|live|test ...", 2);
+  if (a.empty()) die("usage: ofm_scan run|split|track|mail|index|desk|charts|lowfirst|lead|live|near|test ...", 2);
   try {
     if (a[0] == "run") return cmdRun(std::vector<std::string>(a.begin() + 1, a.end()));
     if (a[0] == "track") return cmdTrack(a);
@@ -2622,6 +2661,7 @@ int main(int argc, char** argv) {
     if (a[0] == "lead") return cmdLead(a);
     if (a[0] == "split") return cmdSplit(a);
     if (a[0] == "live") return cmdLive(a);
+    if (a[0] == "near") return cmdNear(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());

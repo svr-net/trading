@@ -159,6 +159,14 @@ jobs:
           find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; find "$OFM_LEARN_CACHE" -mindepth 1 -type d -empty -delete; rm -f "$OFM_LEARN_CACHE/.run-start"
           echo "learn cache: $(find "$OFM_LEARN_CACHE" -name '*.bin' | wc -l) files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
           { echo '```'; cat report/ofm.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # The near-close buys (scan/near.hpp) of a market that trades them (config/markets.json's "near"): tested and learnt
+      # again on every market's bars, for the bridge (orders/<MARKET>-near.json) and the page. A failure leaves the evening's
+      # orders alone: the bridge refuses the file of an earlier session.
+      - name: The near-close buys
+        continue-on-error: true
+        run: |
+          : > report/near.json
+          if jq -e --arg m "$MARKET" '.markets[$m].near' config/markets.json > /dev/null; then ofm ofm_scan near "$MARKET" data/eoddata data/intraday report/near.json | tee -a "$GITHUB_STEP_SUMMARY"; fi
       - name: The replays' check learning kept for the next night
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
@@ -187,7 +195,7 @@ jobs:
             # record that came first), stamped now: the scan published last has seen them all, and its split, the
             # newest, sizes every market (into this market's book, its page report and its budget).
             ofm ofm_scan split --market "$MARKET" | tee -a "$GITHUB_STEP_SUMMARY"
-            jq -c --arg ex "$EXCHANGES" '.exchanges = ($ex | split(","))' report/ofm.json > "web/data/$M.json"  # the page names the exchanges scanned
+            jq -c --arg ex "$EXCHANGES" --slurpfile near report/near.json '.exchanges = ($ex | split(",")) | if $near[0] then .near = $near[0] else . end' report/ofm.json > "web/data/$M.json"  # the page names the exchanges scanned
             ofm ofm_scan track report/ofm.json "$TRACK"
             ofm ofm_scan index report/strategies.json web/data/strategies.json  # the market's entry in the strategies' index
             # The market's share of the account's daily limit and its record (results only), read by the other markets' scans.
