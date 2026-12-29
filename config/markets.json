@@ -29,6 +29,7 @@
       }
     },
     "EU": {
+      "near": true,
       "live": {
         "name": "model",
         "params": {
