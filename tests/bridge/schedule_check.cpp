@@ -71,11 +71,20 @@ static Day walk(const std::string& m, const std::string& day, sch::World w0, con
 int main() {
   {  // the checks' count: the first of the day (no record yet), then on; a new day from 0
     bridge::ojson c;
-    sch::countCheck(c, "2026-12-07", "2026-12-07T17:00:00Z", true, "");
-    sch::countCheck(c, "2026-12-07", "2026-12-07T17:05:00Z", false, "x");
+    sch::countCheck(c, "UK", "2026-12-07", "2026-12-07T17:00:00Z", true, "", {});
+    sch::countCheck(c, "UK", "2026-12-07", "2026-12-07T17:05:00Z", false, "x", {});
     const bool same = c["count"] == 2 && c["last"] == "2026-12-07T17:05:00Z" && c["ok"] == false;
-    sch::countCheck(c, "2026-12-08", "2026-12-08T09:00:00Z", true, "");
+    sch::countCheck(c, "UK", "2026-12-08", "2026-12-08T09:00:00Z", true, "", {});
     expect(same && c["count"] == 1 && c["day"] == "2026-12-08", "the checks counted: the first of the day with no record yet, then on; a new day from 0");
+    // the search for new buys: a fault once 6 checks searched nothing, with money and shares left to search
+    const auto fault = [](const std::string& m, int n, const bridge::ojson& search) { return sch::searchFault(m, n, search); };
+    expect(fault("UK", 6, {{"funded", true}}) == "no new share searched in 6 checks today" && fault("UK", 5, {{"funded", true}}).empty(), "6 checks that searched nothing: said");
+    expect(fault("EU", 9, {{"funded", true}, {"tried", 80}, {"searched", 0}}) == "IBKR gave no 5-minute prices for any of the 80 shares searched today", "shares asked, none priced: said");
+    expect(fault("UK", 9, {{"funded", true}, {"tried", 80}, {"searched", 3}}).empty() && fault("UK", 9, {{"funded", false}}).empty() &&
+               fault("UK", 9, {{"funded", true}, {"whole", true}}).empty() && fault("INDEX", 9, {{"funded", true}}).empty(),
+           "none: shares searched, no money, the whole market judged already, or no 5-minute prices to be had");
+    for (int k = 0; k < 6; ++k) sch::countCheck(c, "US", "2026-12-09", "2026-12-09T15:00:00Z", true, "", {{"funded", true}});
+    expect(c["count"] == 6 && c["searched"] == 0 && c["fault"] == "no new share searched in 6 checks today", "the fault kept with the market's checks");
   }
   sch::World auto0;
   auto0.holdBook = true;

@@ -35,7 +35,7 @@ body.desk { background: var(--bg); }
 .card h3 { margin: 16px 0 6px; font: 600 13px var(--mono); text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 8px; flex-wrap: wrap; }
 .card table .pos { color: var(--good); }
-.card table .neg { color: var(--bad); }
+.card table .neg, #mkt-note.neg { color: var(--bad); }
 
 .prob { display: inline-grid; grid-template-columns: 46px 36px; align-items: center; gap: 6px; }
 .prob .bar { height: 6px; border-radius: 3px; background: var(--rule); overflow: hidden; }

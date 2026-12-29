@@ -199,7 +199,9 @@ inline ojson report(Broker& ib, const std::string& market, const std::string& to
                      {"limit", known && o->second.limit > 0 ? fin(o->second.limit) : ojson()},
                      {"aux", known && o->second.aux > 0 ? fin(o->second.aux) : ojson()},
                      {"tif", known ? o->second.tif : ""},
-                     {"commission", fin(f.commission)}});
+                     {"commission", fin(f.commission)},
+                     {"currency", f.share.currency},
+                     {"pnl", f.side == "SLD" ? fin(f.realizedPnl) : ojson()}});  // IBKR's own, after the commissions (the live check's)
   }
   for (const auto& f : fills_) {
     if (f.ref.rfind(ref, 0) != 0 && f.ref.rfind(href, 0) != 0 && f.ref.rfind(sref, 0) != 0) continue;

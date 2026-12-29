@@ -128,13 +128,11 @@ inline std::shared_ptr<const Evening> evening(const fs::path& link) {
 }
 
 // The market's shares the rescan can judge (the evening's file), each with its last close there: the shares a check
-// may discover beyond the day's plans (their price scale at IBKR from that close). None: no rescan for the day, or a
-// book that buys only as its orders go in (dayentry 0: its checks buy nothing, so discover nothing).
+// may discover beyond the day's plans (their price scale at IBKR from that close). None: no rescan for the day.
 inline std::map<std::string, double> universe(const std::string& market, const std::string& day) {
   const fs::path dir = prepared(market, day);
   if (dir.empty()) return {};
   const auto args = nlohmann::json::parse(std::ifstream(dir / "args.json")).get<std::vector<std::string>>();
-  if (std::find(args.begin(), args.end(), "dayentry=0") != args.end()) return {};  // a book that buys only as its orders go in
   const auto csv = std::find(args.begin(), args.end(), "--csv");
   const auto ev = csv == args.end() || csv + 1 == args.end() ? nullptr : evening(dir / *(csv + 1));
   if (!ev) return {};

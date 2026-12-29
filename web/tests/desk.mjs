@@ -33,7 +33,7 @@ const files = {
     tiles: [{ label: 'Net liquidation', value: 10234.5, currency: 'GBP', profit: false }, { label: 'Cash', value: 6000, currency: 'GBP', profit: false },
       { label: 'Open profit', value: 15.25, currency: 'GBP', profit: true }],
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
-  'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, checks: { day: today, count: 42, last: now, ok: true, every: 5 },
+  'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, checks: { day: today, count: 42, last: now, ok: true, every: 5, searched: 412, fault: '' },
     sessions: [{ day: today, opens: new Date(Date.now() - 3600e3).toISOString(), closes: new Date(Date.now() + 7200e3).toISOString() }],
     shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }],
     day: { pnl: 15, currency: 'GBP', bought: 1, held: 1 },
@@ -172,7 +172,7 @@ await step('the market section as wide as the tiles above it', async () => {
 });
 await step('the 5-minute checks: their count today and the last one', async () => {
   await page.click('#markets button[data-m="UK"]');
-  await page.waitForFunction(() => /checks: 42 today, the last /.test(document.getElementById('mkt-note').textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => /checks: 42 today, the last .*, 412 new shares searched$/.test(document.getElementById('mkt-note').textContent) && !document.getElementById('mkt-note').classList.contains('neg'), null, { timeout: 10000 });
 });
 await step('the pill with no run listed: the last 5-minute check (a check with nothing to do is no run)', async () => {
   const saved = files['bridge/cloud/runs.json'];

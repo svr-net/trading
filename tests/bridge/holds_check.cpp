@@ -894,7 +894,9 @@ static std::string discoveryCheck() {
         "one of today's plans from its buy (its bracket its only exit: never offered at the close beside it), never dropped as unlisted: " + s["plans"].dump());
   check(asked[1].count("EEE") && !s["plans"].contains("CCC") && b.where([](const T& t) { return t.share.symbol == "CCC"; }).empty(),
         "judged by the next check as a plan; an entry-only trade neither bought nor planned");
-  check(s["rescan"].value("discovered", -1) == 1 && s["discover"].value("day", "") == TODAY, "the discovered shares counted, the turn kept for the session: " + s["rescan"].dump());
+  check(s["rescan"].value("discovered", -1) == 1 && s["discover"].value("day", "") == TODAY && s["discover"].value("searched", 0) == 3 && s["discover"].value("tried", 0) == 5 &&
+            !s["discover"].value("whole", true),
+        "the shares searched counted over the day's checks, the turn kept for the session: " + s["rescan"].dump() + s["discover"].dump());
   {  // bought, held two sessions: at the close it is held under its bracket alone (the replay sold DSCV twice, 16-17 Apr, its close offer
      // beside its bracket: the take-profit sold the whole buy again the next morning)
     b.fill(eee[0], eee[0]->order.qty, 49.5);
