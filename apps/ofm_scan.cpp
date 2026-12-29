@@ -511,14 +511,13 @@ struct Choice {
   int next = 0;
 };
 
-// Walk-forward: each day the k with the best shrunk mean over the window before it. Its record starts once it chooses:
+// Walk-forward: each day the k with the best shrunk mean over the window before it, `start` (the one in use) unless
+// another did better: a market that traded nothing all year has no case for a change. Its record starts once it chooses:
 // the first `least` days, before it has a record to choose on, are no choice of its (the first listed would stand in
 // for one: EU's and INDEX's first 60 days, 23 Dec, on their worst setting, the auction-only ones chosen on every day after),
-// so they are not in its days. `next` before `least` days: `start` (none given: the last k, the most trades).
-Choice choose(const std::map<int, Record>& series, std::size_t window = 250, std::size_t least = 60, std::optional<int> start = std::nullopt) {
+// so they are not in its days.
+Choice choose(const std::map<int, Record>& series, std::size_t window, std::size_t least, int start) {
   Choice c;
-  std::vector<int> ks;
-  for (const auto& [k, r] : series) ks.push_back(k);
   std::set<std::string> common;
   bool first = true;
   for (const auto& [k, r] : series) {
@@ -534,15 +533,16 @@ Choice choose(const std::map<int, Record>& series, std::size_t window = 250, std
   const std::vector<std::string> all(common.begin(), common.end());
   const auto best = [&](std::size_t upto) {
     const std::size_t lo = upto > window ? upto - window : 0;
-    if (upto - lo < least) return start && series.count(*start) ? *start : ks.back();
-    int bk = ks.back();
-    double bv = -1e300;
-    for (auto it = ks.rbegin(); it != ks.rend(); ++it) {  // ties to the most trades (Python's max over reversed ks)
+    if (upto - lo < least) return start;
+    const auto score = [&](int k) {
       std::vector<double> x;
-      for (std::size_t i = lo; i < upto; ++i) x.push_back(series.at(*it).at(all[i]));
-      const double v = shrunk(x);
-      if (v > bv) bv = v, bk = *it;
-    }
+      for (std::size_t i = lo; i < upto; ++i) x.push_back(series.at(k).at(all[i]));
+      return shrunk(x);
+    };
+    int bk = start;
+    double bv = score(start);
+    for (const auto& [k, r] : series)
+      if (const double v = score(k); v > bv) bv = v, bk = k;
     return bk;
   };
   for (std::size_t i = least; i < all.size(); ++i) {
@@ -2348,6 +2348,11 @@ int cmdTest() {
   check(std::count(c.picks.begin(), c.picks.end(), 2) == 0, "the walk-forward choice: the start (the losing one) not in its record");
   const Choice unchosen = choose(series, 250, days.size() + 1, 2);
   check(unchosen.days.empty() && unchosen.next == 2, "the walk-forward choice: no record yet: the start next");
+  std::map<int, Record> idle{{0, {}}, {1, {}}, {2, {}}};
+  for (auto& [k, r] : idle)
+    for (const auto& d : days) r[d] = 0;
+  const Choice kept = choose(idle, 250, 60, 1);
+  check(kept.next == 1 && std::count(kept.picks.begin(), kept.picks.end(), 1) == long(kept.picks.size()), "the walk-forward choice: no trade all year: the one in use kept");
   check(shrunk({0.01, -0.01, 0.01, -0.01}) == 0.0, "a mean of no significance not shrunk to 0");
   {  // the rules: each a whole split within the cap; equal: the same to every market that gains; the learnt rule the one
      // whose walk-forward splits grew most
