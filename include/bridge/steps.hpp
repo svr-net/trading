@@ -433,7 +433,7 @@ inline ojson accountTiles(const std::map<std::string, std::string>& acct) {
   if (const auto* n = find([&](const std::string& k) { return k.rfind("NetLiquidation:", 0) == 0 && !ends(k, ":BASE"); })) base = n->first.substr(n->first.find(':') + 1);
   ojson out = ojson::array();
   for (const auto& [k, label] : std::vector<std::pair<std::string, std::string>>{{"NetLiquidation", "Net liquidation"}, {"TotalCashValue", "Cash"},
-                                                                                 {"GrossPositionValue", "In positions"}, {"UnrealizedPnL", "Open profit"},
+                                                                                 {"GrossPositionValue", "In positions"}, {"UnrealizedPnL", "Position profit"},
                                                                                  {"RealizedPnL", "Realised today"}, {"BuyingPower", "Buying power"}}) {
     const bool profit = k.find("PnL") != std::string::npos;
     const auto* hit = profit ? find([&](const std::string& x) { return x == "$LEDGER-" + k + ":BASE"; }) : nullptr;

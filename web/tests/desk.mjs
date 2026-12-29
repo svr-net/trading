@@ -31,7 +31,7 @@ const files = {
   // as the bridge gives them: the account's tiles, each market's day at a glance and its held rows worked out in C++
   'bridge/cloud/account.json': JSON.stringify({ at: now, account: { 'NetLiquidation:GBP': '10234.5' },
     tiles: [{ label: 'Net liquidation', value: 10234.5, currency: 'GBP', profit: false }, { label: 'Cash', value: 6000, currency: 'GBP', profit: false },
-      { label: 'Open profit', value: 15.25, currency: 'GBP', profit: true }],
+      { label: 'Position profit', value: 15.25, currency: 'GBP', profit: true }],
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, checks: { day: today, count: 42, last: now, ok: true, every: 5, searched: 412, fault: '' },
     sessions: [{ day: today, opens: new Date(Date.now() - 3600e3).toISOString(), closes: new Date(Date.now() + 7200e3).toISOString() }],
@@ -119,7 +119,7 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.click('#markets button[data-m="UK"]');
 });
 await step('the account and positions from bridge/cloud/account.json', async () => {
-  await page.waitForFunction(() => /Current position profit\+15\.25GBPAAA \+15\.00 GBP/.test(document.getElementById('account').textContent) && /10,234\.50/.test(document.getElementById('account').textContent) && /15\.25GBP/.test(document.getElementById('account').textContent.replace(/\s/g, '')) && /AAA/.test(document.getElementById('positions').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /Position profit\+15\.25GBP$/.test(document.getElementById('account').textContent) && /10,234\.50/.test(document.getElementById('account').textContent) && /15\.25GBP/.test(document.getElementById('account').textContent.replace(/\s/g, '')) && /AAA/.test(document.getElementById('positions').textContent), null, { timeout: 15000 });
 });
 await step('Today from bridge/cloud/UK/state.json', async () => {
   await page.waitForFunction(() => /bought, held/.test(document.getElementById('today').textContent), null, { timeout: 15000 });

@@ -125,12 +125,10 @@ function renderMarkets() {
 
 // ---- the account
 function renderAccount() {
-  // the tiles as the bridge worked them out from IBKR's account values (its /portfolio: tiles); the open profit's with
-  // each position's own under it
+  // the tiles as the bridge worked them out from IBKR's account values (its /portfolio: tiles)
   $('account').replaceChildren(...(state.portfolio?.tiles || []).map((x) => {
-    const t = el('div', null, 'tile'), open = x.label === 'Open profit';
-    t.append(el('span', open ? 'Current position profit' : x.label, 'k'), el('span', x.profit ? signed(x.value) : num(x.value), `v ${x.profit ? tone(x.value) : ''}`), el('span', x.currency || '', 's'));
-    if (open) t.append(...(state.portfolio.positions || []).map((p) => el('span', `${p.symbol} ${signed(p.unrealized)} ${p.currency}`, `s ${tone(p.unrealized)}`)));
+    const t = el('div', null, 'tile');
+    t.append(el('span', x.label, 'k'), el('span', x.profit ? signed(x.value) : num(x.value), `v ${x.profit ? tone(x.value) : ''}`), el('span', x.currency || '', 's'));
     return t;
   }));
 }
