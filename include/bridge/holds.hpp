@@ -806,7 +806,7 @@ class Holds {
       if (!held_.count(sym) || !has(pos, "near")) continue;
       ojson& n = pos["near"];
       if (str(n, "day") != today_) n["top"] = std::max(num(n, "top"), num(n, "high")), n["high"] = 0.0, n["day"] = today_;
-      for (const auto& b : ib_.todayBars(held_[sym].share, 5)) n["high"] = std::max(num(n, "high"), b[1]);
+      for (const auto& b : ib_.todayBars(held_[sym].share, 5, today_)) n["high"] = std::max(num(n, "high"), b[1]);
       pos["bracketStop"] = near::Limits{num(n, "stop"), num(n, "take"), isTrue(n, "trail")}.stopAt(num(pos, "entry"), num(n, "top"), num(n, "vol"));
     }
   }
@@ -914,7 +914,7 @@ class Holds {
         const Share c0 = shareOf(found[k - nCore].first, market_);
         if (!c0.valid() || !(shares[k] = ib_.qualify(c0)).valid()) return;
       }
-      got[k] = ib_.todayBars(shares[k], 5);
+      got[k] = ib_.todayBars(shares[k], 5, today_);
       if (k >= nCore) before[k] = ib_.lastClose(shares[k]);
     });
     std::size_t discovered = 0;
@@ -1116,7 +1116,7 @@ class Holds {
         const double pct = st_.contains("stopPct") && st_["stopPct"].is_number() ? st_["stopPct"].get<double>() : kStopPct;
         const double entry = has(pos, "entry") && num(pos, "entry") > 0 ? num(pos, "entry") : p.avgCost;
         sl = entry * (1 - pct);
-        const auto bars = ib_.todayBars(p.share, 5);
+        const auto bars = ib_.todayBars(p.share, 5, today_);
         const double now = bars.empty() ? 0.0 : bars.back()[3];
         if (now > 0 && now <= sl) sl = now * (1 - pct);  // already under it: the same distance under the price now
         if (!(sl > 0)) continue;
@@ -1196,7 +1196,7 @@ class Holds {
       if (has(plan, "bracketTake") && num(plan, "bracketTake") > 0) takeAt = num(plan, "bracketTake");
       const double entry = v[1] / v[0];
       double sl = entry * (1 - pct);
-      const auto bars = ib_.todayBars(shares[sym], 5);
+      const auto bars = ib_.todayBars(shares[sym], 5, today_);
       const double now = bars.empty() ? 0.0 : bars.back()[3];
       const bool lower = now > 0 && now <= sl;
       if (lower) sl = now * (1 - pct);

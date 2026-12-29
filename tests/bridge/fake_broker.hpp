@@ -159,7 +159,7 @@ class FakeBroker : public Broker {
   std::vector<int> barsAsked;
   std::vector<std::array<double, 3>> modified;
   bool modifyRefused = false;  // an order this connection cannot change (IBKR: placed under another client id)
-  std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes) override {
+  std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes, const std::string&) override {
     barsAsked.push_back(minutes);
     const auto& m = minutes == 1 ? bars1 : bars5;
     const auto it = m.find(s.symbol);

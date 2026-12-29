@@ -140,8 +140,9 @@ class Broker {
   // Places the order (its id set here) and returns its id.
   virtual int place(const Share& s, const NewOrder& o) = 0;
   virtual void cancel(int orderId) = 0;
-  // The share's finished bars of today of `minutes` (1 or 5: open, high, low, close), oldest first; none by default.
-  virtual std::vector<std::array<double, 4>> todayBars(const Share&, int /*minutes*/) { return {}; }
+  // The share's finished bars of `day` (yyyy-mm-dd, the market's today) of `minutes` (1 or 5: open, high, low, close),
+  // oldest first; none by default, and none while IBKR's newest are an earlier day's.
+  virtual std::vector<std::array<double, 4>> todayBars(const Share&, int /*minutes*/, const std::string& /*day*/) { return {}; }
   // The session before today's last close, as the share's last todayBars read it (asks IBKR nothing); NaN: not read.
   virtual double lastClose(const Share&) { return NAN; }
   // Many shares' quotes at once (delayed allowed), each its fields by name (open, last, close, bid, ask ...; empty: no

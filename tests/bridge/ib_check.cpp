@@ -82,6 +82,16 @@ int main() {
   check(Ib::hhmmUtc("20261123-14:30:00") == "14:30", Ib::hhmmUtc("20261123-14:30:00"));
   check(Ib::hhmmUtc("") == "", "empty");
   std::cout << "hhmmUtc: IBKR's execution times as hh:mm UTC; OK\n";
+  {  // the delayed bars of a market's first minutes: the session before's, never today's
+    const auto bar = [](const char* t, double c) { return bridge::Bar{t, c, c, c, c, 1}; };
+    std::vector<bridge::Bar> all{bar("20261224 12:55:00 US/Eastern", 1), bar("20261228 15:50:00 US/Eastern", 2), bar("20261228 15:55:00 US/Eastern", 3)};
+    const auto stale = Ib::dayBars(all, "2026-12-29");
+    check(stale.bars.empty() && stale.prevClose == 3, "yesterday's bars taken as today's");
+    all.push_back(bar("20261229 09:30:00 US/Eastern", 4)), all.push_back(bar("20261229 09:35:00 US/Eastern", 5));
+    const auto now = Ib::dayBars(all, "2026-12-29");
+    check(now.bars.size() == 1 && now.bars[0][3] == 4 && now.prevClose == 3 && Ib::dayBars({}, "2026-12-29").bars.empty(), "today's finished bars, the close before them");
+    std::cout << "dayBars: today's finished bars alone, none while IBKR's newest are yesterday's; OK\n";
+  }
   const auto t0 = std::chrono::steady_clock::now();
   bool refused = false;
   try {
@@ -109,11 +119,11 @@ int main() {
     const long long into = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() % 300;
     if (into > 240) std::this_thread::sleep_for(std::chrono::seconds(301 - into));
     const auto a0 = std::chrono::steady_clock::now();
-    const auto b1 = ib->todayBars(bridge::Share{101, "AAA", "SMART", "LSE", "GBP"}, 5);
+    const auto b1 = ib->todayBars(bridge::Share{101, "AAA", "SMART", "LSE", "GBP"}, 5, "2026-12-29");
     const double first = std::chrono::duration<double>(std::chrono::steady_clock::now() - a0).count();
     const auto a1 = std::chrono::steady_clock::now();
-    const auto b2 = ib->todayBars(bridge::Share{102, "BBB", "SMART", "LSE", "GBP"}, 5);
-    const auto b3 = ib->todayBars(bridge::Share{103, "CCC", "SMART", "LSE", "GBP"}, 5);
+    const auto b2 = ib->todayBars(bridge::Share{102, "BBB", "SMART", "LSE", "GBP"}, 5, "2026-12-29");
+    const auto b3 = ib->todayBars(bridge::Share{103, "CCC", "SMART", "LSE", "GBP"}, 5, "2026-12-29");
     const double rest = std::chrono::duration<double>(std::chrono::steady_clock::now() - a1).count();
     check(b1.empty() && b2.empty() && b3.empty() && first >= 29 && rest < 2,
           "unanswered bars: the first waited " + std::to_string(first) + " s, the next two " + std::to_string(rest) + " s");
