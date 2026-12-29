@@ -417,7 +417,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
                     {"left", val(p, "days") > 0 ? ojson(std::max(1LL, days - closes)) : ojson()}, {"even", fin(entry + 2 * paid)}});
   }
   return {{"market", market}, {"date", today}, {"at", isoNow()}, {"shares", shares},
-          {"day", {{"pnl", dayPnl}, {"currency", cur}, {"bought", bought}, {"held", heldN}}}, {"held", held}};
+          {"day", {{"pnl", dayPnl}, {"currency", cur}, {"bought", bought}, {"held", heldN}}}, {"held", held}, {"charge", lastCharge(market)}};
 }
 
 // The account's tiles as the desk shows them, from IBKR's account values: the profits IBKR's ledger totals in the base

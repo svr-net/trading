@@ -33,6 +33,7 @@ const files = {
     tiles: [{ label: 'Net liquidation', value: 10234.5, currency: 'GBP', profit: false }, { label: 'Cash', value: 6000, currency: 'GBP', profit: false },
       { label: 'Position profit', value: 15.25, currency: 'GBP', profit: true }],
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
+  'bridge/cloud/EU/state.json': JSON.stringify({ market: 'EU', date: today, shares: [], held: [], charge: 4 }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, checks: { day: today, count: 42, last: now, ok: true, every: 5, searched: 412, fault: '' },
     sessions: [{ day: today, opens: new Date(Date.now() - 3600e3).toISOString(), closes: new Date(Date.now() + 7200e3).toISOString() }],
     shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }],
@@ -59,7 +60,7 @@ const data = {
   // the UK's next session: a placed order (the page's tests do not hang on the day's real orders, which can be none)
   '/data/uk.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 20000, trades: 2, amount: 10000, share: 0.5, currency: 'GBP' },
     orders: [{ ...order('AAA', true, 10000), rank: 1, of: 40, sigma: 0.02, fill: 0.3, ifFilled: 0.01, cost: 0.002, probs: { final: 0.2, take: 0.3, stop: 0.2 } }] }),
-  '/data/eu.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 100, trades: 2, amount: 50, share: 0.35, currency: 'EUR' },
+  '/data/eu.json': JSON.stringify({ asOf: '2026-12-11', near: { order: 1190, commission: 1.37, bought: 280, after: 0.0032 }, budget: { total: 100, trades: 2, amount: 50, share: 0.35, currency: 'EUR' },
     orders: [order('EEA', true, 60), order('EEB', false, 50), order('EEC', true, 30)] }),
   // APAC's own scan gave it no money (its orders kept apart), the newest split (its own, the only one) 20%: placed
   '/data/apac.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 2, amount: 0, share: 0, full: 10000, currency: 'AUD', at: '2026-12-13T22:00:00Z', split: { APAC: 0.2, UK: 0.5, US: 2.4e-129 } },
@@ -115,7 +116,7 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /no money for this market/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="EU"]');
   await page.waitForFunction(() => { const t = document.getElementById('next').textContent;
-    return /placed near the open · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
+    return /placed near the open · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up.*no buys while IBKR charges 4\.00 EUR an order.*280 trades, .0\.12% each/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
   await page.click('#markets button[data-m="UK"]');
 });
 await step('the account and positions from bridge/cloud/account.json', async () => {
