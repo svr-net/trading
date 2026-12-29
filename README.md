@@ -36,10 +36,9 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   share's own replayed days forecast alone ran the wrong way: in APAC's 14 years their best fifth of orders made
   −0.11% each after costs, the worst +0.02%, the best of a share's days being the most volatile shares' luck. Every
   run reports its orders' forecasts against what they made (`its forecasts:`).
-- **Each market's own settings (`live.learn` in `config/markets.json`):** the settings a market lists (buying during the
-  day or only 5 minutes after the open, `dayentry`; the order size its trades are learnt at, `learnsize`; how much of each
-  order's round trip the simulation charges, `mccost`) are learnt per market: every combination is run and replayed at
-  each scan and chosen walk-forward on the market's own replayed record, each day the one whose year before was best,
+- **Each market's own settings (`live.learn` in `config/markets.json`):** the settings a market lists (the order size its
+  trades are learnt at, `learnsize`; how much of each order's round trip the simulation charges, `mccost`) are learnt per
+  market: every combination is run and replayed at each scan and chosen walk-forward on the market's own replayed record, each day the one whose year before was best,
   so they move with its results. The chosen record starts at its first choice (60 days in), with no stand-in setting's
   days before it. Every market's buys fill, as they go in, at
   most 20% of their first 5-minute bar (`entrypart`, not learnt: the yardstick every combination is judged by).
@@ -55,10 +54,8 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   check's time of day: every candidate's past sessions split after as many 5-minute bars as today has (the price then,
   the rest of the session its first held one; `--split`, from the 5-minute store), so a buy is learnt as bought now
   and works during the session (fills as IBKR and the replay give them: whole when the next bar opens at or under
-  its limit). A market whose learnt setting buys only as its orders go in (`dayentry` 0: the UK's, its checks' buys
-  about nothing after costs in the replayed year) buys nothing at its checks and discovers nothing; its checks still
-  learn every position's bracket from their minute. Its answer is the book now: a position it keeps gets its newly
-  learnt bracket (its take-profit never under the price paid and its costs), one it drops is sold, a share it holds that
+  its limit). Every market's checks look for new buys. Its answer is the book now: a position it keeps gets its newly learnt
+  bracket (its take-profit never under the price paid and its costs), one it drops is sold, a share it holds that
   is not bought yet is bought at its new limit with its bracket while a slot is free. The evening scan leaves everything
   it needs in the store (`learn-cache/<MARKET>/rescan`).
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
@@ -110,8 +107,7 @@ Prices are never published, only results.
 
 `.github/workflows/uk-portfolio.yml` runs on weekday evenings. It updates the data, runs each market's model
 (`apps/ofm_scan run`, which also sizes the book and splits the account's money over the markets by each one's own daily
-results: at least `account.paper_floor` each, more only on an edge still gaining, at most `account.market_cap`;
-the US weekly momentum and last half-hour books have shares of their own by the same rule, on their realised results),
+results: at least `account.paper_floor` each, more only on an edge still gaining, at most `account.market_cap`),
 publishes the results to the page (`ofm_scan track`, `index`), writes the orders to the private store for the
 bridge and emails the report (`ofm_scan mail`).
 

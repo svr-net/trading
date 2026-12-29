@@ -19,7 +19,6 @@ on:
       - 'tests/bridge/**'
       - 'include/bridge/**'
       - 'include/scan/opening.hpp'
-      - 'include/scan/late.hpp'
       - 'include/scan/lead.hpp'
       - 'include/scan/months.hpp'
       - 'src/bridge/**'

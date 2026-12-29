@@ -131,7 +131,7 @@ function renderAccount() {
   }));
 }
 // a position's row in its market's books (the bridge's held rows: the multi-day book's since, session, bracket and
-// protection; weekly momentum's and the last half-hour's, how each leaves), and its market
+// protection; weekly momentum's, how each leaves), and its market
 function heldOfPosition(r) {
   for (const m of marketOfPosition(r)) {
     const h = (heldOf(m) || []).find((x) => code(x.ticker) === code(r.symbol));

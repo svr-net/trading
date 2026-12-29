@@ -1,4 +1,5 @@
-// Weekly momentum, long only (scan/momentum.hpp has the ranking): the bridge's part. The evening's scan ranks every US
+// Weekly momentum, long only: the bridge's part. Stopped on 29 Dec 2026 (no ranking is written and it has no money, so
+// nothing more is bought); the last week's shares are guarded and sold as before. The evening's scan ranked every US
 // share by its gain from 126 to 21 sessions back (svr-net/eod orders/US-momentum.json); on the week's first session at
 // 10:00 New York (never at the open, nor in an auction) the bridge buys the top 10 at equal weights at market, holds
 // them through the week under their learnt take-profit and stop, and sells what is left in the closing auction of the

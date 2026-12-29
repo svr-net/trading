@@ -4,7 +4,7 @@
 // none is working); the week's result from the kept buys and the day's sales; a position left after the close sold at
 // the next open; a week whose result step was missed sold then too; the other steps' references never touching its
 // orders; the ranking's freshness; the calendar (holidays, the 13:00 closes, the week's first and last session) and
-// the schedule (the last half-hour off on an early-closing day and on a holiday).
+// the schedule (nothing on a holiday).
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -42,18 +42,18 @@ static std::map<std::string, std::vector<std::string>> walk(const std::string& d
   for (auto t = floor<seconds>(start); t < start + hours(24); t += seconds(30)) {
     w.now = t;
     for (const auto& s : sch::due("US", w)) {
-      if (s.rfind("mom-", 0) != 0 && s.rfind("late-", 0) != 0) continue;
+      if (s.rfind("mom-", 0) != 0) continue;
       starts[s].push_back(std::format("{:%H:%M}", floor<minutes>(zoned_time(z, t).get_local_time())));
       auto& a = w.attempts[s];
       a.count++, a.last = t;
-      if (s != "mom-cover" && s != "mom-fills" && s != "mom-guard" && s != "late-cover") w.done.insert(s);
+      if (s != "mom-cover" && s != "mom-fills" && s != "mom-guard") w.done.insert(s);
     }
   }
   return starts;
 }
 static sch::World worldOf(const std::string& day, bool momLeft = false, bool momHeld = false) {
   sch::World w;
-  w.momentum = true, w.late = true, w.momLeft = momLeft, w.momHeld = momHeld;
+  w.momentum = true, w.momLeft = momLeft, w.momHeld = momHeld;
   w.session = cal::session("US", day), w.closesAt = cal::earlyClose("US", day);
   w.weekFirst = cal::weekFirst("US", day) == day, w.weekLast = cal::weekLast("US", day) == day;
   return w;
@@ -403,7 +403,7 @@ int main() {
     const auto first = [&](const std::string& k) { return s[k].empty() ? std::string("-") : s[k].front(); };
     expect(first("mom-enter") == "10:00" && s["mom-enter"].size() == 1 && first("mom-fills") == "10:35" && s["mom-fills"].back() >= "19:45" && s["mom-fills"].back() <= "20:00",
            "Monday: bought at 10:00, once; the fills kept from 10:35 every 15 minutes, past the close to 20:00 (" + std::to_string(s["mom-fills"].size()) + ")");
-    expect(s["mom-cover"].empty() && s["mom-close"].empty() && s["mom-after"].empty() && first("late-enter") == "15:30", "Monday: no sale; the last half-hour as usual");
+    expect(s["mom-cover"].empty() && s["mom-close"].empty() && s["mom-after"].empty(), "Monday: no sale");
     s = walk("2026-12-23", worldOf("2026-12-23"));
     expect(s["mom-enter"].empty() && s["mom-cover"].empty() && s["mom-after"].empty() && s["mom-guard"].empty() && s["mom-fills"].empty(), "Wednesday, nothing held: nothing");
     s = walk("2026-12-23", worldOf("2026-12-23", false, true));
@@ -419,7 +419,6 @@ int main() {
     s = walk(thu, worldOf(thu));
     expect(first("mom-cover") == "12:31" && s["mom-cover"].back() <= "12:48" && first("mom-close") == "12:52" && first("mom-after") == "13:05",
            "Thursday 24 Dec (13:00 close, the week's last session): the closing-auction sales 12:31 to 12:48, at market 12:52, the result 13:05");
-    expect(s["late-enter"].empty() && s["late-cover"].empty() && s["late-after"].empty(), "an early-closing day: no last half-hour");
     s = walk("2026-12-25", worldOf("2026-12-25", true));
     int any = 0;
     for (const auto& [k, v] : s) any += int(v.size());

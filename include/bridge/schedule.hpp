@@ -17,16 +17,6 @@
 //   bars        IBKR's daily bars, 15 minutes to 6 hours after the report, in every market (Saturdays from AUTO_BARS as well,
 //               automatic markets)
 //   intraday    the day's 5-minute bars, 30 minutes to 6 hours after the report
-// The last half-hour (bridge/late.hpp; a market with "late" on, US at 15:30, AUTO_US_LATE):
-//   late-enter  its time to 10 minutes after (up to 3 tries, 2 minutes apart): the day's picks placed at market
-//   late-cover  1 to 18 minutes after it, every 2 minutes: the stops and take-profits, the closing-auction orders (NYSE
-//               takes them until 15:50)
-//   late-final  19 minutes after it (15:49): the stops and take-profits cancelled, the closing-auction orders matched
-//               to what is left, before the auction takes no cancel
-//   late-close  22 to 28 minutes after it: anything no closing-auction order closes, closed at market
-//   late-after  35 minutes to 4.5 hours after it: the day's result; anything still held noted for the next open
-//   late-left   from the next session's open to 5 minutes before its time: the last session's leftovers closed
-//   (only on a full session: none on a holiday or an early-closing day, bridge/calendar.hpp)
 // Weekly momentum (bridge/momentum.hpp; a market with "momentum" on, US at 10:00, AUTO_US_MOMENTUM; C: the day's close,
 // 13:00 on an early-closing day):
 //   mom-enter   the week's first session, its time to 30 minutes after (up to 3 tries, 5 minutes apart): the top names
@@ -113,8 +103,6 @@ struct World {
   bool weekends = false;                      // AUTO_WEEKENDS
   bool barsDaily = true, intradayOn = true;   // BARS_DAILY, INTRADAY
   std::string barsSaturday = "06:00";         // AUTO_BARS ("": none)
-  bool late = false;                          // the market trades the last half-hour (LATE_MARKETS)
-  bool lateLeft = false;                      // the last half-hour left a position from an earlier session
   bool session = true;                        // the market holds a session today (bridge/calendar.hpp)
   std::string closesAt;                       // today's close when early (hh:mm, the market's time); "" the usual
   bool momentum = false;                      // the market trades weekly momentum (MOMENTUM_MARKETS)
@@ -136,8 +124,6 @@ inline int earlyBy(const std::string& m, const World& w) {
 }
 // Weekly momentum's buying time in the market (hh:mm; "" none): US 10:00 (AUTO_US_MOMENTUM).
 inline std::string momentumAt(const std::string& m) { return m == "US" ? bridge::env("AUTO_US_MOMENTUM", "10:00") : bridge::env(("AUTO_" + m + "_MOMENTUM").c_str(), ""); }
-// The last half-hour's time in the market (hh:mm; "" none): US 15:30 (AUTO_US_LATE).
-inline std::string lateAt(const std::string& m) { return m == "US" ? bridge::env("AUTO_US_LATE", "15:30") : bridge::env(("AUTO_" + m + "_LATE").c_str(), ""); }
 
 // May the step be tried now: at most `most` times a day (0: no limit), `everyMin` minutes apart.
 inline bool mayTry(const World& w, const std::string& step, double everyMin, int most) {
@@ -206,25 +192,6 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
       mayTry(w, "hold-protect", 5, 0))
     out.push_back("hold-protect");
   if (up && between(close(30), close(240)) && !isDone("flat") && mayTry(w, "flat", 10, 0)) out.push_back("flat");
-  const std::string L = w.late ? lateAt(m) : "";
-  if (!L.empty() && up) {
-    const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute);
-    const auto lateRunning = [&] { return running("late-enter") || running("late-cover") || running("late-final") || running("late-close") || running("late-left"); };
-    // tried at all (done, or a try that failed after placing some): its positions always covered and closed
-    const auto le = w.attempts.find("late-enter");
-    const bool entered = isDone("late-enter") || (le != w.attempts.end() && le->second.count > 0);
-    const bool full = w.closesAt.empty();  // an early-closing day: no last half-hour (its time is after the close)
-    const auto leftEnd = full ? at(m, L, w.now, -5) : at(m, w.closesAt, w.now, -30);
-    if (w.lateLeft && between(at(m, opens, w.now, 1), leftEnd) && !isDone("late-left") && !lateRunning() && mayTry(w, "late-left", 10, 0)) out.push_back("late-left");
-    if (full && between(at(m, L, w.now), at(m, L, w.now, 10)) && !isDone("late-enter") && !lateRunning() && w.buysOn && mayTry(w, "late-enter", 2, 3)) out.push_back("late-enter");
-    if (full && entered && between(at(m, L, w.now, 1), at(m, L, w.now, 18)) && !lateRunning() && mayTry(w, "late-cover", 2, 0)) out.push_back("late-cover");
-    if (full && entered && between(at(m, L, w.now, 19), at(m, L, w.now, 20)) && !isDone("late-final") && !lateRunning() && mayTry(w, "late-final", 1, 3))
-      out.push_back("late-final");
-    if (full && entered && between(at(m, L, w.now, 22), at(m, L, w.now, 28)) && !isDone("late-close") && !lateRunning() && mayTry(w, "late-close", 1, 3))
-      out.push_back("late-close");
-    if (full && between(at(m, L, w.now, 35), at(m, L, w.now, 270)) && !isDone("late-after") && !lateRunning() && mayTry(w, "late-after", 10, 0))
-      out.push_back("late-after");
-  }
   const std::string M = w.momentum ? momentumAt(m) : "";
   if (!M.empty() && up) {
     const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute), C = w.closesAt.empty() ? usualClose(m) : w.closesAt;

@@ -15,7 +15,7 @@
 // A market's desk keeps its exchange's days (US NYSE, UK LSE, EU Euronext, APAC ASX, INDEX Xetra); a share listed on
 // another exchange than its market's (EU's Frankfurt shares, APAC's Singapore ones) trades on a day only when its own
 // exchange is open through the market's close (shareOpen). Weekly momentum (bridge/momentum.hpp) buys on a week's
-// first session and sells at its last session's close; the last half-hour (bridge/late.hpp) trades only on full sessions.
+// first session and sells at its last session's close.
 #pragma once
 
 #include <chrono>

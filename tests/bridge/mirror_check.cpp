@@ -23,7 +23,7 @@ static void put(const fs::path& p, const std::string& s) {
 int main() {
   using bridge::Mirror;
   const std::string today = "2026-11-29";
-  check(Mirror::kept("history.jsonl", today) && Mirror::kept("fills.json", today) && Mirror::kept("buys-on", today) && Mirror::kept("buys-off-markets", today) && Mirror::kept("holds-UK.json", today) && Mirror::kept("momentum-US.json", today) && Mirror::kept("late-US.json", today) && Mirror::kept("model-UK-2026-11-27", today), "kept kinds");
+  check(Mirror::kept("history.jsonl", today) && Mirror::kept("fills.json", today) && Mirror::kept("buys-on", today) && Mirror::kept("buys-off-markets", today) && Mirror::kept("holds-UK.json", today) && Mirror::kept("momentum-US.json", today) && Mirror::kept("model-UK-2026-11-27", today), "kept kinds");
   check(Mirror::kept("state/2026-11-22/UK-open", today) && Mirror::kept("state/2026-11-22/US-log", today) && !Mirror::kept("state/2026-11-21/US-log", today) && !Mirror::kept("state/2026-11-21/UK-open", today) && !Mirror::kept("state/x/UK", today), "state marks and the markets' day logs of 7 days");
   check(!Mirror::kept("ibkr-UK.csv", today) && !Mirror::kept("sub/holds-UK.json", today) && !Mirror::kept("momentum-US.csv", today) && !Mirror::kept("UK.json", today), "not the state");
 
@@ -129,12 +129,13 @@ int main() {
   const auto ls = bridge::book::latestSplit();
   check(ls.size() == 2 && ls.at("UK") == 0.7 && ls.at("EU") == 0.3, "the newest scan's split read from the books");
   // a book beside a market's own: its money its own share of the newest split; none there, none
-  put(root / "UK.json", R"({"budget":{"share":0.05,"full":40000,"at":"2026-12-26T22:00:00Z","split":{"UK":0.05,"UK-late":0.1}}})");
-  put(root / "UK-late.json", R"({"names":2})");
+  put(root / "UK.json", R"({"budget":{"share":0.05,"full":40000,"at":"2026-12-26T22:00:00Z","split":{"UK":0.05,"UK-momentum":0.1}}})");
   put(root / "UK-momentum.json", R"({"names":5,"money":25000})");
-  ::setenv("ORDERS_FILE_UK-late", (root / "UK-late.json").c_str(), 1), ::setenv("ORDERS_FILE_UK-momentum", (root / "UK-momentum.json").c_str(), 1);
-  check(bridge::book::beside("UK", "late")["money"] == 4000.0 && bridge::book::beside("UK", "momentum")["money"] == 0.0, "a book beside a market's: its money its share of the newest split");
-  for (const char* m : {"ORDERS_FILE_EU", "ORDERS_FILE_US", "ORDERS_FILE_APAC", "ORDERS_FILE_INDEX", "ORDERS_FILE_UK-late", "ORDERS_FILE_UK-momentum"}) ::unsetenv(m);
+  ::setenv("ORDERS_FILE_UK-momentum", (root / "UK-momentum.json").c_str(), 1);
+  const double given = bridge::book::beside("UK", "momentum")["money"];
+  put(root / "UK.json", R"({"budget":{"share":0.05,"full":40000,"at":"2026-12-26T23:00:00Z","split":{"UK":0.05}}})");
+  check(given == 4000.0 && bridge::book::beside("UK", "momentum")["money"] == 0.0, "a book beside a market's: its money its share of the newest split");
+  for (const char* m : {"ORDERS_FILE_EU", "ORDERS_FILE_US", "ORDERS_FILE_APAC", "ORDERS_FILE_INDEX", "ORDERS_FILE_UK-momentum"}) ::unsetenv(m);
   fs::remove_all(root);
   std::cout << "mirror: the state's files, a snapshot restored only inside the folder, data files into the store, a reset archived in the store first; book: history by day and market, share counts, the markets together never over the account; OK\n";
 }

@@ -906,7 +906,7 @@ static std::string discoveryCheck() {
   return out;
 }
 
-// The bridge's other books' shares (weekly momentum's, the last half-hour's): never this book's (21 Dec: momentum's U,
+// The bridge's other books' shares (weekly momentum's): never this book's (21 Dec: momentum's U,
 // GMAB and MANH, on the book's watch list, recorded as its own from its plans, given its stops, U offered for sale).
 static std::string otherBooks() {
   at("Europe/London", 10, 0);

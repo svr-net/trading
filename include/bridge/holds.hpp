@@ -303,7 +303,7 @@ class Holds {
   // shares the checks discover beyond the day's plans.
   using Universe = std::function<std::map<std::string, double>()>;
   void setUniverse(Universe u) { universe_ = std::move(u); }
-  // The shares the bridge's other books hold (weekly momentum's, the last half-hour's): never this book's, held,
+  // The shares the bridge's other books hold (weekly momentum's): never this book's, held,
   // planned or bought (21 Dec: momentum's U, GMAB and MANH, on this book's watch list, recorded as its own from its
   // plans and given its stops, U offered for sale).
   void setOthers(std::set<std::string> s) { others_ = std::move(s); }

@@ -202,15 +202,15 @@ static std::string state() {
     bt.fill(bt.trades.back().get(), 4, 80);
     bt.fill(buy(bt, "DDD", 5, "ofm-UKM-2026-11-09"), 5, 98);
     bt.shorts = true;
-    bt.place(share("BBB"), NewOrder::of("SELL", "MKT", 3, 0, 0, "ofm-UKL-" + TODAY, "DAY"));  // the last half-hour's short sale, at 121 (120 now: a gain)
+    bt.place(share("BBB"), NewOrder::of("SELL", "MKT", 3, 0, 0, "ofm-UKSL-" + TODAY, "DAY"));  // sold though none is held: short, at 121 (120 now: a gain)
     bt.fill(bt.trades.back().get(), 3, 121);
     const ojson others = {{"CCC", {{"since", TODAY}, {"days", 4}, {"closes", 1}, {"qty", 10}, {"entry", 79}, {"exit", "weekly momentum: sold at the close of 2026-12-24"}}},
                           {"DDD", {{"since", "2026-11-09"}, {"qty", 5}, {"exit", "weekly momentum, left from 2026-11-09: sold at market"}}},
-                          {"BBB", {{"since", TODAY}, {"days", 1}, {"closes", 0}, {"exit", "last half-hour, short: bought back in today's closing auction"}}}};
+                          {"BBB", {{"since", TODAY}, {"days", 1}, {"closes", 0}, {"exit", "short: bought back today"}}}};
     const ojson so = bridge::steps::state(bt, "UK", "EEE", TODAY, today, others);
     ojson ho = ojson::object();
     for (const auto& r : so["held"]) ho[r["ticker"].get<std::string>()] = r;
-    check(ho.size() == 4 && ho["EEE"]["stop"] == 46 && ho["BBB"]["qty"] == -3 && ho["BBB"]["ret"].get<double>() > 0 && ho["BBB"]["status"] == "last half-hour, short: bought back in today's closing auction" && ho["CCC"]["status"] == "weekly momentum: sold at the close of 2026-12-24" && ho["CCC"]["protected"] == true &&
+    check(ho.size() == 4 && ho["EEE"]["stop"] == 46 && ho["BBB"]["qty"] == -3 && ho["BBB"]["ret"].get<double>() > 0 && ho["BBB"]["status"] == "short: bought back today" && ho["CCC"]["status"] == "weekly momentum: sold at the close of 2026-12-24" && ho["CCC"]["protected"] == true &&
               ho["CCC"]["session"] == "2 of 4" && ho["CCC"]["entry"] == 79 && ho["CCC"]["qty"] == 6 && ho["CCC"]["stop"].is_null() && ho["DDD"]["session"].is_null() &&
               ho["DDD"]["status"] == "weekly momentum, left from 2026-11-09: sold at market" && ho["DDD"]["since"] == "2026-11-09",
           "the other books' shares held beside the hold book's (no more than IBKR holds, a short sale too), each said how it leaves: " + ho.dump());
