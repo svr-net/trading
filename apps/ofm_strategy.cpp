@@ -59,11 +59,11 @@
 #include <unistd.h>
 
 #include "strategy/backend.hpp"
+#include "strategy/costs.hpp"
 #include "strategy/kernels.hpp"
 #include "strategy/groups.hpp"
 #include "strategy/montecarlo.hpp"
 #include "strategy/neural.hpp"
-#include "strategy/spreads.hpp"
 #include "strategy/strategy.hpp"
 
 using strat::kNaN;
@@ -362,62 +362,6 @@ void writeSynthetic(const std::string& path, unsigned seed) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// The broker's costs (IBKR), applied only to the final orders.
-
-struct Costs {
-  std::string market;
-  bool tiered = false;
-  std::set<std::string> stampFree;
-  std::map<std::string, std::vector<double>> venue;  // amount, rate, minimum, fee, tax on buying, tax both sides, tax on buying held
-  std::map<std::string, double> spread;  // each share's quoted spread measured at IBKR (its median over the session, a fraction)
-  double spreadOther = 0;                // a share not measured: the measured shares' median
-
-  const std::vector<double>* venueOf(const std::string& t) const {
-    const auto k = t.find(':');
-    if (k == std::string::npos) return nullptr;
-    const auto v = venue.find(t.substr(0, k));
-    return v == venue.end() ? nullptr : &v->second;
-  }
-  double commission(double value, const std::string& t, double price) const {
-    if (!(value > 0)) return 0;
-    if (market == "US") {
-      const double sh = price > 0 ? std::max(1.0, std::floor(value / price)) : 1.0;
-      return tiered ? std::max(0.35, 0.0035 * sh) + 0.0005 * sh : std::min(0.01 * value, std::max(1.0, 0.005 * sh));
-    }
-    // fixed pricing as the account's fills charge it (8-16 Dec 2026): GBP 4 an order in London (every order, GBP 843 to
-    // 3,747); 0.1% above GBP 4,000 as in the euro area's exchanges, where the fills charged 0.1%, at least EUR 4 (not yet
-    // seen on a London order that large)
-    if (market == "UK") return tiered ? std::max(1.0, 0.0005 * value) + std::max(0.10, 0.000045 * value) + 0.06 : std::max(4.0, 0.001 * value);
-    const auto* v = venueOf(t);
-    if (!v) return std::max(4.0, 0.001 * value);
-    // tiered pricing in the euro area's exchanges (IBKR: 0.05% of the value at the lowest monthly tier, at least EUR 1.25
-    // an order, instead of fixed pricing's 0.1%, at least EUR 4: the table's rate is the fixed one, so not that), plus
-    // about 0.01% for the exchange's and clearing fees fixed pricing includes; elsewhere (Oslo, ASX, SGX) the table's
-    // fixed rates are kept
-    if (tiered && euro(t)) return std::max(1.25, 0.0005 * value) + ((*v)[3] + (*v)[5] + 0.0001) * value;
-    return std::max((*v)[2], (*v)[1] * value) + ((*v)[3] + (*v)[5]) * value;
-  }
-  static bool euro(const std::string& t) {
-    const std::string ex = t.substr(0, t.find(':'));
-    return ex == "PAR" || ex == "AMS" || ex == "BRU" || ex == "LIS" || ex == "MSE" || ex == "FRA";
-  }
-  double buyTax(const std::string& t) const {
-    if (market == "UK") return stampFree.count(t) ? 0.0 : 0.005;
-    if (market == "US") return 0.0;
-    const auto* v = venueOf(t);
-    return v ? (*v)[6] : 0.0;
-  }
-  double saleFees(double value, double price) const {
-    if (market != "US" || !(value > 0)) return 0;
-    return 0.0000278 * value + std::min(8.30, 0.000166 * (price > 0 ? std::floor(value / price) : 0.0));
-  }
-  // The round trip as a share of the order's value; price in the currency (not pence).
-  double roundTrip(double value, const std::string& t, double price) const {
-    // the spread crossed once over the round trip (half buying at the ask, half selling at the bid)
-    const auto sp = spread.find(t);
-    return value > 0 ? (2 * commission(value, t, price) + saleFees(value, price)) / value + buyTax(t) + (sp != spread.end() ? sp->second : spreadOther) : 0.0;
-  }
-};
 
 // ---------------------------------------------------------------------------------------------------------
 
@@ -739,35 +683,9 @@ int main(int argc, char** argv) {
     std::printf("strategy: the rescan learnt from the check's minute: %zu past sessions of the candidates split there\n", nSplit);
   }
 
-  Costs costs;
-  costs.market = M, costs.tiered = o.tiered;
-  if (!o.stampFree.empty()) {
-    std::ifstream f(o.stampFree);
-    for (std::string l; std::getline(f, l);) {
-      const auto c = l.find_first_of(", \t\r");
-      if (!l.empty() && l[0] != '#') costs.stampFree.insert(l.substr(0, c));
-    }
-  }
-  if (!o.spreads.empty()) {  // --spreads DIR: the store's spreads/<MARKET>/<yyyy-mm>.csv
-    const auto sp = spreads::read(o.spreads);
-    for (const auto& [t, v] : sp.of) costs.spread[t] = v;
-    if (sp.other > 0) costs.spreadOther = sp.other;
-    std::printf("strategy: the quoted spreads of %zu shares measured at IBKR (the others at their median, %.3f%%), in every round trip\n", sp.of.size(), 100 * costs.spreadOther);
-  }
-  if (!o.venues.empty()) {
-    std::ifstream f(o.venues);
-    for (std::string l; std::getline(f, l);) {
-      if (l.empty() || l[0] == '#') continue;
-      std::istringstream s(l);
-      std::string ex;
-      s >> ex;
-      std::vector<double> v;
-      for (double x; s >> x;) v.push_back(x);
-      if (v.size() < 6) continue;
-      if (v.size() < 7) v.push_back(v[4]);
-      costs.venue[ex] = v;
-    }
-  }
+  const Costs costs = Costs::read(M, o.tiered, o.stampFree, o.spreads, o.venues);
+  if (!o.spreads.empty())
+    std::printf("strategy: the quoted spreads of %zu shares measured at IBKR (the others at their median, %.3f%%), in every round trip\n", costs.spread.size(), 100 * costs.spreadOther);
 
   // ------------------------------------------------------------------ the walk-forward backtest, before costs
   // after the warm-up, counted from the first session with entries: the trades are learnt on `tradewindow` of them
