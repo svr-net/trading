@@ -850,6 +850,7 @@ class Bridge {
     });
     const bool over = !live(m);
     if (d.ok && !got.is_null()) {
+      got["buys"] = marketBuys(m);
       const auto next = bridge::calendar::upcoming(m, today(m), 1);
       chance::add(got, !next.empty() && clockNow() >= next[0].opens && clockNow() < next[0].closes, [&](const std::string& code) { return sessionsOf(m, code); });
     }
