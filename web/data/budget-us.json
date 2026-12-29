@@ -2,13 +2,13 @@
  "market": "US",
  "date": "2026-12-29",
  "score": 0.0,
- "share": 0.050000001777874725,
+ "share": 0.05,
  "allocation": {
   "APAC": 0.05,
   "EU": 0.05,
   "INDEX": 0.05,
   "UK": 0.05,
-  "US": 0.050000001777874725
+  "US": 0.05
  },
  "record": {
   "2025-12-31": 0.0,
@@ -262,13 +262,13 @@
   "2026-12-28": 0.0,
   "2026-12-29": 0.0
  },
- "total": 2592.7311935910216,
+ "total": 2592.73305995,
  "currency": "USD",
  "slots": [
   1
  ],
  "next": 1,
- "amount": 2592.7311935910216,
+ "amount": 2592.73305995,
  "chosen": {
   "groups=4,halflife=480,hold=2,learnsize=4096,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=250": 496,
   "groups=4,halflife=480,hold=2,learnsize=4096,mccost=0,mcesl=0.1,mcwindow=375,recovery=1,tradewindow=250": 0,
