@@ -1,0 +1,33 @@
+# The live desk's health, every hour of the trading week (ofm_scan live, include/scan/live.hpp): red, with GitHub's email,
+# when an open market's 5-minute checks stop or search no new share and, once a day, when a market's real trades lose
+# money. CI's tests cannot see either: on 29 Dec 2026 a setting had kept every market's checks from searching, with every test green.
+name: Live check
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '50 0-20,22,23 * * 0-5'
+    - cron: '50 21 * * 1-5'   # after New York's report: the real trades judged too, once a day
+permissions:
+  contents: read
+  packages: write   # the tools' image, kept in GitHub's registry
+concurrency:
+  group: live-check
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/ofm-tools
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: The desk's files (svr-net/eod, bridge/ only)
+        env:
+          EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" store
+          git -C store sparse-checkout set bridge
+      - name: The checks, the search and the real trades
+        run: |
+          set -o pipefail
+          ofm ofm_scan live store ${{ github.event.schedule != '50 0-20,22,23 * * 0-5' && '--results' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"

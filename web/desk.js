@@ -165,7 +165,7 @@ function lastCheck() {
   let best = null;
   for (const m of MARKETS) {
     const ck = state.trades[m]?.checks;
-    if (ck?.last && (!best || ck.last > best.at)) best = { at: ck.last, market: m, step: 'check', ok: ck.ok !== false, summary: ck.acted || 'OK' };
+    if (ck?.last && (!best || ck.last > best.at)) best = { at: ck.last, market: m, step: 'check', ok: ck.ok !== false && !ck.fault, summary: ck.fault || ck.acted || 'OK' };
   }
   return best;
 }
@@ -185,7 +185,8 @@ function renderMarket() {
   const t = state.trades[m];
   // the 5-minute checks today (the bridge's count, the last one and its interval)
   const ck = t?.checks;
-  const checks = ck && ck.count ? `checks: ${ck.count} today, the last ${ago(ck.last)}${ck.ok === false ? ' (failed)' : ''}` : '';
+  const checks = ck && ck.count ? `checks: ${ck.count} today, the last ${ago(ck.last)}${ck.ok === false ? ' (failed)' : ''}, ${ck.searched || 0} new shares searched${ck.fault ? `. FAULT: ${ck.fault}` : ''}` : '';
+  $('mkt-note').classList.toggle('neg', !!ck?.fault);
   $('mkt-note').textContent = [lastRun ? `last: ${stepText(lastRun)} ${ago(lastRun.at)}` : '', checks].filter(Boolean).join(' · ');
   renderToday();
   const nx = nextOf(m), money = (x) => `${num(x, 0)} ${nx?.budget?.currency || ''}`.trim();
@@ -246,7 +247,7 @@ const PARAMS = {
   hold: 'Held at most (sessions)', minvalue: 'Least traded value a day', mcesl: 'Tail penalty (expected shortfall)', stopslip: 'Stop slip (daily volatilities)',
   tradewindow: 'Learnt on (sessions)', staleopen: 'Days without a known open left out', mcwindow: 'Futures: every run of real days in the last (sessions)',
   mcnnstep: 'Network learns every (sessions)', mcnndrift: 'Network relearns when worse by', warmup: 'History needed (sessions)',
-  dayentry: 'Buys during the day (learnt; 0: only 5 minutes after the open)', learnsize: 'Trades learnt at an order of (learnt; 0: the slot\'s)',
+  learnsize: 'Trades learnt at an order of (learnt; 0: the slot\'s)',
   entrypart: 'A buy fills at most (part of its first 5-minute bar)',
 };
 const code = (x) => x.split(':').pop().replace(' ', '.');

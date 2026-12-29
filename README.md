@@ -134,6 +134,9 @@ Its parts run apart, so a change or a failure in one leaves the others working:
   loop; a step's hold on IBKR passes between them through a shared folder.
 - **Updates without a new login:** each round the gateway run swaps a newer bridge image into the running container
   once no step is running; only the bridges restart (seconds), IB Gateway stays logged in.
+- **The live check:** every hour of the trading week `.github/workflows/live.yml` reads the desk's files (`ofm_scan live`,
+  `include/scan/live.hpp`) and fails when an open market's 5-minute checks stop or search no new share and, once a day,
+  when a market's real trades of the last 14 days (5 or more) lost money after their commissions. The page shows the search's fault too.
 - **Requests, not runs:** bars, spreads, backfills, a placing, a sale or a test are requests (the IBKR request workflow,
   `.github/workflows/ibkr-request.yml`) left in svr-net/eod `bridge/requests/`; the gateway run takes them within a
   minute, or one is started for them, and their answers are kept in `bridge/requests-done/`.

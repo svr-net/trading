@@ -262,6 +262,13 @@ class Bridge {
         for (const auto& [s, v] : st[k].items()) out.insert(s);
     return out;
   }
+  // the day's search for new buys as the hold book counted it, and whether the market has money to buy with
+  ojson searchOf(const std::string& m) const {
+    const ojson st = stateOf(holdState(m));
+    ojson s = st.contains("discover") && st["discover"].is_object() && st["discover"].value("day", "") == today(m) ? st["discover"] : ojson::object();
+    s["funded"] = st.contains("money") && st["money"].is_number() && st["money"].get<double>() > 0;
+    return s;
+  }
   // the shares the model placed in this market lately (the leftovers step's only shares; never the book's)
   std::vector<std::string> modelTickers(const std::string& m) const {
     const std::string since = std::format("{:%F}", floor<days>(clockNow()) - days(10));
@@ -454,7 +461,7 @@ class Bridge {
     if (!d.ok || !d.summary.empty() || failedBefore) log(m, "hold-protect", d.ok, d.ok && d.summary.empty() ? "checked again: OK" : d.summary, !d.summary.empty());
     {
       std::lock_guard<std::mutex> l(m_);
-      sch::countCheck(checksLog[m], today(m), std::format("{:%FT%TZ}", floor<seconds>(clockNow())), d.ok, d.summary);
+      sch::countCheck(checksLog[m], m, today(m), std::format("{:%FT%TZ}", floor<seconds>(clockNow())), d.ok, d.summary, searchOf(m));
     }
     return d;
   }

@@ -133,12 +133,22 @@ inline bool mayTry(const World& w, const std::string& step, double everyMin, int
   return it->second.last == sys_seconds{} || w.now - it->second.last >= seconds(static_cast<long long>(everyMin * 60));
 }
 
-// A market's checks of the day (the desk's: their count, the last one's time and outcome, the interval) after one more:
-// a new day (or none yet) starts again from 0.
-inline void countCheck(ojson& c, const std::string& day, const std::string& at, bool ok, const std::string& acted) {
+// What is wrong with a market's search for new buys after its day's checks ("" nothing): with money, after 30 minutes of
+// checks (6), no share beyond its plans was judged though some are left (29 Dec: every market's checks ran and none
+// searched, a setting had switched it off; nothing said so). `search`: the book's `discover` with `funded`. The index
+// funds have no 5-minute prices at IBKR (no Frankfurt subscription): not judged by it.
+inline std::string searchFault(const std::string& market, int count, const ojson& search) {
+  if (market == "INDEX" || count < 6 || !search.is_object() || !search.value("funded", false) || search.value("searched", 0) > 0 || search.value("whole", false)) return "";
+  const int tried = search.value("tried", 0);
+  return tried > 0 ? std::format("IBKR gave no 5-minute prices for any of the {} shares searched today", tried) : std::format("no new share searched in {} checks today", count);
+}
+// A market's checks of the day (the desk's: their count, the last one's time and outcome, the shares searched and what is
+// wrong with the search) after one more: a new day (or none yet) starts again from 0.
+inline void countCheck(ojson& c, const std::string& market, const std::string& day, const std::string& at, bool ok, const std::string& acted, const ojson& search) {
   if (!c.is_object() || c.value("day", std::string()) != day) c = {{"day", day}, {"count", 0}};
   c["count"] = c.value("count", 0) + 1;
   c["last"] = at, c["ok"] = ok, c["acted"] = acted;
+  c["searched"] = search.is_object() ? search.value("searched", 0) : 0, c["fault"] = searchFault(market, c["count"], search);
 }
 
 // The steps to start now in the market, in order.

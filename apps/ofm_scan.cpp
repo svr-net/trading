@@ -18,6 +18,8 @@
 //   ofm_scan index report/strategies.json web/data/strategies.json   the market's entry in the page's index
 //   ofm_scan desk  STORE   the desk's history, ready to show: STORE/desk/history.json from the bridge's records published
 //                  with the page (STORE/bridge/state.json's history.jsonl, then STORE/bridge/cloud/history.jsonl)
+//   ofm_scan live  STORE [--results]   the live desk's health (include/scan/live.hpp), a line a market; fails when an open
+//                  market's 5-minute checks stop or search no new share; with --results, when a market's real trades lose too
 //   ofm_scan test  the money split's checks
 #include <fcntl.h>
 #include <signal.h>
@@ -47,6 +49,7 @@
 #include "scan/opening.hpp"
 #include "strategy/spreads.hpp"
 #include "scan/lead.hpp"
+#include "scan/live.hpp"
 #include "scan/months.hpp"
 
 extern char** environ;
@@ -897,8 +900,8 @@ std::pair<std::uintmax_t, std::size_t> pruneChecks(const fs::path& dir, const st
   return {kept, gone.size()};
 }
 
-// A market's learnt settings (its live.learn: {"dayentry": [0, 1], "learnsize": [1024, 2048, 4096]}): every combination of
-// their values, each its label ("dayentry=0,learnsize=2048") and its --param overrides (after the live params, so
+// A market's learnt settings (its live.learn: {"hold": [0, 1], "learnsize": [1024, 2048, 4096]}): every combination of
+// their values, each its label ("hold=0,learnsize=2048") and its --param overrides (after the live params, so
 // they win); no learn: one, the live params alone. Not entrypart (the fills every combination is judged by), at
 // most 8 combinations (each a budget run and a replay every scan).
 struct Variant {
@@ -973,7 +976,7 @@ int cmdRun(const std::vector<std::string>& args) {
     }
   std::vector<std::string> argsM = model;
   for (const auto& x : s.value("args", ojson::array())) argsM.push_back(x.get<std::string>());
-  // live.learn: the settings a market learns for itself, each with its candidate values ({"dayentry": [0, 1], "learnsize":
+  // live.learn: the settings a market learns for itself, each with its candidate values ({"hold": [0, 1], "learnsize":
   // [1024, 2048, 4096]}): every combination run (a budget run each, replayed as the others) and chosen walk-forward with the number
   // of trades, each day the one whose year before was best (its replay's shrunk mean), the live book the chosen one's. So
   // every market has its own settings, chosen again every scan on its own record. Not entrypart: the replay's fills
@@ -1831,6 +1834,24 @@ int cmdDesk(const std::vector<std::string>& a) {
   return 0;
 }
 
+int cmdLive(const std::vector<std::string>& a) {
+  if (a.size() < 2) die("live STORE [--results]");
+  const std::string bridge = a[1] + "/bridge";
+  const auto real = live::real(jsonLines(readOJson(bridge + "/state.json").at("files").at("history.jsonl").get<std::string>()), addDays(today(), -live::kDays));
+  int faults = 0;
+  for (const std::string m : {"UK", "EU", "US", "APAC", "INDEX"}) {
+    const ojson st = readOJson(bridge + "/cloud/" + m + "/state.json");
+    const std::string fault = live::checksFault(st, std::time(nullptr));
+    const auto r = real.find(m);
+    const bool losing = r != real.end() && r->second.losing();
+    const ojson ck = st.contains("checks") && st["checks"].is_object() ? st["checks"] : ojson::object();
+    std::cout << m << ": " << ck.value("count", 0) << " checks on " << ck.value("day", "no day") << ", " << ck.value("searched", 0) << " new shares searched"
+              << (fault.empty() ? "" : "; FAULT: " + fault) << "; the last " << live::kDays << " days: " << (r == real.end() ? "no trade closed" : r->second.text()) << (losing ? "; LOSING" : "") << "\n";
+    faults += !fault.empty() + (losing && flag(a, "results"));
+  }
+  return faults ? 1 : 0;
+}
+
 // The desk's charts (SITE/store/charts/<MARKET>.json): each desk share's last 90 daily bars from IBKR (the store's
 // ibkr/<MARKET>/daily/<yyyy-mm>.csv: date,ticker,open,high,low,close) as moves from its last close, no prices published.
 // The desk's shares: the next session's orders (SITE/data/<market>.json), today's and the held (SITE/store/bridge/cloud/
@@ -2389,12 +2410,12 @@ int cmdTest() {
     }
     {  // each market's learnt settings: every combination, the later setting fastest; none without learn
       const auto none = learnVariants(ojson::parse(R"({"params": {"hold": 2}})"), "T");
-      const auto vs = learnVariants(ojson::parse(R"({"params": {"hold": 2}, "learn": {"dayentry": [0, 1], "learnsize": [0, 2048]}})"), "T");
+      const auto vs = learnVariants(ojson::parse(R"({"params": {"hold": 2}, "learn": {"hold": [0, 1], "learnsize": [0, 2048]}})"), "T");
       std::string labels;
       for (const auto& v : vs) labels += (labels.empty() ? "" : "; ") + v.label;
       check(none.size() == 1 && none[0].label.empty() && none[0].args.empty() && vs.size() == 4 &&
-                labels == "dayentry=0,learnsize=0; dayentry=0,learnsize=2048; dayentry=1,learnsize=0; dayentry=1,learnsize=2048" &&
-                vs[1].args == std::vector<std::string>{"--param", "dayentry=0", "--param", "learnsize=2048"} && vs[3].params.value("learnsize", 0.0) == 2048,
+                labels == "hold=0,learnsize=0; hold=0,learnsize=2048; hold=1,learnsize=0; hold=1,learnsize=2048" &&
+                vs[1].args == std::vector<std::string>{"--param", "hold=0", "--param", "learnsize=2048"} && vs[3].params.value("learnsize", 0.0) == 2048,
             "a market's learnt settings: every combination (" + labels + ")");
     }
     const Record r = recordOf(ojson::parse(R"({"2026-06-05": 0.01, "2026-06-08": null, "2026-06-09": -0.002})"));
@@ -2402,6 +2423,26 @@ int cmdTest() {
   }
   std::cout << "allocate: the split's rules (mean-variance, equal, inverse variance, mean over variance), the rule learnt walk-forward, no money without an edge, capped, floored on paper; the recent days count most, the last "
             << SPLIT_WINDOW << " sessions only; more than the floor only on an edge; the walk-forward choice; each market's learnt settings, every combination; OK\n";
+  {  // the live check: an open market's 5-minute checks and its real trades
+    const auto state = [](const char* checks) {
+      return ojson::parse(std::string(R"({"sessions":[{"day":"2026-12-29","opens":"2026-12-29T08:00:00Z","closes":"2026-12-29T16:30:00Z"}],"checks":)") + checks + "}");
+    };
+    const auto at = [&](const char* checks, const char* now) { return live::checksFault(state(checks), live::utc(now)); };
+    const char* good = R"({"day":"2026-12-29","count":9,"last":"2026-12-29T09:00:00Z","ok":true,"searched":300,"fault":""})";
+    const char* blind = R"({"day":"2026-12-29","count":9,"last":"2026-12-29T09:00:00Z","ok":true,"searched":0,"fault":"no new share searched in 9 checks today"})";
+    check(at(good, "2026-12-29T09:04:00Z").empty() && at("null", "2026-12-29T08:30:00Z").empty() && at("null", "2026-12-29T17:00:00Z").empty(), "live: checks that search, a session just open or closed: no fault");
+    check(at(blind, "2026-12-29T09:04:00Z") == "no new share searched in 9 checks today" && at("null", "2026-12-29T08:50:00Z") == "no 5-minute check today, 50 minutes after the open" &&
+              at(good, "2026-12-29T09:30:00Z") == "no 5-minute check for 30 minutes",
+          "live: checks that search nothing, none today, or stopped: said");
+    std::vector<ojson> records;
+    for (int d = 21; d < 27; ++d)
+      records.push_back(ojson::parse(R"({"kind":"result","market":"US","date":"2026-12-)" + std::to_string(d) +
+                                  R"(","fills":[{"side":"BOT","ticker":"A","pnl":null},{"side":"SLD","ticker":"A","pnl":-3,"currency":"USD"},{"side":"SLD","ticker":"A","pnl":1,"currency":"USD"}]})"));
+    records.push_back(ojson::parse(R"({"kind":"result","market":"UK","date":"2026-12-21","trades":[{"ticker":"B","sold":4,"pnl":2.5,"currency":"GBP"},{"ticker":"C","sold":0,"pnl":-1,"currency":"GBP"}],"fills":[]})"));
+    check(live::real(records, "2026-12-20").at("UK").text() == "1 trades closed, 1 won, +2.50 GBP after costs", "live: a record without each sale's profit: its trades'");
+    const auto lost = live::real(records, "2026-12-22"), few = live::real(records, "2026-12-23");
+    check(lost.at("US").losing() && lost.at("US").text() == "5 trades closed, 0 won, -10.00 USD after costs" && !few.at("US").losing(), "live: a market losing on its real trades: said; too few: not judged");
+  }
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
     const auto L = jsonLines(
         R"({"kind":"placed","date":"2026-11-20","market":"UK","orders":[{"ticker":"LSE:BBB"},{"ticker":"LSE:BT A"}]})"
@@ -2575,7 +2616,7 @@ int cmdTest() {
 
 int main(int argc, char** argv) {
   std::vector<std::string> a(argv + 1, argv + argc);
-  if (a.empty()) die("usage: ofm_scan run|split|track|mail|index|desk|charts|lowfirst|lead|test ...", 2);
+  if (a.empty()) die("usage: ofm_scan run|split|track|mail|index|desk|charts|lowfirst|lead|live|test ...", 2);
   try {
     if (a[0] == "run") return cmdRun(std::vector<std::string>(a.begin() + 1, a.end()));
     if (a[0] == "track") return cmdTrack(a);
@@ -2586,6 +2627,7 @@ int main(int argc, char** argv) {
     if (a[0] == "lowfirst") return cmdLowFirst(a);
     if (a[0] == "lead") return cmdLead(a);
     if (a[0] == "split") return cmdSplit(a);
+    if (a[0] == "live") return cmdLive(a);
     if (a[0] == "test") return cmdTest();
   } catch (const std::exception& e) {
     die(a[0] + ": " + e.what());

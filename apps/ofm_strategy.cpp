@@ -619,10 +619,6 @@ int main(int argc, char** argv) {
   // correlation over the volatility's window, as many groups as the book has slots) and places one order per group,
   // its representative: the Monte Carlo's choice within it; the rest of each group goes to the watchlist
   P.emplace("groups", 0.0);
-  // dayentry: 0 buys only as its order goes in, 5 minutes after the open (strat::Data::Entry; the all-day mode never
-  // learnt: a limit resting through the session fills mostly as the share falls through it); 1: the learner may
-  // choose that, then the rest of the session
-  P.emplace("dayentry", 1.0);
   // entrypart: the most of its first 5-minute bar an order buys as it goes in (1: all of it); an order as large as the
   // whole bar would set the price itself, not trade at it
   P.emplace("entrypart", 1.0);
@@ -861,7 +857,7 @@ int main(int argc, char** argv) {
     lcGlobal = fnv(lcGlobal, ver.data(), ver.size());
     for (const auto& [pk, pv] : P)
       // learnsize: in learnCap, below; mccost: the simulation's books only, not the trades learnt here
-      if (!((pk == "dayentry" || pk == "entrypart") && pv == 1) && pk != "learnsize" && pk != "mccost" && pk != "sure" && pk != "viable")
+      if (!(pk == "entrypart" && pv == 1) && pk != "learnsize" && pk != "mccost" && pk != "sure" && pk != "viable")
         lcGlobal = fnv(fnv(lcGlobal, pk.data(), pk.size()), &pv, sizeof pv);  // at their defaults: the caches before them
     lcGlobal = fnv(fnv(lcGlobal, &learnCap, sizeof learnCap), &unit, sizeof unit);
     char hx[32];
@@ -948,7 +944,7 @@ int main(int argc, char** argv) {
   const double halfLife = P["halflife"];
 
   const double stopMax = P["stopmax"];
-  const bool downside = P["downside"] > 0, recovery = P["recovery"] > 0, dayEntryOk = P["dayentry"] > 0;
+  const bool downside = P["downside"] > 0, recovery = P["recovery"] > 0;
   // The learners as virtual actors in the 5-minute checks (OFM_ACTORS, a folder: the bridge gives each session its own).
   // A check learns each candidate's trade again on the session so far, but of the ~250 sessions its learner replays
   // only the last ones can change during the day: those whose holding periods reach today (holdN of them). The actor's
@@ -1016,7 +1012,6 @@ int main(int argc, char** argv) {
     // or at a limit from it), its rest of the session the trade's first; today's rest unknown, the last session known
     // is yesterday's
     const bool splitOn = !splitV.empty() && t + 1 == T && splitHas[i];  // a share without 5-minute history: the evening's
-    if (splitOn && !dayEntryOk && !holdFrom) return out;  // dayentry 0: a check buys nothing (below), so learns no buy
     const std::size_t tEnd = splitOn ? t - 1 : t;
     // the grid's sums, one per (mode, limit, holding period, take, stop), each over the replayed days in turn; the days
     // filled, one per (mode, limit, holding period): the same for every bracket. y: a day's results, q: their squares.
@@ -1169,10 +1164,6 @@ int main(int argc, char** argv) {
     const auto scoreOf = [&](std::size_t kq, std::size_t f) -> double {
       const std::size_t hq = kq % nXH / nX, bq = kq % nX % nB;
       if (holdFrom && (kq / nXH != 0 || hq >= holdFrom)) return -1e300;  // a position: held from now, its sessions left
-      // dayentry 0: at its entry only: the evening's buys then alone, the checks' (from their minute) none; their
-      // positions judged all the same (learnt per market by the scan's replays: the UK's year, 22 Dec, its checks' buys
-      // about nothing after their costs, its auction's +1% of the money in)
-      if (!dayEntryOk && (splitOn ? !holdFrom : kq / nXH / nEn == 1)) return -1e300;
       // never without a stop, held over the night or not (a position is protected from its fill: without one a trade
       // lost up to 27% overnight in the UK's backtest, and on 8 Dec MOON, bought for the day without one, fell 17% in
       // its first hour), and at most stopmax daily volatilities under the buy's limit

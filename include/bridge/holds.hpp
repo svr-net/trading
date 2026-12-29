@@ -664,7 +664,8 @@ class Holds {
   }
   // The next shares to discover this check: the market's universe in turn (the newest scan's candidates first, by their
   // rank, then the rest), at most kDiscoverPerCheck, none the book holds, plans or watches today, nor another book's; the
-  // turn kept in the state (discover: day, next) so a session goes round the whole market.
+  // turn kept in the state (discover: day, next) so a session goes round the whole market, with the day's count (tried, and
+  // searched: those IBKR gave a price for), which the live check reads (schedule.hpp searchFault).
   std::vector<std::pair<std::string, double>> discoverNext(const std::set<std::string>& known) {
     const auto uni = universe_ ? universe_() : std::map<std::string, double>{};
     std::vector<std::string> order;
@@ -686,6 +687,7 @@ class Holds {
       out.emplace_back(tk, uni.at(tk));
     }
     if (!order.empty()) d["next"] = (next + k) % order.size();
+    d["whole"] = !order.empty() && out.empty();  // every share of the market judged already: none left to search
     return out;
   }
   // The market's minute (its time of day) of the session's n-th 5-minute bar's start.
@@ -856,6 +858,10 @@ class Holds {
       for (auto& x : got[k])
         for (double& v : x) v /= cands.at(tk).scale;
       bars[tk] = std::move(got[k]);
+    }
+    if (!found.empty()) {
+      ojson& d = st_["discover"];
+      d["tried"] = d.value("tried", 0) + int(found.size()), d["searched"] = d.value("searched", 0) + int(discovered);
     }
     if (bars.empty()) return;
     // the positions: each judged by holding it from now, over the sessions it has left (its holding period less the
