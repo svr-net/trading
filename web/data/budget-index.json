@@ -9,8 +9,8 @@
   "INDEX": 0.05,
   "UK": 0.05,
   "US": 0.05,
-  "US-late": 0.05,
-  "US-momentum": 0.05
+  "US-late": 0.046875,
+  "US-momentum": 0.046875
  },
  "record": {
   "2026-01-07": 0.0,
@@ -264,46 +264,45 @@
   "2026-12-24": 0.0,
   "2026-12-28": 0.0
  },
- "total": 2380.193552253116,
+ "total": 2380.171979865772,
  "currency": "EUR",
  "slots": [
   1
  ],
  "next": 4,
- "amount": 595.048388063279,
+ "amount": 595.042994966443,
  "chosen": {
-  "dayentry=0,learnsize=8192,mccost=1": 1,
-  "dayentry=0,learnsize=8192,mccost=0": 36,
-  "dayentry=0,learnsize=4096,mccost=1": 1,
-  "dayentry=0,learnsize=4096,mccost=0": 250,
-  "dayentry=0,learnsize=2048,mccost=1": 4,
-  "dayentry=0,learnsize=2048,mccost=0": 1951
+  "learnsize=8192,mccost=1": 53,
+  "learnsize=8192,mccost=0": 104,
+  "learnsize=4096,mccost=1": 6,
+  "learnsize=4096,mccost=0": 90,
+  "learnsize=2048,mccost=1": 25,
+  "learnsize=2048,mccost=0": 1965
  },
  "annual": {
-  "dayentry=0,learnsize=8192,mccost=1": -0.006981468122444875,
-  "dayentry=0,learnsize=8192,mccost=0": -0.008785553293530507,
-  "dayentry=0,learnsize=4096,mccost=1": -0.0027526246875637103,
-  "dayentry=0,learnsize=4096,mccost=0": 0.00013811811582812287,
-  "dayentry=0,learnsize=2048,mccost=1": -0.001585674329205265,
-  "dayentry=0,learnsize=2048,mccost=0": -0.0007052273476934027
+  "learnsize=8192,mccost=1": -0.014514017842516286,
+  "learnsize=8192,mccost=0": -0.01753754790082388,
+  "learnsize=4096,mccost=1": -0.011777497307979397,
+  "learnsize=4096,mccost=0": -0.014381481790292645,
+  "learnsize=2048,mccost=1": -0.008372608231215465,
+  "learnsize=2048,mccost=0": -0.010737891875649578
  },
  "auto": {
-  "annual": -0.0006577868562252711,
-  "cumulative": -0.005839634196178422,
-  "sharpe": -0.018710843554972087
+  "annual": -0.01433013401083535,
+  "cumulative": -0.1205620711683382,
+  "sharpe": -0.5710715057048923
  },
  "expected": {
-  "daily": 3.375972157824344e-05,
-  "yearly": 0.008543596203040016,
-  "ordersPerDay": 0.1734284440481498,
-  "filled": 0.2467866323907455,
+  "daily": -1.6526917595482243e-05,
+  "yearly": -0.004156156824679069,
+  "ordersPerDay": 0.16406598305840392,
+  "filled": 0.2418478260869565,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
  "learnt": {
-  "settings": "dayentry=0,learnsize=2048,mccost=0",
+  "settings": "learnsize=2048,mccost=0",
   "params": {
-   "dayentry": 0.0,
    "learnsize": 2048.0,
    "mccost": 0.0
   }
