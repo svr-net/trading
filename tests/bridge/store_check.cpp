@@ -1,9 +1,12 @@
 // IBKR's daily bars in the store by month (bridge::store::byMonth, join): split and put
 // back together, the same file byte for byte; the CSV read back.
+#include <atomic>
 #include <cstdio>
 #include <filesystem>
 #include <iostream>
+#include <thread>
 
+#include "bridge/isolate.hpp"
 #include "bridge/rescan.hpp"
 #include "bridge/store.hpp"
 #include "eod/stand_in.hpp"
@@ -78,6 +81,24 @@ int main() {
   std::ofstream(left / "ready") << rescan::kReplay;
   scan("3");
   check(kept().find("\"2\"") != std::string::npos, "a replay's own folder left as it is");
+  // a check in its own process reads the store while the other markets' do in the bridge's: never left waiting on a lock
+  // of theirs (29 Dec: the UK's stopped after 10 minutes, every market's store writes waiting on it)
+  std::atomic<bool> over{false};
+  std::vector<std::thread> others;
+  for (int k = 0; k < 3; ++k)
+    others.emplace_back([&] {
+      while (!over) store::get("other.json");
+    });
+  std::string hung;
+  try {
+    for (int k = 0; k < 100; ++k)
+      check(isolated("a check", 5, [] { return nlohmann::ordered_json(store::get("other.json").value_or("")); }) == "x", "the store read in a check's own process");
+  } catch (const std::exception& e) {
+    hung = e.what();
+  }
+  over = true;
+  for (auto& t : others) t.join();
+  check(hung.empty(), hung);
   std::filesystem::remove_all(w);
-  std::cout << "store through libgit2: read, listed; two months and a removal in one commit; another push first kept; daily bars by month (only the months changed); the newest scan for the checks; OK\n";
+  std::cout << "store through libgit2: read, listed; two months and a removal in one commit; another push first kept; daily bars by month (only the months changed); the newest scan for the checks; read in a check's own process beside the other markets'; OK\n";
 }
