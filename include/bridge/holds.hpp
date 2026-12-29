@@ -31,6 +31,7 @@
 
 #include "bridge/broker.hpp"
 #include "bridge/calendar.hpp"
+#include "scan/near.hpp"
 #include "scan/opening.hpp"
 
 namespace bridge {
@@ -266,16 +267,13 @@ class Holds {
 
   // Runs the step; returns its last line (the step's summary).
   std::string run(const ojson& book) {
-    held_.clear(), guardedHeld_.clear();
-    for (const auto& p : ib_.positions()) {
-      if (p.qty > 0 && !others_.count(p.share.symbol)) held_[p.share.symbol] = p;
-      if (p.qty > 0 && guarded_.count(p.share.symbol)) guardedHeld_[p.share.symbol] = p;
-    }
+    readHeld();
     release();
     adopt(action_ == "record");
     if (action_ == "protect" && book.is_object()) takeMoney(book), refreshTables(book), rankedFrom(book);
     if (action_ == "protect") protect();
     if (action_ == "record") record();
+    if (action_ == "near") nearClose(book);
     if (action_ == "liquidate") liquidate();
     // a same-day book (its orders held one day): what the book still holds from an earlier day is sold at the open
     if (action_ == "place" && book.is_object() && has(book, "days") && num(book, "days") == 1) liquidate();
@@ -347,6 +345,13 @@ class Holds {
   LeadMoves leadMoves_;
   std::vector<std::string> ranked_;  // the newest scan's candidates by their rank (discovered first)
 
+  void readHeld() {
+    held_.clear(), guardedHeld_.clear();
+    for (const auto& p : ib_.positions()) {
+      if (p.qty > 0 && !others_.count(p.share.symbol)) held_[p.share.symbol] = p;
+      if (p.qty > 0 && guarded_.count(p.share.symbol)) guardedHeld_[p.share.symbol] = p;
+    }
+  }
   ojson& map(const std::string& k) { return st_[k]; }
   static ojson asMap(const ojson& v) { return v.is_object() ? v : ojson::object(); }
   // the value removed from the object (an empty object when it was not there)
@@ -391,7 +396,8 @@ class Holds {
     pos["qty"] = q;
     pos["entry"] = entry;
     pos["since"] = today_;
-    pos["closes"] = 0;
+    pos["closes"] = has(plan, "closes") ? (long long)num(plan, "closes") : 0LL;
+    if (has(plan, "near")) pos["near"] = plan.at("near");  // a near-close buy (nearClose)
     pos["exitAbove"] = plan.contains("exitAbove") && plan.at("exitAbove").is_null() ? ojson() : ojson(has(plan, "exitAbove") ? num(plan, "exitAbove") : 0.0);
     const long long days = st_.contains("bookDays") && st_.at("bookDays").is_number() ? st_.at("bookDays").get<long long>() : 5;
     pos["days"] = !has(plan, "days") || num(plan, "days") == 0 ? days : (long long)num(plan, "days");
@@ -475,7 +481,7 @@ class Holds {
     for (const auto& sym : keys(map("positions"))) {
       ojson& pos = map("positions")[sym];
       if (!pos.is_object()) pos = ojson::object();
-      if (!held_.count(sym) || str(pos, "since") == today_) continue;
+      if (!held_.count(sym) || str(pos, "since") == today_ || (action_ == "place" && has(pos, "near"))) continue;
       if (str(pos, "exiting") == today_) {
         lines_.push_back(sym + ": already being sold today");
         continue;
@@ -496,6 +502,7 @@ class Holds {
   void protect() {
     rescanStep();
     stopToday();
+    followNear();
     guard();
     openingStops();
     recordLevels();
@@ -717,7 +724,7 @@ class Holds {
       const bool recorded = map("positions").contains(sym);
       const ojson pos = asMap((recorded ? map("positions") : map("plans")).value(sym, ojson()));
       const double level = has(pos, "bracketStop") && num(pos, "bracketStop") > 0 ? num(pos, "bracketStop") : has(pos, "bracketStopAt") ? num(pos, "bracketStopAt") : 0;
-      if (!pos.contains("openUntil") || !(level > 0)) continue;
+      if (!(pos.contains("openUntil") || has(pos, "near")) || !(level > 0)) continue;
       const bool early = inOpening(pos);
       const double want = early ? level * (1 - num(pos, "openDrop")) : level;
       const Share cx = ib_.exitShare(held.share);
@@ -729,9 +736,73 @@ class Holds {
           lines_.push_back(sym + ": its stop " + g(o.aux) + " -> " + g(lv) + " NOT moved: IBKR's order not changeable from this connection");
           continue;
         }
-        lines_.push_back(sym + (early ? ": its stop kept down through its opening (until " + pos.at("openUntil").get<std::string>() + "): " : ": its opening over: its stop back at its level: ") +
+        lines_.push_back(sym + (early ? ": its stop kept down through its opening (until " + pos.at("openUntil").get<std::string>() + "): " : has(pos, "near") ? ": its stop at its learnt level: " : ": its opening over: its stop back at its level: ") +
                          g(o.aux) + " -> " + g(lv));
       }
+    }
+  }
+
+  // The near-close buy (scan/near.hpp): the market's shares ranked by the evening's models on their prices now, the best
+  // that the money buys bought at market under its learnt stop, and sold at the week's last close at the latest. One a day,
+  // for a quarter of the market's money; none on the week's last session, nor on prices for less than half the shares.
+  void nearClose(const ojson& book) {
+    const auto say = [&](const std::string& s) { lines_.push_back("near the close: " + s); };
+    const auto [session, sessions] = calendar::weekSession(market_, today_);
+    if (session >= sessions) return say("the week's last session: nothing bought");
+    takeMoney(book);
+    const double unit = market_ == "UK" ? 100.0 : 1.0, whole = has(st_, "money") ? num(st_, "money") : 0, money = std::min(whole / near::kSlots, moneyLeft());
+    if (!(money > 0)) return say("no money of the market's left: nothing bought");
+    const near::Book evening = near::Book::from(book.at("near"));
+    std::vector<const near::Listed*> listed;
+    std::vector<Share> shares;
+    for (const auto& l : evening.shares) {
+      const Share s = shareOf(l.ticker, market_);
+      if (!s.valid() || held_.count(s.symbol) || others_.count(s.symbol) || map("positions").contains(s.symbol) || !tradesToday(l.ticker)) continue;
+      listed.push_back(&l), shares.push_back(s);
+    }
+    const auto quotes = ib_.quotes(shares);
+    std::vector<near::Offer> offers;
+    std::vector<double> scale;
+    std::size_t priced = 0;
+    for (std::size_t k = 0; k < shares.size(); ++k) {
+      const auto at = [&](const char* f) { const auto i = quotes[k].find(f); return i == quotes[k].end() ? NAN : i->second; };
+      const double sc = ibkrScale(at("close"), listed[k]->past.close1);  // none: another share's price, or a split since
+      scale.push_back(sc), priced += at("last") / sc > 0;
+      offers.push_back({&listed[k]->past, {int(parseDay(today_).time_since_epoch().count()), at("open") / sc, at("high") / sc, at("low") / sc, at("last") / sc, 0}, listed[k]->cost});
+    }
+    if (2 * priced < shares.size() || !priced) return say("prices for " + std::to_string(priced) + " of " + std::to_string(shares.size()) + " shares: nothing bought");
+    const long long days = sessions - session + 1;
+    for (const auto& p : near::rank(evening.models, offers, evening.market5)) {
+      const std::string& ticker = listed[p.offer]->ticker;
+      const double px = offers[p.offer].now.close * scale[p.offer], qty = sharesFor({{"ticker", ticker}}, money, px / unit);
+      const Share c = qty < 1 ? Share{} : ib_.qualify(shares[p.offer]);
+      if (!c.valid()) continue;
+      const auto& l = evening.limits;
+      const double stopAt = l.stopAt(px, px, p.vol), takeAt = l.takeAt(px, p.vol);
+      map("plans")[c.symbol] = {{"conId", (long long)c.conId}, {"ticker", ticker}, {"scale", scale[p.offer]}, {"qty", qty}, {"bracketStopAt", stopAt}, {"bracketTake", takeAt}, {"exitAbove", ojson()},
+                                {"days", days}, {"closes", 1}, {"cost", listed[p.offer]->cost}, {"expected", p.gain}, {"placed", today_},
+                                {"near", {{"vol", p.vol}, {"stop", l.stop}, {"take", l.take}, {"trail", l.trail}, {"top", 0.0}, {"high", 0.0}, {"day", today_}}}};
+      std::string how = "at market";
+      const Fate f = ib_.fate(placeBuy(c, NewOrder::of("BUY", "MKT", qty, 0, 0, ref_, "DAY"), qty, true, takeAt, stopAt, days, how), 20);
+      say(ticker + ", the best of " + std::to_string(priced) + " shares: buy " + g(qty) + " " + how + ": " + f.fate + said(f.messages));
+      if (f.fate != "dead") {
+        ib_.sleep(20);
+        readHeld(), adopt(true);  // recorded at once when it filled; else at the next check IBKR holds it
+        return;
+      }
+      map("plans").erase(c.symbol);
+    }
+    say("none of " + std::to_string(priced) + " shares expected to pay its costs: nothing bought");
+  }
+  // A near-close buy's stop where its learnt limits have it: under the price paid or, trailing, under the highest price of
+  // its finished sessions (openingStops moves the order there).
+  void followNear() {
+    for (auto& [sym, pos] : map("positions").items()) {
+      if (!held_.count(sym) || !has(pos, "near")) continue;
+      ojson& n = pos["near"];
+      if (str(n, "day") != today_) n["top"] = std::max(num(n, "top"), num(n, "high")), n["high"] = 0.0, n["day"] = today_;
+      for (const auto& b : ib_.todayBars(held_[sym].share, 5)) n["high"] = std::max(num(n, "high"), b[1]);
+      pos["bracketStop"] = near::Limits{num(n, "stop"), num(n, "take"), isTrue(n, "trail")}.stopAt(num(pos, "entry"), num(n, "top"), num(n, "vol"));
     }
   }
 
@@ -777,7 +848,7 @@ class Holds {
     std::map<std::string, Cand> cands;  // by the engine's ticker
     for (const auto& sym : keys(map("positions"))) {  // held from an earlier day
       ojson& pos = map("positions")[sym];
-      if (!held_.count(sym) || str(asMap(pos), "exiting") == today_) continue;
+      if (!held_.count(sym) || str(asMap(pos), "exiting") == today_ || has(pos, "near")) continue;  // a near-close buy: its own limits
       if (!has(pos, "ticker")) {  // recorded before positions kept it: the engine's name from IBKR's contract
         const std::string tk = tickerOf(ib_.qualify(held_[sym].share), market_);
         if (tk.empty()) continue;
@@ -960,7 +1031,7 @@ class Holds {
     if (late) return;
     long long taken = (long long)bought.size();
     for (const auto& [k, v] : map("positions").items())
-      if (v.is_object() && v.contains("days") && str(v, "exiting") != today_ && !bought.count(k)) ++taken;
+      if (v.is_object() && v.contains("days") && !has(v, "near") && str(v, "exiting") != today_ && !bought.count(k)) ++taken;
     for (const auto& [sym, t] : working)
       if (keep.count(sym) && !bought.count(sym)) ++taken;
     const long long slots = st_.contains("slots") && st_["slots"].is_number() ? st_["slots"].get<long long>() : 10;
@@ -1210,7 +1281,7 @@ class Holds {
     // being sold today (liquidate: sold at the open, its slot the day's).
     long long own = 0, nPos = 0;
     for (const auto& p : map("positions")) {
-      if (p.is_object() && str(p, "exiting") == today_) continue;
+      if (p.is_object() && (str(p, "exiting") == today_ || has(p, "near"))) continue;
       ++nPos;
       if (p.is_object() && p.contains("days")) ++own;
     }

@@ -92,6 +92,9 @@ inline void put(const std::string& path, const std::string& data, const std::str
 // The names in a store folder, sorted (empty when it is not there).
 inline std::vector<std::string> list(const std::string& dir) { return clone().list(dir); }
 
+// The version of a store file or folder: another one, other content (empty: not there).
+inline std::string version(const std::string& path) { return clone().id(path); }
+
 // The rows (the header first) split by month (yyyy-mm, the date's first 7 characters): each month's file, the header first.
 inline std::map<std::string, std::string> byMonth(const std::vector<Row>& rows) {
   std::map<std::string, std::string> out;

@@ -151,14 +151,22 @@ jobs:
           # the store; the market's orders set from the open that move implies (strat::leadRefs)
           LEAD=(); L=$(jq -r --arg m "$MARKET" '.markets[$m].lead // empty' config/markets.json)
           if [ -n "$L" ]; then ofm ofm_scan lead "data/eoddata/ibkr/$L/daily" data/lead.csv | tee -a "$GITHUB_STEP_SUMMARY"; LEAD=(--lead data/lead.csv); fi
-          # --intraday: each budget run's books replayed by the bridge's own code on the market's 5-minute bars (ofm_replay);
-          # the replay's sessions are the record the split and the number of trades are chosen on
+          # --intraday: the chosen settings' books replayed by the bridge's own code on the market's 5-minute bars (ofm_replay);
+          # the replay's sessions are the record the split is made on
           ofm ofm_scan run --market "$MARKET" --intraday data/intraday "${PUBLISH[@]}" -- --csv data/stocks.csv --costs "$MARKET" --pricing tiered --capital "$CAPITAL" "${STAMP[@]}" "${SPREADS[@]}" "${LEAD[@]}" > report/strategies.log || { cat report/strategies.log; exit 1; }
           grep -E "^strategies|^budget|^strategy:" report/strategies.log || true  # the strategy's headline in the log
           # configurations and months no longer run (the one file a setting of before, read once, too)
           find "$OFM_LEARN_CACHE" -name '*.bin' ! -newer "$OFM_LEARN_CACHE/.run-start" -delete; find "$OFM_LEARN_CACHE" -mindepth 1 -type d -empty -delete; rm -f "$OFM_LEARN_CACHE/.run-start"
           echo "learn cache: $(find "$OFM_LEARN_CACHE" -name '*.bin' | wc -l) files, $(du -sh "$OFM_LEARN_CACHE" | cut -f1); $(grep -h 'learn cache' data/budget/report-*.txt report/ofm.txt 2>/dev/null | sed 's/ (.*//' | sort | uniq -c | tr '\n' ';')"
           { echo '```'; cat report/ofm.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # The near-close buys (scan/near.hpp) of a market that trades them (config/markets.json's "near"): tested and learnt
+      # again on every market's bars, for the bridge (orders/<MARKET>-near.json) and the page. A failure leaves the evening's
+      # orders alone: the bridge refuses the file of an earlier session.
+      - name: The near-close buys
+        continue-on-error: true
+        run: |
+          : > report/near.json
+          if jq -e --arg m "$MARKET" '.markets[$m].near' config/markets.json > /dev/null; then ofm ofm_scan near "$MARKET" data/eoddata data/intraday report/near.json | tee -a "$GITHUB_STEP_SUMMARY"; fi
       - name: The replays' check learning kept for the next night
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
@@ -187,7 +195,7 @@ jobs:
             # record that came first), stamped now: the scan published last has seen them all, and its split, the
             # newest, sizes every market (into this market's book, its page report and its budget).
             ofm ofm_scan split --market "$MARKET" | tee -a "$GITHUB_STEP_SUMMARY"
-            jq -c --arg ex "$EXCHANGES" '.exchanges = ($ex | split(","))' report/ofm.json > "web/data/$M.json"  # the page names the exchanges scanned
+            jq -c --arg ex "$EXCHANGES" --slurpfile near report/near.json '.exchanges = ($ex | split(",")) | if $near[0] then .near = $near[0] else . end' report/ofm.json > "web/data/$M.json"  # the page names the exchanges scanned
             ofm ofm_scan track report/ofm.json "$TRACK"
             ofm ofm_scan index report/strategies.json web/data/strategies.json  # the market's entry in the strategies' index
             # The market's share of the account's daily limit and its record (results only), read by the other markets' scans.

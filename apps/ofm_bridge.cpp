@@ -289,16 +289,7 @@ class Bridge {
 
   // --- the orders file, and whether it is from the last session
   ojson orders(const std::string& m) const { return book::orders(m); }
-  static std::string lastSession(const std::string& day) {
-    auto d = parseDay(day) - days(1);
-    while (std::chrono::weekday{d}.iso_encoding() >= 6) d -= days(1);
-    return std::format("{:%F}", d);
-  }
-  std::string stale(const ojson& bk, const std::string& m) const {
-    const std::string asOf = bk.value("asOf", "");
-    if (asOf.empty()) return "orders with no date";
-    return asOf < lastSession(today(m)) ? "orders from " + asOf + ", not from the last session (" + lastSession(today(m)) + ")" : "";
-  }
+  std::string stale(const ojson& bk, const std::string& m) const { return book::stale(bk, m, today(m)); }
   bool liveIsHold(const std::string& m) {
     const std::string d = today(m);
     {
@@ -432,6 +423,20 @@ class Bridge {
                                  : !split.empty() ? "this book's money scaled by " + g(f) + " to the newest split's share (" + g(100 * (split.count(m) ? split.at(m) : 0.0)) + "%, every market on one split; no margin); "
                                                   : "the markets' shares add up to " + g(100 * shares) + "% of the account's money: this book's scaled to " + g(100 / shares) + "% of it (no margin); ";
       return {r.code == 0, scaled + (old.empty() ? r.last : old + ": no new buys; " + r.last), !r.lines.empty(), r.lines};
+    });
+  }
+  // The near-close buy on the evening's models (orders/<MARKET>-near.json; none: the market does not trade it), while its
+  // test makes money after costs.
+  Done nearClose(const std::string& m) {
+    return step([&]() -> Done {
+      const auto evening = store::read("orders/" + m + "-near.json");
+      if (!evening.body) return {true, "no near-close buys in this market", false};
+      ojson bk = sized(m, book::sharesOfAll(), book::latestSplit());
+      bk["near"] = ojson::parse(*evening.body);
+      if (const std::string old = stale(bk["near"], m); !old.empty()) return {false, old + ": no near-close buy"};
+      if (!(bk["near"]["test"].value("after", 0.0) > 0)) return {true, "its test makes nothing after costs: no near-close buy"};
+      const auto r = holds(m, "near", bk);
+      return {r.code == 0, r.last, !r.lines.empty(), r.lines};
     });
   }
   Done protectHolds(const std::string& m) {
@@ -921,7 +926,7 @@ class Bridge {
     sch::World w;
     w.now = floor<seconds>(clockNow());
     const std::string d = today(m);
-    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "mom-enter", "mom-close", "mom-after", "mom-left"})
+    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "hold-near", "mom-enter", "mom-close", "mom-after", "mom-left"})
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
     w.holdBook = w.automatic && liveIsHold(m);
@@ -942,7 +947,7 @@ class Bridge {
     for (const auto& r : running) {
       if (r.rfind(m + " ", 0) == 0) w.running.insert(r.substr(m.size() + 1));
       const std::string s = r.substr(r.find(' ') + 1);
-      if (s == "leftovers" || s == "place" || s == "close" || s == "flat" || s == "report" || s == "hold-place" || s == "hold-close" || s == "hold-record" ||
+      if (s == "leftovers" || s == "place" || s == "close" || s == "flat" || s == "report" || s == "hold-place" || s == "hold-close" || s == "hold-near" || s == "hold-record" ||
           s.rfind("mom-", 0) == 0)
         w.stepsPending = true;
     }
@@ -978,6 +983,7 @@ class Bridge {
       else if (s == "close") job(m, s, [this, m] { return closeMarket(m); }, true);
       else if (s == "hold-place") job(m, s, [this, m] { return placeHolds(m); }, true);
       else if (s == "hold-close") job(m, s, [this, m] { return holdsAction(m, "close"); }, true);
+      else if (s == "hold-near") job(m, s, [this, m] { return nearClose(m); }, true);
       else if (s == "hold-record") job(m, s, [this, m] {
         const Done d = holdsAction(m, "record");
         if (d.ok) markDone(m, "hold-close");

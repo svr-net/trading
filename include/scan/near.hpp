@@ -51,6 +51,11 @@ struct Past {
   double high, sum;                         // its highest close of the last 59 sessions, the sum of the last 199
   double squares, nights;                   // its last 19 sessions' squared moves, and their moves from close to open
   double crowd, value;                      // yesterday's volume over the last 20 sessions' average; what it trades a session
+  nlohmann::ordered_json json() const { return {close1, close5, close20, close60, high, sum, squares, nights, crowd, value}; }
+  static Past from(const nlohmann::ordered_json& j) {
+    const auto x = j.get<std::array<double, 10>>();
+    return {x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9]};
+  }
 };
 // `next`: the bar after the share's last session, kPast sessions before it at least. None: a jump over 40% in the last 20.
 inline std::optional<Past> pastOf(const Bar* next) {
@@ -291,5 +296,31 @@ inline Held heldTo(const Bar* bars, int n, double paid, double vol, const Limits
   }
   return {bars[n - 1].close / paid - 1, n};
 }
+
+// --- the evening's book (orders/<MARKET>-near.json) -------------------------------------------------------------------
+struct Listed {
+  std::string ticker;
+  Past past;
+  double cost;
+};
+struct Book {
+  std::string asOf;      // the session it was made after
+  double market5 = 0;    // the market's median move over its last 5 sessions
+  Limits limits = kLimits[1];
+  Models models;
+  std::vector<Listed> shares;
+  nlohmann::ordered_json test;  // its test's trades, summed up (neartest.hpp); `after`: what one made after its costs
+
+  nlohmann::ordered_json json() const {
+    auto list = nlohmann::ordered_json::array();
+    for (const auto& s : shares) list.push_back({{"ticker", s.ticker}, {"past", s.past.json()}, {"cost", s.cost}});
+    return {{"asOf", asOf}, {"market5", market5}, {"stop", limits.stop}, {"take", limits.take}, {"trail", limits.trail}, {"test", test}, {"shares", std::move(list)}, {"models", models.json()}};
+  }
+  static Book from(const nlohmann::ordered_json& j) {
+    Book b{j.at("asOf"), j.at("market5"), {j.at("stop"), j.at("take"), j.at("trail")}, Models::from(j.at("models")), {}, j.at("test")};
+    for (const auto& s : j.at("shares")) b.shares.push_back({s.at("ticker"), Past::from(s.at("past")), s.at("cost")});
+    return b;
+  }
+};
 
 }  // namespace near

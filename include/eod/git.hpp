@@ -421,6 +421,20 @@ inline bool readFile(git_repository* r, const std::string& path, std::string& ou
   return found;
 }
 
+// The id of the file or folder at `path` in origin/main's tree: another one, other content (empty: not there).
+inline std::string idOf(git_repository* r, const std::string& path) {
+  git_commit* c = nullptr;
+  const git_oid head = originMain(r);
+  check(git_commit_lookup(&c, r, &head), "origin/main");
+  git_tree* t = nullptr;
+  check(git_commit_tree(&t, c), "tree");
+  git_tree_entry* e = nullptr;
+  char id[GIT_OID_HEXSZ + 1] = "";
+  if (git_tree_entry_bypath(&e, t, path.c_str()) == 0) git_oid_tostr(id, sizeof id, git_tree_entry_id(e)), git_tree_entry_free(e);
+  git_tree_free(t), git_commit_free(c);
+  return id;
+}
+
 // The names in the folder `dir` of origin/main's tree (none when it is not there), sorted.
 inline std::vector<std::string> listDir(git_repository* r, const std::string& dir) {
   git_commit* c = nullptr;
@@ -562,6 +576,15 @@ class Bare {
     Lock l(lockPath(), false);
     git_repository* r = openBare(dir_, url_, depth_);
     auto out = listDir(r, folder);
+    git_repository_free(r);
+    return out;
+  }
+
+  std::string id(const std::string& path) {
+    fetch(false);
+    Lock l(lockPath(), false);
+    git_repository* r = openBare(dir_, url_, depth_);
+    auto out = idOf(r, path);
     git_repository_free(r);
     return out;
   }

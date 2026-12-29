@@ -38,8 +38,8 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   run reports its orders' forecasts against what they made (`its forecasts:`).
 - **Each market's own settings (`live.learn` in `config/markets.json`):** the settings a market lists (the order size its
   trades are learnt at, `learnsize`; how much of each order's round trip the simulation charges, `mccost`) are learnt per
-  market: every combination is run and replayed at each scan and chosen walk-forward on the market's own replayed record, each day the one whose year before was best,
-  so they move with its results. The chosen record starts at its first choice (60 days in), with no stand-in setting's
+  market: every combination is backtested at each scan and chosen walk-forward, each day the one whose year before was best,
+  and only the one chosen is replayed through its 5-minute checks (a scan's record and nearly all of its work). The chosen record starts at its first choice (60 days in), with no stand-in setting's
   days before it. Every market's buys fill, as they go in, at
   most 20% of their first 5-minute bar (`entrypart`, not learnt: the yardstick every combination is judged by).
 - **Held up to 2 sessions (`hold`), each trade its own period:** learnt with its buy and bracket (1 or 2 sessions,
@@ -58,6 +58,13 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   bracket (its take-profit never under the price paid and its costs), one it drops is sold, a share it holds that
   is not bought yet is bought at its new limit with its bracket while a slot is free. The evening scan leaves everything
   it needs in the store (`learn-cache/<MARKET>/rescan`).
+- **The near-close buy (`include/scan/near.hpp`; the markets with `"near"` in `config/markets.json`):** 8 boosted-tree
+  models, taught on every market's daily bars since 2018 (each share-day bought at its close and sold at the week's last),
+  rank the market's shares on their prices about 20 minutes before; the bridge (`Holds::nearClose`) buys the best one
+  about 10 minutes before the close with a quarter of the market's money, under a learnt stop that follows the highest price of
+  its finished sessions, and sells it at the week's last close at the latest. Each evening tests it again on the
+  5-minute bars (`near-close:` in the scan), every day judged by models taught on the weeks before; it buys only while
+  that test makes money after costs.
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the

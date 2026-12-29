@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "bridge/calendar.hpp"
 #include "bridge/csv.hpp"
 #include "bridge/store.hpp"
 
@@ -64,6 +65,13 @@ inline ojson orders(const std::string& market) {
   book["market"] = market;
   book["capital"] = capital();
   return book;
+}
+
+// Why the market's orders are not the last session's ("": they are): its own exchange's session, not the last weekday.
+inline std::string stale(const ojson& book, const std::string& market, const std::string& day) {
+  const std::string asOf = book.value("asOf", ""), last = calendar::previousSession(market, day);
+  if (asOf.empty()) return "orders with no date";
+  return asOf < last ? "orders from " + asOf + ", not from the last session (" + last + ")" : "";
 }
 
 // The account's money is every market's together and none beyond it (no margin). Each market's scan learns the split

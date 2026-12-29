@@ -56,8 +56,10 @@ int main() {
   auto [f2, n2] = si::tip(origin);
   check(n2 == 4 && f2.count("other.json") && f2.count("ibkr/UK/daily/2026-12.csv") && store::getDaily("UK") == store::join({store::byMonth(daily).begin()->second, store::byMonth(daily).rbegin()->second}),
         "another job's push first: written on top of it, both kept; the months read back whole");
+  const std::string was = store::version("ibkr/UK"), other = store::version("intraday");
   daily.push_back({"2026-12-02", "AAA", "3"});
   check(store::putDailyByMonth("UK", daily) == 1 && si::tip(origin).second == 5, "a new day: only its month written again, one commit");
+  check(!was.empty() && store::version("ibkr/UK") != was && store::version("intraday") == other && store::version("nope").empty(), "a folder's version changes with its files only");
   std::filesystem::remove_all(w);
   std::cout << "store through libgit2: read, listed; two months and a removal in one commit; another push first kept; daily bars by month (only the months changed); OK\n";
 }

@@ -39,19 +39,19 @@ inline const std::vector<Teacher>& teachers() {
   static const std::vector<Teacher> t{{"US", {}, 2e6}, {"UK", {}, 1e5}, {"EU", {"AMS", "FRA"}, 2e5}, {"APAC", {"ASX", "SGX"}, 1.5e5}};  // the UK's in pence, as its bars
   return t;
 }
-inline constexpr double kOrder = 5000;  // an order's value in the tests, as every scan's
+inline constexpr double kOrder = 5000;  // an order's value where the market's money is not known, as every scan's
 
 struct Share {
   std::string ticker;
   std::vector<Bar> bars;
-  double cost = 0;  // its round trip, a part of an order of kOrder
+  double cost = 0;  // its round trip, a part of the order's value
 };
 struct Market {
-  double least = 0;
+  double least = 0, order = kOrder;  // the least a share trades a session; an order's value, in the bars' prices
   std::vector<Share> shares;
   std::map<int, std::pair<double, double>> moved;  // the session's median move; the 5 sessions' before it
 };
-inline Market load(const std::filesystem::path& store, const Teacher& t, const Costs& costs) {
+inline Market load(const std::filesystem::path& store, const Teacher& t, const Costs& costs, double order) {
   std::map<std::string, std::vector<Bar>> bars;
   std::vector<std::filesystem::path> months;
   for (const auto& e : std::filesystem::directory_iterator(store / "ibkr" / t.market / "daily"))
@@ -71,7 +71,8 @@ inline Market load(const std::filesystem::path& store, const Teacher& t, const C
     }
   }
   Market m;
-  m.least = t.least;
+  const double unit = t.market == "UK" ? 100 : 1;  // the UK's prices in pence
+  m.least = t.least, m.order = order * unit;
   std::map<int, std::vector<double>> moves;
   for (auto& [ticker, v] : bars) {
     std::stable_sort(v.begin(), v.end(), [](const Bar& a, const Bar& b) { return a.day < b.day; });
@@ -79,7 +80,7 @@ inline Market load(const std::filesystem::path& store, const Teacher& t, const C
     for (std::size_t i = 1; i < v.size(); ++i)
       if (const double r = std::log(v[i].close / v[i - 1].close); std::fabs(r) < 0.3) moves[v[i].day].push_back(r);
     if (v.size() <= std::size_t(kPast)) continue;
-    const double cost = costs.roundTrip(kOrder, ticker, v.back().close / (t.market == "UK" ? 100 : 1));
+    const double cost = costs.roundTrip(order, ticker, v.back().close / unit);
     m.shares.push_back({ticker, std::move(v), cost});
   }
   std::vector<double> last;
@@ -98,14 +99,17 @@ inline int sessionsAfter(const std::vector<Bar>& v, std::size_t i) {
   while (k < v.size() && weekOf(v[k].day) == weekOf(v[i].day)) ++k;
   return k < v.size() ? int(k - i - 1) : 0;
 }
-// A share's past before bar i when it is one to trade: whole weeks' prices without a jump, enough traded, its costs under
-// 0.6 of a session's volatility.
+// A share's past before bar i when it is one to trade: enough traded, its costs under 0.6 of a session's volatility.
+inline std::optional<Past> pastTo(const Market& m, const Share& s, std::size_t i) {
+  const auto past = i >= std::size_t(kPast) ? pastOf(s.bars.data() + i) : std::nullopt;
+  return past && past->value >= m.least && s.cost <= 0.6 * std::sqrt(past->squares / 19) ? past : std::nullopt;
+}
+// The same for a trade at bar i: traded that day, its week's prices without a jump.
 inline std::optional<Past> tradable(const Market& m, const Share& s, std::size_t i) {
-  if (i < std::size_t(kPast) || !(s.bars[i].volume > 0)) return std::nullopt;
+  if (!(s.bars[i].volume > 0)) return std::nullopt;
   for (int k = sessionsAfter(s.bars, i); k > 0; --k)
     if (std::fabs(std::log(s.bars[i + std::size_t(k)].open / s.bars[i + std::size_t(k) - 1].close)) >= 0.5) return std::nullopt;
-  const auto past = pastOf(&s.bars[i]);
-  return past && past->value >= m.least && s.cost <= 0.6 * std::sqrt(past->squares / 19) ? past : std::nullopt;
+  return pastTo(m, s, i);
 }
 
 // --- the lessons -----------------------------------------------------------------------------------------------------
@@ -229,13 +233,55 @@ inline Test tested(const Market& m, const std::map<int, std::vector<Quoted>>& da
         auto& r = week.emplace_back();
         for (std::size_t l = 0; l < kLimits.size(); ++l) r[l] = heldTo(after, n, q.paid, picks[p].vol, kLimits[l]).made;
       }
-      if (buys == perDay || std::find(bought.begin(), bought.end(), s.ticker) != bought.end()) continue;
+      if (buys == perDay || q.paid > m.order || std::find(bought.begin(), bought.end(), s.ticker) != bought.end()) continue;
       const Held h = heldTo(after, n, q.paid, picks[p].vol, out.limits);
       out.trades.push_back({dates[t], after[h.sessions - 1].day, s.ticker, h.made, h.made - s.cost});
       bought.push_back(s.ticker), ++buys;
     }
   }
   return out;
+}
+
+// --- the evening ------------------------------------------------------------------------------------------------------
+// The market's book for its next near-close buy: its test at `order` a buy, the limits it ends on, the models taught on
+// every week so far and the shares to rank.
+inline Book evening(const std::string& market, const std::filesystem::path& store, const std::string& intraday, const std::function<Costs(const std::string&)>& costs, double order) {
+  Market own;
+  std::vector<Lesson> lessons;
+  for (const auto& t : teachers()) {
+    Market m = load(store, t, costs(t.market), t.market == market ? order : kOrder);
+    const auto l = lessonsOf(m);
+    lessons.insert(lessons.end(), l.begin(), l.end());
+    if (t.market == market) own = std::move(m);
+  }
+  if (own.moved.empty()) throw std::runtime_error("no bars of " + market);
+  const Test t = tested(own, quotedDays(own, market, intraday), lessons);
+  const int last = own.moved.rbegin()->first;
+  Book b;
+  b.asOf = dateOf(last), b.limits = t.limits;
+  auto day = own.moved.rbegin();
+  for (int k = 0; k < 5 && day != own.moved.rend(); ++k, ++day) b.market5 += day->second.first;
+  b.models.each.resize(kModels);
+  inParallel(kModels, [&](std::size_t k) { b.models.each[k] = taught(lessons, weekOf(last) + 1, k); });
+  for (const auto& s : own.shares)
+    if (s.bars.back().day == last && s.bars.back().close <= own.order)
+      if (const auto past = pastTo(own, s, s.bars.size())) b.shares.push_back({s.ticker, *past, s.cost});
+
+  // results only: no prices
+  double before = 0, after = 0;
+  int won = 0;
+  std::map<std::string, std::pair<double, int>> years;
+  for (const auto& x : t.trades) {
+    before += x.before, after += x.after, won += x.after > 0;
+    auto& y = years[dateOf(x.day).substr(0, 4)];
+    y.first += x.after, ++y.second;
+  }
+  const double n = std::max<double>(1, double(t.trades.size()));
+  b.test = {{"market", market}, {"asOf", b.asOf}, {"order", order}, {"sessions", t.days}, {"bought", t.trades.size()}, {"won", won}, {"before", before / n}, {"after", after / n}};
+  for (const auto& [y, v] : years) b.test["years"].push_back({{"year", y}, {"bought", v.second}, {"after", v.first / v.second}});
+  for (std::size_t k = t.trades.size() > 5 ? t.trades.size() - 5 : 0; k < t.trades.size(); ++k)
+    b.test["last"].push_back({{"bought", dateOf(t.trades[k].day)}, {"sold", dateOf(t.trades[k].sold)}, {"ticker", t.trades[k].ticker}, {"after", t.trades[k].after}});
+  return b;
 }
 
 }  // namespace near

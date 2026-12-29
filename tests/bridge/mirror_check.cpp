@@ -97,6 +97,9 @@ int main() {
   ::setenv("CAPITAL", "5000", 1);
   const auto o = bridge::book::orders("UK");
   check(o["orders"][0]["quantity"] == 1428 && o["orders"][1]["quantity"] == 833 && o["orders"][2]["quantity"] == 0 && o["market"] == "UK" && o["capital"] == 5000.0, o.dump());
+  const auto dated = nlohmann::ordered_json::parse(R"({"asOf":"2026-12-24"})");  // London closed on 25 and 28 December
+  check(bridge::book::stale(dated, "UK", "2026-12-29").empty() && !bridge::book::stale(dated, "US", "2026-12-29").empty() &&
+            !bridge::book::stale(dated, "UK", "2026-12-30").empty(), "orders of the exchange's own last session are the day's");
   // the markets' shares over the whole: each book's money and amounts scaled so that together they are the whole
   const auto bk = nlohmann::ordered_json::parse(R"({"budget":{"total":20000,"amount":4000,"share":0.5},"orders":[{"capital":4000}],"watch":[{"capital":3000}]})");
   const auto sc = bridge::book::withinAccount(bk, 1.25), same = bridge::book::withinAccount(bk, 0.9);
