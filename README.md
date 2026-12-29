@@ -8,8 +8,11 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 
 - **Candidates:** at every close, every share with a year of IBKR daily bars that trades at least 100,000 a day
   (`minvalue`: an order has to be able to fill).
-- **Viable shares:** a share is no candidate while a round trip in it costs more than `viable` (0.3) of its daily
-  volatility: a trade of a day or two cannot earn that back. The behaviour still learns from its trades.
+- **The funnel:** every close scans the whole market in three steps, cheapest first. A share whose round trip costs more
+  than it usually moves over the days a trade may be held drops out: no trade in it can pay. The behaviour (below) then
+  forecasts the most any trade in each share left could make after its costs, from the share's traits and its round trip
+  alone, and those it cannot see paying drop out. Only the candidates left, the most promising first, have their trades
+  learnt and simulated; they are also the first the 5-minute checks search. No step has a setting of its own.
 - **The book:** each candidate's own trade is learnt first (below); the nested Monte Carlo (`include/strategy/montecarlo.hpp`)
   then simulates those trades, for the candidates whose trade pays after its costs, over the next `hold` sessions from
   every run of real days in the last 750, each once: nothing is drawn at random (the ECGA conditional variance encoder, `ecga.hpp`, shapes their drift and spread): each bought

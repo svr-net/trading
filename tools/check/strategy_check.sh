@@ -5,8 +5,8 @@
 #   costs        the backtest is after costs; the final orders are in order of expected return (after their costs: the
 #                behaviour's calibrated forecast), each with its costs and its chance to fill
 #                and still expected to gain after them, each with a stop (held over the night: never unprotected)
-#   filters      (viable, sure) with them the same: no order changes with later data, each turns shares away, and no
-#                share bought costs more than its part of the daily volatility
+#   the funnel   fewer share-days learnt and simulated than the market has, and with the buy rule (sure) the same: no
+#                order changes with later data, and it turns shares away
 #   exchanges    a market of two exchanges, most shares on one closed on the last day: its shares are still there to buy
 #   lead         every run with a lead market's moves (--lead), twice the market's own mean gap to its next open: the
 #                gap's beta on it learnt as 0.5, the orders set from the open it implies (the look-ahead and back end
@@ -33,20 +33,24 @@ LIVE="--param stopslip=0.1 --param staleopen=1 --param mcnnstep=5 --param mcesl=
 # every run at once (each back end's, and the shorter market's): the checks take the longest run's time, not their sum
 pids=""
 for b in $backs; do
-  X_TRADELOG="$W/$b.log" "$BIN" --csv "$W/full.csv" --costs US --backend "$b" $LIVE --json "$W/$b.json" --orders "$W/$b.orders" --trace "$W/$b.tr" --levels "$W/$b.levels" > "$W/$b.out" &
+  OFM_LEARN_CACHE="$W/learnt-$b" X_TRADELOG="$W/$b.log" "$BIN" --csv "$W/full.csv" --costs US --backend "$b" $LIVE --json "$W/$b.json" --orders "$W/$b.orders" --trace "$W/$b.tr" --levels "$W/$b.levels" > "$W/$b.out" &
   pids="$pids $!"
 done
-"$BIN" --csv "$W/cut.csv" --costs US $LIVE --trace "$W/cut.tr" > /dev/null &
+OFM_LEARN_CACHE="$W/learnt-cut" "$BIN" --csv "$W/cut.csv" --costs US $LIVE --trace "$W/cut.tr" > /dev/null &
 pids="$pids $!"
-for m in full cut; do
-  X_TRADELOG="$W/$m.slog" "$BIN" --csv "$W/$m.csv" --costs US $LIVE --param sure=1 --param viable=0.026 --trace "$W/$m.sure" > "$W/$m.sout" &
-  pids="$pids $!"
-done
 # most shares on an exchange closed on the last day, the others trading (its last 400 days: a year to learn from)
 tail -n 400 "$W/days.csv" | awk -F, -v OFS=, 'NR == FNR { day[$1]; last = $1; next } FNR == 1 { print; next } { $2 = ($2 ~ /0$/ ? "A:" : "B:") $2 } ($1 in day) && !($1 == last && $2 ~ /^B:/)' - "$W/full.csv" > "$W/two.csv"
 "$BIN" --csv "$W/two.csv" --costs US --backend serial $LIVE --orders "$W/two.json" > /dev/null &
 pids="$pids $!"
 for p in $pids; do wait "$p" || { echo "FAIL: a run of the checks failed"; exit 1; }; done
+# with the buy rule, on the trades each market's own run learnt
+mv "$W/learnt-$b" "$W/learnt-full"
+pids=""
+for m in full cut; do
+  OFM_LEARN_CACHE="$W/learnt-$m" "$BIN" --csv "$W/$m.csv" --costs US $LIVE --param sure=1 --trace "$W/$m.sure" > "$W/$m.sout" &
+  pids="$pids $!"
+done
+for p in $pids; do wait "$p" || { echo "FAIL: a run with the buy rule failed"; exit 1; }; done
 first=""
 for b in $backs; do
   sed 's/"backend":"[a-z]*"//' "$W/$b.json" > "$W/$b.cmp"
@@ -59,9 +63,9 @@ n=$(wc -l < "$W/cut.tr")
 [ "$n" -gt 10 ] || { echo "FAIL: only $n orders on the shorter market"; exit 1; }
 head -n "$n" "$W/$first.tr" | cmp -s - "$W/cut.tr" || { echo "FAIL: an order changed with later data (look-ahead)"; exit 1; }
 ns=$(wc -l < "$W/cut.sure")
-{ [ "$ns" -gt 0 ] && [ "$ns" -lt "$n" ] && grep -q "the buy rule: [1-9]" "$W/full.sout" && grep -q "never bought: [1-9]" "$W/full.sout"; } || { echo "FAIL: the filters: $ns orders against $n without them"; exit 1; }
-head -n "$ns" "$W/full.sure" | cmp -s - "$W/cut.sure" || { echo "FAIL: with the filters an order changed with later data (look-ahead)"; exit 1; }
-awk -F, 'NR == 1 { for (i = 1; i <= NF; i++) c[$i] = i; next } $c["cost"] > 0.026 * $c["sigma"] * (1 + 1e-4) { bad++ } END { exit bad > 0 }' "$W/full.slog" || { echo "FAIL: a share bought that is not viable"; exit 1; }
+{ [ "$ns" -gt 0 ] && [ "$ns" -lt "$n" ] && grep -q "the buy rule: [1-9]" "$W/full.sout"; } || { echo "FAIL: the buy rule: $ns orders against $n without it"; exit 1; }
+awk '/the funnel:/ { ok = $4 >= $10 && $10 > $12 && $12 > 0 } END { exit !ok }' "$W/full.sout" || { grep "the funnel:" "$W/full.sout"; echo "FAIL: the funnel: no share dropped before its trades are learnt"; exit 1; }
+head -n "$ns" "$W/full.sure" | cmp -s - "$W/cut.sure" || { echo "FAIL: with the buy rule an order changed with later data (look-ahead)"; exit 1; }
 grep -q "held up to 2 sessions" "$W/$first.out" || { cat "$W/$first.out"; echo "FAIL: the held book did not run"; exit 1; }
 grep -q "the market's open moved 0.500 times the lead's move" "$W/$first.out" || { grep "lead:" "$W/$first.out"; echo "FAIL: the lead's beta not learnt (0.5)"; exit 1; }
 jq -e '.lead.beta > 0.4999 and .lead.beta < 0.5001 and .lead.after == .asOf' "$W/$first.orders" > /dev/null || { jq -c .lead "$W/$first.orders"; echo "FAIL: the orders file's lead"; exit 1; }
@@ -112,9 +116,10 @@ done
 # volatilities under the price now
 jq -e '(.levels | length) > 0 and all(.levels[]; .stopLearnt and .stop > 0 and (1 - .stop / .close) / .sigma <= 5 + 1e-9)' "$W/rescan.json" > /dev/null \
   || { echo "FAIL: a held share's level without a learnt stop, or one over 5 daily volatilities under its price"; jq -c '.levels[] | {ticker, close, sigma, stop}' "$W/rescan.json"; exit 1; }
-# and with every share falling 1% a day, no bracket expected to gain: each position's is still learnt (the least costly)
+# and with every share falling 1% a day, no bracket expected to gain: each position's is still learnt (the least costly);
+# a setting of the last scan's the engine has since dropped does not stop a check
 awk -F, -v OFS=, 'NR == 1 { print; next } !($1 in n) { n[$1] = ++k } { f = exp(-0.01 * n[$1]); for (j = 3; j <= 6; j++) $j = sprintf("%.6f", $j * f); print }' "$W/full.csv" > "$W/falls.csv"
 tail -n +2 "$W/full.csv" | cut -d, -f2 | sort -u | sed 's/$/ 2/' > "$W/held.txt"
-"$BIN" --csv "$W/falls.csv" --costs US $LIVE --param minvalue=1 --param recovery=1 --rescan "$W/held.txt" --orders "$W/falls.json" > /dev/null || { echo "FAIL: the rescan of falling shares did not run"; exit 1; }
+"$BIN" --csv "$W/falls.csv" --costs US $LIVE --param minvalue=1 --param recovery=1 --param dropped=1 --rescan "$W/held.txt" --orders "$W/falls.json" > /dev/null || { echo "FAIL: the rescan of falling shares did not run"; exit 1; }
 jq -e '(.levels | length) > 0 and all(.levels[]; .stopLearnt and .stop > 0)' "$W/falls.json" > /dev/null || { echo "FAIL: a falling position left without a learnt bracket"; jq -c '.levels[]' "$W/falls.json"; exit 1; }
 echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop; the watchlist ($(jq '.watch | length' "$W/$first.orders") shares) each with a stop and a gain after costs, none of the orders; the rescan holds $(jq '[.orders[] | select(.held == true)] | length' "$W/rescan.json") of 3 held shares on from now"

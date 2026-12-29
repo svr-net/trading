@@ -143,6 +143,24 @@ struct NnProfile {
     for (std::size_t k = 0; k < kP; ++k) v += w[k] * x[k];
     return v;
   }
+  // The most it could forecast for any trade in the share, before the trade is learnt: its ranks and its round trip (in
+  // its daily volatility) as they are, the order's other traits each at their best fifth.
+  template <class F>
+  double best(const F* f, double trip) const {
+    double v = w[kE] + w[kE + 1];
+    for (std::size_t k = 0; k < kT; ++k) {
+      const double* e = &w[k * (kQ - 1)];
+      if (k < kNR || k + 1 == kT) {
+        const float x = float(k < kNR ? double(f[k]) : trip);
+        std::size_t q = 0;
+        while (q + 1 < kQ && x > cut[k][q]) ++q;
+        v += q ? e[q - 1] : 0.0;
+      } else {
+        v += std::max(0.0, *std::max_element(e, e + kQ - 1));
+      }
+    }
+    return v;
+  }
   // its calibrated forecast for a candidate: what the trades it forecast alike made after their costs (in volatilities)
   template <class F, class G>
   double expected(const F* f, const G* tf) const { return ca + cb * nv(f, tf); }
@@ -330,6 +348,14 @@ class DiffNet {
   template <class F, class G>
   double errorOf(const F* f, const G* tf) const { return gate_.error(f, tf); }
   bool gated() const { return gate_.fitted; }
+  bool judges() const { return gate_.fitted && gate_.calibrated; }  // it forecasts what an order makes after its costs
+  // The most any trade in a share could be forecast to make after its costs, known before one is learnt: at 0 or under,
+  // none in it is ever bought.
+  template <class F>
+  double promiseOf(const F* f, double trip) const {
+    const double v = gate_.best(f, trip), e = gate_.ca + gate_.cb * v;
+    return filters() ? std::min(v, e) : e;
+  }
   bool filters() const { return gate_.fitted && gate_.proven; }  // its record in this market shows it keeps the better trades
   const NnProfile& behaviour() const { return gate_; }
   // The other markets' trades the behaviour learns from too (each usable from the first day after its outcome's).
