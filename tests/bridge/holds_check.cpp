@@ -1029,8 +1029,18 @@ static std::string otherBooks() {
                  {"levels", ojson::array({{{"ticker", "AAA"}, {"close", 351}, {"take", 372.4}, {"stop", 331.5}, {"stopLearnt", true}, {"days", 3}},
                                           {{"ticker", "CCC"}, {"close", 80}, {"take", nullptr}, {"stop", 74.2}, {"stopLearnt", false}, {"days", 3}}})}};
   });
+  double paid = 0;
+  for (const auto& p : b.positions())  // its own book's bracket working at IBKR
+    if (p.share.symbol == "AAA") {
+      paid = p.avgCost;
+      b.place(p.share, bridge::NewOrder::of("SELL", "STP", p.qty, 0, 330, "ofm-UKM-2026-W1-xL", "GTC"));
+      b.place(p.share, bridge::NewOrder::of("SELL", "LMT", p.qty, 370, 0, "ofm-UKM-2026-W1-xT", "GTC"));
+    }
   std::string guarded = h3.run(ojson());
   for (const auto& l : h3.lines()) guarded += "\n  " + l;
+  const ojson steps = state(st)["intraday"]["levels"][TODAY]["AAA"];
+  check(paid > 0 && !steps.empty() && steps.back()[1] == paid && steps.back()[2] == 370.0 && steps.back()[3] == 330.0,
+        "the chart's record of a guarded share: the price paid and its own book's take-profit and stop: " + steps.dump());
   const ojson lv = state(st)["levels"];
   check(told.count("AAA") && told.at("AAA") == 3 && told.count("CCC") && told.at("CCC") == 3 && !told.count("ZZZ") && barsFor.count("AAA") && barsFor.count("CCC"),
         "momentum's held shares asked about, each with its sessions left (ZZZ, not held, not): " + ojson(told).dump() + " " + guarded);
