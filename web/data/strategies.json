@@ -130,7 +130,7 @@
      "entrypart": 0.2,
      "learnsize": 2048.0,
      "mccost": 0.0,
-     "mcwindow": 750.0,
+     "mcwindow": 1500.0,
      "tradewindow": 250.0
     }
    }
