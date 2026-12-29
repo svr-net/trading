@@ -78,7 +78,7 @@
       }
     },
     "US": {
-      "near": true,
+      "near": {"under": "FRA:SXR8"},
       "live": {
         "name": "model",
         "params": {

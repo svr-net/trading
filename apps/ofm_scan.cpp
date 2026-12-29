@@ -1888,7 +1888,7 @@ int cmdNear(const std::vector<std::string>& a) {
   const ojson config = readOJson("config/markets.json"), acc = config.value("account", ojson::object());
   const auto rates = fxRates("data/futures.csv");
   const double daily = dailyOf(acc, rates);
-  ojson budget;
+  ojson budget = ojson::object();
   tryOJson("report/budget.json", budget);
   const Record ordinary = recordOf(budget.value("record", ojson::object()));
   const auto moneyFor = [&](const std::map<int, double>& test) {
@@ -1900,7 +1900,8 @@ int cmdNear(const std::vector<std::string>& a) {
   const auto costs = [&](const std::string& m) {
     return Costs::read(m, true, m == "UK" ? "tools/eoddata/aim.txt" : "", store + "/spreads/" + m, m == "EU" || m == "APAC" ? "tools/venues.txt" : "");
   };
-  const near::Book b = near::evening(market, store, a[3], costs, moneyFor);
+  const ojson setting = config["markets"][market].value("near", ojson());
+  const near::Book b = near::evening(market, setting.is_object() ? setting.value("under", std::string()) : "", store, a[3], costs, moneyFor);
   writeFile(store + "/orders/" + market + "-near.json", b.json().dump());
   writeFile(a[4], b.test.dump());
   std::printf("near-close: %s after %s: %d bought of %d sessions, %d won, %+.2f%% a trade before costs, %+.2f%% after at %.0f an order; %zu shares to rank next\n", market.c_str(), b.asOf.c_str(),
@@ -2702,6 +2703,10 @@ int cmdTest() {
     costs.market = "US", costs.spreadOther = 0.001;
     const auto run = [&](int slots) { return near::tested(m, offered, {near::Models{{before}}}, near::spreadOver(m, costs, 1000 * slots, slots)); };
     const near::Test four = run(4);
+    m.under = {{703, false}, {704, true}, {705, false}};
+    const near::Test fell704 = run(4);
+    m.under.clear();
+    check(fell704.trades.size() == 1 && fell704.trades[0].day == 705, "near-close: only bought the day after its fund ended under its average");
     check(four.trades.size() == 2 && run(1).trades.size() == 1, "near-close: one buy a day, into a free position");
     double made = 0;
     for (const auto& [d, x] : four.record(m)) made += x;

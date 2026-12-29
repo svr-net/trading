@@ -175,7 +175,8 @@ class Bridge {
     std::string checked, restarted, note;
   } gateway;
   bool buys = true;
-  std::set<std::string> buysOff;
+  enum class Buys { none, near, all };  // config/buys.json: false; "near" (its near-close buys alone); else all
+  std::map<std::string, Buys> buysIn;   // the markets that do not make them all
   std::string buysNote = "on (config/buys.json not read yet)";
 
   // The bridge's last actions, kept in its history folder (actions-<role>.json): a restart or an update keeps them,
@@ -313,22 +314,23 @@ class Bridge {
   void readBuys() {
     try {
       const ojson j = ojson::parse(std::ifstream(history / "buys.json"));
-      std::set<std::string> off;
+      std::map<std::string, Buys> in;
       if (j.contains("markets") && j["markets"].is_object())
         for (const auto& [k, v] : j["markets"].items())
-          if (v.is_boolean() && !v.get<bool>()) off.insert(k);
+          if (v == false || v == "near") in[k] = v == false ? Buys::none : Buys::near;
       std::lock_guard<std::mutex> l(m_);
       buys = !(j.contains("buys") && j["buys"].is_boolean() && !j["buys"].get<bool>());
-      buysOff = off;
+      buysIn = in;
       std::string o;
-      for (const auto& x : off) o += (o.empty() ? "" : ", ") + x;
-      buysNote = std::string(buys ? "on" : "off") + (off.empty() ? "" : ", no new buys in " + o) + " (config/buys.json, read " + stamp() + ")";
+      for (const auto& [k, v] : in) o += (v == Buys::none ? ", no new buys in " : ", only near the close in ") + k;
+      buysNote = std::string(buys ? "on" : "off") + o + " (config/buys.json, read " + stamp() + ")";
     } catch (...) {
     }
   }
-  bool marketBuys(const std::string& m) {
+  Buys marketBuys(const std::string& m) {
     std::lock_guard<std::mutex> l(m_);
-    return !buysOff.count(m);
+    const auto i = buysIn.find(m);
+    return i == buysIn.end() ? Buys::all : i->second;
   }
 
   // --- a step: the bars fetches paused while it runs (they slow the gateway's other answers)
@@ -406,11 +408,11 @@ class Bridge {
       return {false, e.what()};
     }
   }
-  // The market's book on the newest split: together never more than the account's money. Its buying switched off: no
-  // orders and no money, so neither the placing nor a check's search buys.
-  ojson sized(const std::string& m, double shares, const std::map<std::string, double>& split) {
+  // The market's book on the newest split: together never more than the account's money. These buys of the market's
+  // switched off: no orders and no money, so neither the placing nor a check's search buys.
+  ojson sized(const std::string& m, double shares, const std::map<std::string, double>& split, Buys which = Buys::all) {
     ojson bk = book::withinAccount(orders(m), shares, m, split);
-    return marketBuys(m) ? bk : book::onSplit(std::move(bk), 0);
+    return marketBuys(m) >= which ? bk : book::onSplit(std::move(bk), 0);
   }
   Done placeHolds(const std::string& m) {
     return step([&]() -> Done {
@@ -433,7 +435,7 @@ class Bridge {
     return step([&]() -> Done {
       const auto evening = store::read("orders/" + m + "-near.json");
       if (!evening.body) return {true, "no near-close buys in this market", false};
-      ojson bk = sized(m, book::sharesOfAll(), book::latestSplit());
+      ojson bk = sized(m, book::sharesOfAll(), book::latestSplit(), Buys::near);
       bk["near"] = ojson::parse(*evening.body);
       if (const std::string old = stale(bk["near"], m); !old.empty()) return {false, old + ": no near-close buy"};
       const auto r = holds(m, "near", bk);
@@ -495,7 +497,7 @@ class Bridge {
       }
       if (action == "guard") bk = stateOf(holdState(m)).value("levels", ojson::object());  // learnt by the hold book's rescan
       const auto avoid = holdSymbols(m);
-      const bool buysOn = marketBuys(m) && [this] { std::lock_guard<std::mutex> l(m_); return buys; }();
+      const bool buysOn = marketBuys(m) == Buys::all && [this] { std::lock_guard<std::mutex> l(m_); return buys; }();
       ojson r;
       try {
         r = isolated(m + " momentum " + action, kJobSeconds, [&] {
@@ -850,7 +852,8 @@ class Bridge {
     });
     const bool over = !live(m);
     if (d.ok && !got.is_null()) {
-      got["buys"] = marketBuys(m);
+      const Buys on = marketBuys(m);
+      got["buys"] = on == Buys::near ? ojson("near") : ojson(on == Buys::all);
       const auto next = bridge::calendar::upcoming(m, today(m), 1);
       chance::add(got, !next.empty() && clockNow() >= next[0].opens && clockNow() < next[0].closes, [&](const std::string& code) { return sessionsOf(m, code); });
     }

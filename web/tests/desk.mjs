@@ -34,6 +34,7 @@ const files = {
       { label: 'Position profit', value: 15.25, currency: 'GBP', profit: true }],
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
   'bridge/cloud/INDEX/state.json': JSON.stringify({ market: 'INDEX', date: today, shares: [], held: [], buys: false }),
+  'bridge/cloud/US/state.json': JSON.stringify({ market: 'US', date: today, shares: [], held: [], buys: 'near' }),
   'bridge/cloud/EU/state.json': JSON.stringify({ market: 'EU', date: today, shares: [], held: [], charge: 4 }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, checks: { day: today, count: 42, last: now, ok: true, every: 5, searched: 412, fault: '' },
     sessions: [{ day: today, opens: new Date(Date.now() - 3600e3).toISOString(), closes: new Date(Date.now() + 7200e3).toISOString() }],
@@ -57,7 +58,7 @@ const order = (ticker, placed, capital) => ({ ticker, limit: -0.01, takeBuy: 0.0
 const data = {
   // (its orders kept apart; the newest split gives it a share of nothing, 2.4e-129 as a split's weights come: none, not
   // its kept orders at 0 each, 18 Dec)
-  '/data/us.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 10, amount: 0, share: 0, full: 10000, currency: 'USD' }, orders: [], unfunded: [order('UUU', true, 0), order('VVV', true, 0)] }),
+  '/data/us.json': JSON.stringify({ asOf: '2026-12-11', near: { order: 5000, commission: 1, bought: 90, after: 0.008, under: { fund: 'FRA:SXR8', now: false } }, budget: { total: 0, trades: 10, amount: 0, share: 0, full: 10000, currency: 'USD' }, orders: [], unfunded: [order('UUU', true, 0), order('VVV', true, 0)] }),
   // the UK's next session: a placed order (the page's tests do not hang on the day's real orders, which can be none)
   '/data/uk.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 20000, trades: 2, amount: 10000, share: 0.5, currency: 'GBP' },
     orders: [{ ...order('AAA', true, 10000), rank: 1, of: 40, sigma: 0.02, fill: 0.3, ifFilled: 0.01, cost: 0.002, probs: { final: 0.2, take: 0.3, stop: 0.2 } }] }),
@@ -114,7 +115,7 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.click('#markets button[data-m="APAC"]');
   await page.waitForFunction(() => { const t = document.getElementById('next').textContent, n = document.getElementById('next-note').textContent; return /PPP/.test(t) && /QQQ/.test(t) && /1,000/.test(t) && /2,000/.test(n); }, null, { timeout: 10000 });
   await page.click('#markets button[data-m="US"]');
-  await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /no money for this market/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /only buys near the close.*no buys while its index fund \(SXR8\) is over its 200-day average.*90 trades/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="INDEX"]');
   await page.waitForFunction(() => /New buys are switched off/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="EU"]');
