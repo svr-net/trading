@@ -855,7 +855,7 @@ class Bridge {
         const ojson late = Late::desk(stateOf(lateState(m)), day);
         for (const auto& [sym, p] : late.items())
           if (!others.contains(sym)) others[sym] = p;
-        ojson s = steps::state(*ib, m, list, book::capital(), day, stateOf(holdState(m)), others);
+        ojson s = steps::state(*ib, m, list, day, stateOf(holdState(m)), others);
         ib->close();
         return s;
       });

@@ -263,43 +263,40 @@ inline std::string isoNow() {
 // otherBooks: the other books' shares by ticker (weekly momentum's, the last half-hour's: since, days, closes, qty, entry,
 // "exit", how each leaves; "guarded" with bracketTake and bracketStop when its book keeps them working: weekly
 // momentum's), held rows beside the hold book's.
-inline ojson state(Broker& ib, const std::string& market, const std::string& tickers, double capital, const std::string& today,
+inline ojson state(Broker& ib, const std::string& market, const std::string& tickers, const std::string& today,
                    const ojson& holdBook = ojson::object(), const ojson& otherBooks = ojson::object()) {
-  // sref: the hold book's protective orders (any day's: a position's stop and take-profit, the safety net's stops)
-  const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today, sref = "ofm-" + market + "S";
-  const auto ours = [&](const std::string& r) { return r.rfind(ref, 0) == 0 || r.rfind(href, 0) == 0 || r.rfind(sref, 0) == 0; };
+  // a position's stop or take-profit (the hold book's and the safety net's, any day's; the other books' -xL and -xT)
+  const auto keeps = [sref = "ofm-" + market + "S"](const std::string& r) { return r.starts_with(sref) || r.ends_with("-xL") || r.ends_with("-xT"); };
   const auto my = mine(tickers, market);
   ojson rows = ojson::object();
   const auto row = [&](const Share& c) -> ojson& {
     if (!rows.contains(c.symbol))
       rows[c.symbol] = {{"ticker", c.symbol}, {"currency", c.currency}, {"state", ""}, {"limit", nullptr}, {"stop", nullptr}, {"take", nullptr},
                         {"bought", 0.0},      {"buy", nullptr},         {"sold", 0.0}, {"sell", nullptr},  {"soldBy", ""},     {"held", 0.0},
-                        {"price", nullptr},   {"pnl", 0.0},             {"open", nullptr}, {"fees", 0.0}, {"feesKnown", false}, {"ordered", nullptr},
-                        {"note", ""}};
+                        {"price", nullptr},   {"pnl", 0.0},             {"open", nullptr}, {"fees", 0.0}, {"note", ""}};
     return rows[c.symbol];
   };
   std::map<long long, Ord> orders;
   auto all = ib.openOrders();
   for (const auto& o : ib.completedOrders()) all.push_back(o);
   for (const auto& o : all) {
-    if (!ours(o.ref)) continue;
+    if (!marketRef(o.ref, market)) continue;
     orders[o.permId] = o;  // a sale's order (what sold it)
-    const bool protective = o.ref.rfind(sref, 0) == 0;
+    const bool protective = keeps(o.ref), out = protective || o.action == "SELL";  // (a short position's are buys)
     if (protective && (o.dead() || o.status == "Filled")) continue;  // a protective order shown while it works
     ojson& r = row(o.share);
-    if (o.action == "BUY" && o.parentId == 0 && o.type == "LMT") {
+    if (!out && o.parentId == 0 && o.type == "LMT") {
       r["limit"] = fin(o.limit);
       r["buyStatus"] = o.status;
-      r["ordered"] = (r["ordered"].is_null() ? 0.0 : r["ordered"].get<double>()) + o.qty;
-    } else if (o.action == "SELL" && (o.type == "STP" || o.type == "TRAIL")) {
+    } else if (out && (o.type == "STP" || o.type == "TRAIL")) {
       r["stop"] = o.type == "STP" ? fin(o.aux) : fin(o.trailStop);
-    } else if (o.action == "SELL" && o.type == "LMT" && (o.parentId != 0 || protective)) {
+    } else if (out && o.type == "LMT" && (o.parentId != 0 || protective)) {
       if (r["take"].is_null()) r["take"] = fin(o.limit);
     }
   }
   std::map<std::pair<std::string, std::string>, double> bv;
   for (const auto& f : ib.fills()) {
-    if (!ours(f.ref)) continue;
+    if (!marketRef(f.ref, market)) continue;
     ojson& r = row(f.share);
     const std::string k = f.side == "BOT" ? "bought" : "sold";
     r[k] = r[k].get<double>() + f.shares;
@@ -322,35 +319,18 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
       s.insert(by);
       r["soldBy"] = join({s.begin(), s.end()}, ", ");
     }
-    if (f.commission != 0 && std::fabs(f.commission) < 1e300) {
-      r["fees"] = r["fees"].get<double>() + f.commission;
-      r["feesKnown"] = true;
-    }
+    // IBKR's own realised profit, after commissions (a share bought on an earlier day has no buy among today's fills)
+    if (std::fabs(f.commission) < 1e300) r["fees"] = r["fees"].get<double>() + f.commission;
+    if (std::fabs(f.realizedPnl) < 1e300) r["pnl"] = r["pnl"].get<double>() + f.realizedPnl;
   }
   for (const auto& [key, value] : bv) {
     ojson& r = rows[key.first];
     const double q = r[key.second];
     r[key.second == "bought" ? "buy" : "sell"] = q != 0 ? ojson(value / q) : ojson();
   }
-  for (auto& r : rows) {
-    if (r["sold"].get<double>() != 0 && !r["buy"].is_null() && !r["sell"].is_null()) {
-      double mag = 1.0;
-      for (const auto& f : ib.fills()) {
-        if (f.share.symbol != r["ticker"].get<std::string>()) continue;
-        const Ticks t = ib.ticks(f.share);
-        mag = t.magnifier == 0 ? 1.0 : t.magnifier;
-        if (mag == 1.0 && !r["ordered"].is_null() && !r["limit"].is_null() && capital > 0) {
-          const double k = r["ordered"].get<double>() * r["limit"].get<double>() / capital;
-          mag = k > 0 && std::fabs(std::log(k / 100.0)) < std::fabs(std::log(k)) ? 100.0 : 1.0;
-        }
-        break;
-      }
-      r["pnl"] = std::min(r["sold"].get<double>(), r["bought"].get<double>()) * (r["sell"].get<double>() - r["buy"].get<double>()) / mag - r["fees"].get<double>();
-    }
-  }
   const auto holdings = ib.portfolio();
   for (const auto& it : holdings) {
-    if (it.qty <= 0 || (!in(my, it.share.symbol) && !rows.contains(it.share.symbol))) continue;
+    if (it.qty == 0 || (!in(my, it.share.symbol) && !rows.contains(it.share.symbol))) continue;
     ojson& r = row(it.share);
     r["held"] = it.qty;
     r["price"] = fin(it.marketPrice);
@@ -364,11 +344,12 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     const std::string st = r.contains("buyStatus") && r["buyStatus"].is_string() ? r["buyStatus"].get<std::string>() : "";
     r.erase("buyStatus");
     const double held = r["held"], bought = r["bought"], sold = r["sold"];
+    const bool opened = (held < 0 ? sold : bought) != 0;  // opened today (a short position by its sale)
     const bool w = waiting.count(r["ticker"].get<std::string>()) > 0;
     const std::string by = r["soldBy"].get<std::string>();
-    if (held != 0 && bought == 0) r["state"] = std::string("held from an earlier day") + (w ? ", sale waiting" : "");
-    else if (held != 0) r["state"] = std::string("bought, held") + (w ? ", sale placed" : "");
-    else if (bought != 0 && sold >= bought) r["state"] = "sold (" + (by.empty() ? std::string("sale") : by) + ")";
+    if (held != 0 && !opened) r["state"] = std::string("held from an earlier day") + (w ? ", sale waiting" : "");
+    else if (held != 0) r["state"] = std::string(held < 0 ? "sold short, held" : "bought, held") + (w ? ", sale placed" : "");
+    else if (sold != 0 && sold >= bought) r["state"] = "sold (" + (by.empty() ? std::string("sale") : by) + ")";
     else if (st == "Cancelled" || st == "ApiCancelled" || st == "Inactive") r["state"] = st == "Cancelled" ? "not bought (expired)" : "refused by IBKR";
     else if (st == "Filled") r["state"] = "bought";
     else if (!st.empty() && st != "null") r["state"] = "waiting to buy";
@@ -403,7 +384,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
   for (const auto& r : shares) {
     dayPnl += val(r, "pnl") + val(r, "open");
     if (cur.empty() && r["currency"].is_string()) cur = r["currency"];
-    bought += val(r, "bought") > 0, heldN += val(r, "held") > 0;
+    bought += val(r, "bought") > 0, heldN += val(r, "held") != 0;
   }
   // the hold book's positions still held at IBKR, as the desk shows them: each with its price and open P&L, its bracket's levels
   // as moves from the price, and its session of the ones it may be held; today's buys among them from their fill (the book
@@ -440,8 +421,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     for (const auto& o : all) {
       std::string s = o.share.symbol;
       std::replace(s.begin(), s.end(), ' ', '.');
-      const bool own = ours(o.ref) || o.ref.rfind("ofm-" + market + "M-", 0) == 0 || o.ref.rfind("ofm-" + market + "L-", 0) == 0;
-      if (s != t || o.action != closing || o.dead() || o.status == "Filled" || !own) continue;
+      if (s != t || o.action != closing || o.dead() || o.status == "Filled" || !marketRef(o.ref, market)) continue;
       stopOn = stopOn || o.type == "STP" || o.type == "TRAIL", takeOn = takeOn || o.type == "LMT";
     }
     // another book's share: its book's exit, after its stop and take-profit when its book keeps them (guarded: weekly

@@ -184,6 +184,10 @@ class FakeBroker : public Broker {
     Fill f;
     f.share = t->share, f.side = t->order.action == "BUY" ? "BOT" : "SLD", f.shares = qty, f.price = price, f.ref = t->order.ref;
     f.permId = t->id, f.execId = "e" + std::to_string(fillList.size());
+    // what the fill closes of the position, at its average cost (IBKR's realised profit)
+    for (const auto& p : positions())
+      if (p.share.conId == t->share.conId && (p.qty > 0) == (f.side == "SLD"))
+        f.realizedPnl = std::min(qty, std::fabs(p.qty)) * (price - p.avgCost) * (p.qty > 0 ? 1 : -1);
     fillList.push_back(f);
   }
   T* find(const std::string& sym, const std::string& action) {
