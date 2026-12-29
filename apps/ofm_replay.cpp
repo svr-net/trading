@@ -381,6 +381,9 @@ int main(int argc, char** argv) {
   if (!rescanArgs.empty()) {
     if (lc.empty()) die("--rescan needs --learn-cache");
     setenv("RESCAN_DIR", (fs::temp_directory_path() / ("ofm-replay-rescan-" + std::to_string(::getpid()))).c_str(), 1);
+    const fs::path actors = fs::path(std::getenv("RESCAN_DIR")) / "actors";  // the checks' learners, kept from session to session
+    fs::create_directories(actors);
+    setenv("OFM_ACTORS", actors.c_str(), 1);
     setenv("OFM_INTRADAY", ix.c_str(), 1);  // the checks learn from their minute on this clone's 5-minute bars (before each session)
   }
   // the session's folder, as the bridge's; the evening's bars the one file of every session (a check reads each share's

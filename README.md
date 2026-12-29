@@ -68,14 +68,10 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the
-  learner's grid sums are one fused, branch-free sweep. In the 5-minute checks the learners are virtual actors: a
-  share's state (its window's sums over the sessions the day so far cannot change) is kept in the session's folder
-  under the fingerprint of all it read, so each check after the session's first adds only the last sessions, with the
-  same numbers (only for the trades learnt in the evening's frame: one learnt from the check's minute differs at every
-  check); a check reads none of the learn cache and the bridge reads the evening's bars once a session (a check:
-  about 114 ms of engine time to 14 ms in the UK; a replayed fortnight 143 s to 40 s, the same days and fills). A
-  check reads each share's last 1000 sessions only: the Monte Carlo's futures are the last 750 sessions'
-  own, so its orders are the same as from the whole 10 years (the US's discovery checks 5.1 s to 2.8 s).
+  learner's grid sums are one fused, branch-free sweep. In the replay's 5-minute checks the learners are virtual
+  actors: a share at a minute of the day keeps its window's sums in a file, and the next session's check at that minute
+  adds only the sessions since, with the same numbers (`OFM_ACTORS`; the window starts with its calendar quarter). A
+  check reads each share's last 1000 sessions: the Monte Carlo's futures are the last 750 sessions' own.
   The scan replays the split's year (each setting's last 250 sessions; on 10 years every session with 5-minute bars
   was 790 in the UK, past the scan's 300 minutes) and keeps its checks' learning a session a file
   (`OFM_CHECKS_CACHE`, in GitHub's Actions cache from night to night: derived, the US's about 90 MB a setting).

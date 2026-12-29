@@ -5,8 +5,7 @@
 // minute (the engine's --split, below): its share's past sessions bought at their price after as many bars as today
 // has, their rest its first held session. A check learns only the session so far,
 // so the learn cache's files are not copied (the engine reads none of them in a check: their fingerprint is its
-// settings'); its learners are virtual actors whose state is kept in the session's folder (actors/: OFM_ACTORS), so
-// each check after the session's first adds only the sessions the day so far can change.
+// settings').
 #pragma once
 
 #include <fcntl.h>
@@ -188,7 +187,7 @@ inline std::string row(const std::vector<std::string>& cols, const std::string& 
 // learnt from the session so far as a finished day learnt tomorrow's trade and placed it today: its buys lost after
 // costs in the UK's replayed year). The 5-minute history: the replay's own clone (OFM_INTRADAY) in place, else the
 // store's month files of the learning window, copied to the session's folder once a session (the store's layout).
-inline constexpr int kSplitMonths = 14;  // the learning window (250 sessions) and its holding periods, in months
+inline constexpr int kSplitMonths = 16;  // the learning window (250 sessions, from its quarter's start), in months
 
 // The month of `day` (yyyy-mm-dd) and the n-1 before it, newest first ("yyyy-mm").
 inline std::vector<std::string> monthsTo(const std::string& day, int n) {
@@ -264,9 +263,16 @@ inline void writeSplit(const fs::path& file, const fs::path& root, const std::st
 // held: the shares held, each with the sessions it may still be held (today's included): judged by holding them from
 // now, not as buys (a line "TICKER n" of the engine's --rescan list).
 // A check reads each share's last 1000 sessions: the engine's longest look back is the Monte Carlo's 750, and its
-// draws are keyed by date, so its orders are the same as from the whole history (the US's discovery checks on 10
-// years, 25 Dec: the same orders from 2016's start as from mid-2023's; 5.1 s a check on 2016's, 2.8 s on 2023's)
+// draws are keyed by date, so its orders are the same as from the whole history. They start with their first session's
+// calendar quarter, so one session's check reads the same history as the one before it, and the learners' kept sums
+// (the engine's OFM_ACTORS) hold to the last digit.
 inline constexpr std::size_t kCheckSessions = 1000;
+inline std::span<const std::pair<std::size_t, std::string>> recent(std::span<const std::pair<std::size_t, std::string>> h) {
+  const auto quarter = [&](std::size_t k) { return h[k].second.substr(0, 5) + char('0' + (std::stoi(h[k].second.substr(5, 2)) - 1) / 3); };
+  std::size_t k = h.size() > kCheckSessions ? h.size() - kCheckSessions : 0;
+  while (k > 0 && quarter(k - 1) == quarter(k)) --k;
+  return h.subspan(k);
+}
 
 inline nlohmann::ordered_json run(const std::string& market, const std::string& day, const Bars& bars, const std::map<std::string, long long>& held = {}, int seconds = 120) {
   const fs::path dir = prepared(market, day);
@@ -282,7 +288,7 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
     for (const auto& [tk, b] : bars)
       if (const auto r = ev->rows.find(tk); r != ev->rows.end())
         if (const auto h = before(r->second, day); !h.empty())
-          for (const auto& x : h.subspan(h.size() > kCheckSessions ? h.size() - kCheckSessions : 0)) lines.push_back(&x);
+          for (const auto& x : recent(h)) lines.push_back(&x);
     std::sort(lines.begin(), lines.end(), [](const auto* x, const auto* y) { return x->first < y->first; });
     std::ofstream out(dir / "now.csv");
     out << ev->header << "\n";
@@ -319,8 +325,6 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
   std::vector<std::string> envs;
   for (char** e = environ; *e; ++e) envs.emplace_back(*e);
   envs.push_back("OFM_LEARN_CACHE=" + (dir / "lc").string());
-  fs::create_directories(dir / "actors");
-  envs.push_back("OFM_ACTORS=" + (dir / "actors").string());  // the learners' state, kept for the session's later checks
   std::vector<char*> envp;
   for (auto& e : envs) envp.push_back(e.data());
   envp.push_back(nullptr);
@@ -342,7 +346,7 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
       return nullptr;
     }
     std::this_thread::sleep_for(nap);
-    nap = std::min(nap * 2, std::chrono::microseconds(50000));
+    nap = std::min(nap * 2, std::chrono::microseconds(2000));
   }
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || !fs::exists(dir / "now.json")) return nullptr;
   try {
