@@ -175,7 +175,7 @@ int main() {
            "each position's stop and take-profit from what it paid, one OCA group each, a short's bought back; and its closing-auction order (" + s + ")");
     const ojson dk = Late::desk(l.state(), day);
     expect(dk["AAA"]["guarded"] == true && dk["AAA"]["bracketStop"] == 93 && dk["BBB"]["bracketTake"] == 101.5, "the limits on the desk's rows: " + dk["AAA"].dump());
-    const ojson rows = steps::state(ib4, "US", "", 10000, day, ojson::object(), dk);
+    const ojson rows = steps::state(ib4, "US", "", day, ojson::object(), dk);
     ojson by = ojson::object();
     for (const auto& r : rows["held"]) by[r["ticker"].get<std::string>()] = r;
     expect(by["BBB"]["status"] == "stop and take-profit working; last half-hour, short: bought back in today's closing auction" && by["BBB"]["protected"] == true,

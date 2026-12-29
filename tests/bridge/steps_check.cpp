@@ -106,6 +106,8 @@ static std::string report() {
 static std::string state() {
   FakeBroker b;
   const std::string ref = "ofm-UK-" + TODAY;
+  b.fill(buy(b, "AAA", 3, "ofm-UK-2026-11-19"), 3, 350);
+  b.fillsFrom = 1;  // IBKR gives today's fills only
   T* c = buy(b, "CCC", 10, ref);
   b.fill(c, 10, 80);
   const int tk = b.place(share("CCC"), NewOrder::of("SELL", "LMT", 10, 88, 0, "ofm-UKS" + std::string("T-") + TODAY, "DAY").child(c->id, true));
@@ -113,7 +115,6 @@ static std::string state() {
   T* take = b.where([&](const T& x) { return x.order.parentId == c->id; })[0];
   b.fill(take, 10, 88);
   buy(b, "DDD", 7, ref);
-  b.fill(buy(b, "AAA", 3, "ofm-UK-2026-11-19"), 3, 350);
   // the hold book's safety net: a stop on the earlier day's share (working), an older one cancelled (not shown)
   b.place(share("AAA"), NewOrder::of("SELL", "STP", 3, 0, 300, "ofm-UKSL-2026-11-19", "GTC"));
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19"; })[0]->id);
@@ -122,7 +123,7 @@ static std::string state() {
                                                    "days": 2, "closes": 1}, "SOLD": {"qty": 5, "entry": 10}}})");
   // the hold book's record of its checks: each share's chance of a net profit at the last one today (shown with it)
   book["intraday"] = {{"levels", {{TODAY, {{"AAA", ojson::array({ojson::array({"09:00", nullptr, 380, 320, 0.61})})}, {"DDD", ojson::array({ojson::array({"09:00", 75, nullptr, 70, 0.08, 0.64})})}}}}}};
-  const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
+  const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", TODAY, book);
   std::map<std::string, std::string> states;
   std::map<std::string, ojson> rows;
   for (const auto& r : s["shares"]) states[r["ticker"]] = r["state"], rows[r["ticker"]] = r;
@@ -130,7 +131,7 @@ static std::string state() {
   check(rows["AAA"]["stop"] == 320, "the safety net's working stop shown: " + rows["AAA"].dump());
   check(rows["DDD"]["p"] == 0.08 && rows["AAA"]["p"] == 0.61 && !rows["CCC"].contains("p"), "each share's chance of a net profit at the last check: " + s.dump());
   check(rows["DDD"]["pb"] == 0.64 && !rows["AAA"].contains("pb"), "a buy's chance once bought beside its chance with its fill: " + s.dump());
-  check(rows["CCC"]["sold"] == 10 && rows["CCC"]["soldBy"] == "take-profit", "the book's take-profit sale counted: " + rows["CCC"].dump());
+  check(rows["CCC"]["sold"] == 10 && rows["CCC"]["pnl"] == 80 && rows["CCC"]["soldBy"] == "take-profit", "the book's take-profit sale counted: " + rows["CCC"].dump());
   // the day at a glance and the held rows, worked out here for the desk (it only shows them)
   const ojson& d = s["day"];
   check(d["bought"] == 1 && d["held"] == 1 && d["currency"] == "GBP" && std::fabs(d["pnl"].get<double>() - (rows["CCC"]["pnl"].get<double>() + rows["AAA"]["open"].get<double>())) < 1e-9,
@@ -147,7 +148,7 @@ static std::string state() {
   {
     ojson pence = book;
     for (const char* k : {"entry", "bracketTake", "bracketStop"}) pence["positions"]["AAA"][k] = pence["positions"]["AAA"][k].get<double>() * 100;
-    const ojson hp = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, pence)["held"];
+    const ojson hp = bridge::steps::state(b, "UK", "CCC,DDD,AAA", TODAY, pence)["held"];
     check(hp.size() == 1 && std::fabs(hp[0]["ret"].get<double>() - h[0]["ret"].get<double>()) < 1e-12 &&
               std::fabs(hp[0]["stopRel"].get<double>() - h[0]["stopRel"].get<double>()) < 1e-12 &&
               std::fabs(hp[0]["takeRel"].get<double>() - h[0]["takeRel"].get<double>()) < 1e-12 && std::fabs(hp[0]["stop"].get<double>() - 320) < 1e-9 &&
@@ -160,7 +161,7 @@ static std::string state() {
     FakeBroker bt;
     bt.fill(buy(bt, "EEE", 4, "ofm-UKH-" + TODAY), 4, 49);
     const ojson today = ojson::parse(R"({"pending": {"EEE": {"qty": 8, "limit": 49.5, "bracketTake": 55, "bracketStopAt": 46, "days": 1}}})");
-    const ojson ht = bridge::steps::state(bt, "UK", "EEE", 1000, TODAY, today)["held"];
+    const ojson ht = bridge::steps::state(bt, "UK", "EEE", TODAY, today)["held"];
     check(ht.size() == 1 && ht[0]["ticker"] == "EEE" && ht[0]["qty"] == 4 && ht[0]["since"] == TODAY && ht[0]["session"] == "1 of 1" && ht[0]["stop"] == 46 &&
               ht[0]["take"] == 55 && ht[0]["entry"] == 49,
           "today's buy held from its fill: " + ht.dump());
@@ -176,17 +177,30 @@ static std::string state() {
     const ojson others = {{"CCC", {{"since", TODAY}, {"days", 4}, {"closes", 1}, {"qty", 10}, {"entry", 79}, {"exit", "weekly momentum: sold at the close of 2026-12-24"}}},
                           {"DDD", {{"since", "2026-11-09"}, {"qty", 5}, {"exit", "weekly momentum, left from 2026-11-09: sold at market"}}},
                           {"BBB", {{"since", TODAY}, {"days", 1}, {"closes", 0}, {"exit", "last half-hour, short: bought back in today's closing auction"}}}};
-    const ojson so = bridge::steps::state(bt, "UK", "EEE", 1000, TODAY, today, others);
+    const ojson so = bridge::steps::state(bt, "UK", "EEE", TODAY, today, others);
     ojson ho = ojson::object();
     for (const auto& r : so["held"]) ho[r["ticker"].get<std::string>()] = r;
     check(ho.size() == 4 && ho["EEE"]["stop"] == 46 && ho["BBB"]["qty"] == -3 && ho["BBB"]["ret"].get<double>() > 0 && ho["BBB"]["status"] == "last half-hour, short: bought back in today's closing auction" && ho["CCC"]["status"] == "weekly momentum: sold at the close of 2026-12-24" && ho["CCC"]["protected"] == true &&
               ho["CCC"]["session"] == "2 of 4" && ho["CCC"]["entry"] == 79 && ho["CCC"]["qty"] == 6 && ho["CCC"]["stop"].is_null() && ho["DDD"]["session"].is_null() &&
               ho["DDD"]["status"] == "weekly momentum, left from 2026-11-09: sold at market" && ho["DDD"]["since"] == "2026-11-09",
           "the other books' shares held beside the hold book's (no more than IBKR holds, a short sale too), each said how it leaves: " + ho.dump());
+    // the card's day counts every book's shares (28 Dec: three weekly positions held, the card said none)
+    std::map<std::string, ojson> sh;
+    for (const auto& r : so["shares"]) sh[r["ticker"]] = r;
+    check(so["day"]["bought"] == 3 && so["day"]["held"] == 4 && so["day"]["pnl"] == 4 && sh["BBB"]["state"] == "sold short, held" && sh["CCC"]["pnl"] == 4,
+          "the day of every book: three bought, a short sale, four held, what the sale made: " + so["day"].dump());
+    // a share bought on an earlier day and sold today: its profit is IBKR's (SYRE, 24 Dec: shown as 0)
+    FakeBroker be;
+    be.fill(buy(be, "AAA", 3, "ofm-UKM-2026-11-16"), 3, 350);
+    be.fillsFrom = 1;
+    be.place(share("AAA"), NewOrder::of("SELL", "LMT", 3, 380, 0, "ofm-UKM-2026-11-16-xT", "GTC"));
+    be.fill(be.trades.back().get(), 3, 380);
+    const ojson se = bridge::steps::state(be, "UK", "", TODAY);
+    check(se["day"]["pnl"] == 90 && se["day"]["held"] == 0 && se["shares"][0]["state"] == "sold (take-profit)", "sold today, bought before: " + se.dump());
     // weekly momentum's positions keep their learnt take-profit and stop (guarded): protected only while a stop works
     ojson g = others;
     g["CCC"]["guarded"] = true, g["CCC"]["bracketStop"] = 74, g["CCC"]["bracketTake"] = 88;
-    const ojson bare = bridge::steps::state(bt, "UK", "EEE", 1000, TODAY, today, g);
+    const ojson bare = bridge::steps::state(bt, "UK", "EEE", TODAY, today, g);
     ojson hb = ojson::object();
     for (const auto& r : bare["held"]) hb[r["ticker"].get<std::string>()] = r;
     check(hb["CCC"]["status"] == "NO STOP WORKING; weekly momentum: sold at the close of 2026-12-24" && hb["CCC"]["protected"] == false && hb["CCC"]["stop"] == 74 &&
@@ -194,14 +208,14 @@ static std::string state() {
           "weekly momentum's position without its stop working: not protected, said so: " + hb["CCC"].dump());
     bt.place(share("CCC"), NewOrder::of("SELL", "STP", 6, 0, 74, "ofm-UKM-" + TODAY + "-xL", "GTC").oca("g"));
     bt.place(share("CCC"), NewOrder::of("SELL", "LMT", 6, 88, 0, "ofm-UKM-" + TODAY + "-xT", "GTC").oca("g"));
-    const ojson guarded = bridge::steps::state(bt, "UK", "EEE", 1000, TODAY, today, g);
+    const ojson guarded = bridge::steps::state(bt, "UK", "EEE", TODAY, today, g);
     ojson hg = ojson::object();
     for (const auto& r : guarded["held"]) hg[r["ticker"].get<std::string>()] = r;
     check(hg["CCC"]["status"] == "stop and take-profit working; weekly momentum: sold at the close of 2026-12-24" && hg["CCC"]["protected"] == true,
           "with its stop and take-profit working at IBKR: protected, both said, then how it leaves: " + hg["CCC"].dump());
   }
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19" && x.status != "Cancelled"; })[0]->id);
-  const ojson s2 = bridge::steps::state(b, "UK", "CCC,DDD,AAA", 1000, TODAY, book);
+  const ojson s2 = bridge::steps::state(b, "UK", "CCC,DDD,AAA", TODAY, book);
   check(s2["held"][0]["status"] == "NO STOP WORKING" && s2["held"][0]["protected"] == false, "its stop cancelled: not protected, said so: " + s2["held"][0].dump());
   return s.dump() + "\n";
 }
