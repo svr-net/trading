@@ -758,6 +758,7 @@ class Holds {
     if (session >= sessions) return say("the week's last session: nothing bought");
     takeMoney(book);
     const near::Book evening = near::Book::from(book.at("near"));
+    if (!evening.open()) return say(evening.test.at("under").at("fund").get<std::string>() + " over its 200-day average: nothing bought");
     const double unit = market_ == "UK" ? 100.0 : 1.0, part = (has(st_, "money") ? num(st_, "money") : 0) / evening.slots, money = std::min(part, moneyLeft());
     if (!(money > part / 2)) return say("no money of the market's left: nothing bought");
     const double charge = lastCharge(market_), dearer = 2 * std::max(0.0, charge - evening.test.value("commission", 0.0));  // a round trip, over what the test counted

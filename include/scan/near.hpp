@@ -315,7 +315,10 @@ struct Book {
   int slots = kSlots;    // the positions the market's money is spread over, as its test paid the most
   Models models;
   std::vector<Listed> shares;
-  nlohmann::ordered_json test;  // its test's trades, summed up (neartest.hpp); `after`: what one made after its costs
+  // its test's trades, summed up (neartest.hpp); `after`: what one made after its costs; `under`: the index fund whose
+  // average it buys under alone, and whether it is `now` (none: it buys any day)
+  nlohmann::ordered_json test;
+  bool open() const { return !test.contains("under") || test.at("under").at("now").get<bool>(); }
 
   nlohmann::ordered_json json() const {
     auto list = nlohmann::ordered_json::array();

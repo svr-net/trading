@@ -979,6 +979,13 @@ static std::string nearCheck() {
   const auto [none, dear] = charging(8);
   check(none == 0 && contains(dear, "makes nothing after costs, IBKR charging 8 an order"), "not where that eats what its test made: " + dear);
   at("Europe/London", 16, 21);
+  {  // bought only under its fund's average: over it, nothing
+    ojson over = bk;
+    over["near"]["test"]["under"] = {{"fund", "FRA:XXX"}, {"now", false}};
+    const std::string said = run(b, "UK", "near", dir / "holds-UK-over.json", over);
+    check(b.trades.empty() && contains(said, "FRA:XXX over its 200-day average: nothing bought"), "none while its fund is over its average: " + said);
+    bk["near"]["test"]["under"] = {{"fund", "FRA:XXX"}, {"now", true}};
+  }
   std::string out = run(b, "UK", "near", st, bk);
   const auto buys = b.where([](const T& t) { return t.order.action == "BUY"; });
   check(buys.size() == 1 && buys[0]->share.symbol == "DDD" && buys[0]->order.type == "MKT" && buys[0]->order.qty == std::floor(125000 / 98.0), "the best share bought, a quarter of the money: " + out);

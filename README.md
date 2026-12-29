@@ -70,9 +70,10 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   about 10 minutes before the close with a quarter, a half or all of the market's money (as its test paid the surest), less in a share wilder than 4% a
   session so that each risks about as much, under a learnt stop, and sells it at the week's last close at the latest. Each evening tests it again on the
   5-minute bars (`near-close:` in the scan), every day judged by models taught on the weeks before; it buys only while
-  that test makes money after costs, those IBKR charged the market's last order (`lastCharge`) included. That test only
-  starts with the 5-minute bars (mid-2023): on daily bars from 2020 the US buys lost 0.31% each before then, so new US
-  buys are off (`config/buys.json`, 29 December 2026).
+  that test makes money after costs, those IBKR charged the market's last order (`lastCharge`) included.
+  A market with `"near": {"under": FUND}` buys only while that index fund ended the session before under its average of
+  the last 200 (`underAverage`): on daily bars from 2020 the US buys made 0.5 to 0.9% each then and nothing on the other
+  days (29 December 2026). `config/buys.json` set to `"near"` keeps a market's other buys off.
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the
