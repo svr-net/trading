@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <set>
 #include <string>
@@ -83,6 +84,25 @@ inline std::vector<Fill> withNoted(const std::vector<Fill>& listed, const std::f
       std::cerr << "  fills not noted: " << e.what() << std::endl;
     }
   return all;
+}
+
+
+// What IBKR took for the market's last filled order (the history's results), in its currency; 0: none known.
+inline double lastCharge(const std::string& market, const std::filesystem::path& dir = historyDir()) {
+  double charge = 0;
+  std::ifstream f(dir / "history.jsonl");
+  for (std::string line; std::getline(f, line);) {
+    const auto r = nlohmann::json::parse(line, nullptr, false);
+    if (!r.is_object() || r.value("kind", "") != "result" || r.value("market", "") != market || !r.contains("fills")) continue;
+    std::string order;
+    for (const auto& x : r["fills"]) {
+      const auto c = x.value("commission", nlohmann::json());
+      if (!c.is_number() || !(c > 0)) continue;
+      const std::string of = x.value("ref", "") + " " + x.value("side", "") + " " + x.value("ticker", "");
+      charge = (of == order ? charge : 0) + c.get<double>(), order = of;
+    }
+  }
+  return charge;
 }
 
 }  // namespace bridge

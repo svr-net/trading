@@ -315,6 +315,9 @@ inline Book evening(const std::string& market, const std::filesystem::path& stor
     if (const Share& s = own.shares[k]; s.bars.back().day == last && s.bars.back().close <= t.spread.order * own.unit)
       if (const auto past = pastTo(own, s, s.bars.size()); past && pays(*past, t.spread.cost[k])) b.shares.push_back({s.ticker, *past, t.spread.cost[k]});
 
+  double fee = 0;  // the commission an order was counted at, the shares' average
+  for (const auto& x : b.shares) fee += own1.commission(t.spread.order, x.ticker, x.past.close1 / own.unit) / double(b.shares.size());
+
   // results only: no prices
   double before = 0, after = 0;
   int won = 0;
@@ -325,7 +328,7 @@ inline Book evening(const std::string& market, const std::filesystem::path& stor
     y.first += x.after, ++y.second;
   }
   const double n = std::max<double>(1, double(t.trades.size()));
-  b.test = {{"market", market}, {"asOf", b.asOf}, {"slots", b.slots}, {"order", t.spread.order}, {"sessions", t.days}, {"bought", t.trades.size()}, {"won", won}, {"before", before / n}, {"after", after / n}};
+  b.test = {{"market", market}, {"asOf", b.asOf}, {"slots", b.slots}, {"order", t.spread.order}, {"commission", fee}, {"sessions", t.days}, {"bought", t.trades.size()}, {"won", won}, {"before", before / n}, {"after", after / n}};
   for (const auto& [d, x] : t.record(own)) b.test["record"][dateOf(d)] = std::round(x * 1e6) / 1e6;
   for (const auto& [y, v] : years) b.test["years"].push_back({{"year", y}, {"bought", v.second}, {"after", v.first / v.second}});
   for (std::size_t k = t.trades.size() > 5 ? t.trades.size() - 5 : 0; k < t.trades.size(); ++k)

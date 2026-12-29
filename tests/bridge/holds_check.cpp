@@ -962,6 +962,22 @@ static std::string nearCheck() {
     const std::string half = run(w, "UK", "near", dir / "holds-UK-wild.json", wild);
     check(std::fabs(w.trades.at(0)->order.qty * 98 / 62500 - 1) < 0.03, "half the money in a share twice as wild: " + half);
   }
+  const auto charging = [&](double commission) {  // what IBKR charged the last order; the test counted 1.25
+    Filled w;
+    w.quoteOf = b.quoteOf;
+    ojson counted = bk;
+    counted["near"]["test"]["commission"] = 1.25, counted["near"]["test"]["order"] = 1250.0;
+    const ojson fill = {{"side", "BOT"}, {"ticker", "AAA"}, {"ref", "ofm-UKH-2026-12-01"}, {"commission", commission}};
+    save(dir / "history.jsonl", {{"kind", "result"}, {"market", "UK"}, {"fills", ojson::array({fill})}});
+    setenv("HISTORY_DIR", dir.c_str(), 1);
+    const std::string said = run(w, "UK", "near", dir / ("holds-UK-" + std::to_string(int(commission)) + ".json"), counted);
+    unsetenv("HISTORY_DIR");
+    return std::pair(w.trades.size(), said);
+  };
+  const auto [some, cheap] = charging(4);
+  check(some == 2, "bought where its test pays what IBKR charges: " + cheap);
+  const auto [none, dear] = charging(8);
+  check(none == 0 && contains(dear, "makes nothing after costs, IBKR charging 8 an order"), "not where that eats what its test made: " + dear);
   at("Europe/London", 16, 21);
   std::string out = run(b, "UK", "near", st, bk);
   const auto buys = b.where([](const T& t) { return t.order.action == "BUY"; });
