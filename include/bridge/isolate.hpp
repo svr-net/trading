@@ -3,9 +3,9 @@
 // checks with it until the bridge was started again.)
 //
 // isolated() forks; the child runs the work and sends its JSON back through a pipe, then ends without the parent's
-// exit handlers. The work takes no lock of the parent's (the bridge's maps, its store): only its own IBKR connection
-// and files. A crash in the child (and the crash report on stderr, crashReport()) or a child past its deadline (killed)
-// is an exception in the parent, as any failed job.
+// exit handlers. The work takes no lock of the parent's (the bridge's maps): only its own IBKR connection and files, and
+// the store, which no thread uses while a process forks (include/eod/git.hpp). A crash in the child (and the crash
+// report on stderr, crashReport()) or a child past its deadline (killed) is an exception in the parent, as any failed job.
 #pragma once
 
 #if __has_include(<execinfo.h>)  // glibc (the gateway image); musl (the pages' tools) has none: no stack then

@@ -12,6 +12,7 @@
 
 #include <fcntl.h>
 #include <git2.h>
+#include <pthread.h>
 #include <sys/file.h>
 #include <unistd.h>
 
@@ -19,6 +20,7 @@
 #include <iostream>
 #include <ctime>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <chrono>
 #include <string>
@@ -606,8 +608,17 @@ class Bare {
   }
 
  private:
-  // flock: released when the holder ends, whatever happens; one per call (threads of a process each take their own)
+  // The process's one use of the store at a time, and none while it forks: a child starts with no lock of libgit2's, nor
+  // the store's, held by a thread it does not have (29 Dec: a check's process waited 10 minutes on one, all others on it).
+  static std::mutex& use() {
+    static std::mutex m;
+    static const int forks = ::pthread_atfork([] { use().lock(); }, [] { use().unlock(); }, [] { use().unlock(); });
+    (void)forks;
+    return m;
+  }
+  // flock: released when the holder ends, whatever happens; one per call
   struct Lock {
+    std::lock_guard<std::mutex> own{use()};
     int fd = -1;
     Lock(const std::string& path, bool exclusive) {
       fd = ::open(path.c_str(), O_CREAT | O_RDWR, 0644);
