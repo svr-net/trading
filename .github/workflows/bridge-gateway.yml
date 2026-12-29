@@ -122,6 +122,8 @@ jobs:
           [ -d eodgit/eod-intraday.git ] && [ "$(du -sm eodgit/eod-intraday.git | cut -f1)" -gt 4000 ] && { echo "the 5-minute store's clone grew past 4 GB: cloned afresh"; sudo rm -rf eodgit/eod-intraday.git; }
           sudo chown -R 1000:1000 eodgit  # the bridge's user writes the clone
           echo "the store's clone: $([ -d eodgit/eod.git ] && echo "restored ($(du -sh eodgit | cut -f1)), fetched for what is new" || echo "none kept: cloned at the bridge's first read")"
+          # the buying switch in place before the bridge starts: it buys nothing until it has read it
+          curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/buys.json -o history/buys.json || true
           docker run -d --name ibkr -e TWS_USERID -e TWS_PASSWORD -e TRADING_MODE=paper -e BRIDGE_KEY="$key" -e EOD_TOKEN \
             -e AUTO_MARKETS="$AUTO" -e TZ=Europe/London -e BARS_GAP="${BARS_GAP:-2.5}" -e BARS_PARALLEL="${BARS_PARALLEL:-4}" \
             -v "$PWD/history:/data/history" -v "$PWD/eodgit:/data/eodgit" -e EOD_CLONE=/data/eodgit/eod.git \

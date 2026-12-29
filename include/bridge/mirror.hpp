@@ -1,7 +1,6 @@
 // The bridge's state kept in the private store too (svr-net/eod: bridge/state.json), so the history folder is
 // disposable. The order history (history.jsonl), each multi-day book's positions and stops
-// (holds-<MARKET>.json), the buying switch (buys-on, buys-off-markets), the model checks (model-*) and the step marks of
-// the last 7 days with each market's day log of its steps' lines (state/). Uploaded within a minute of any change; at start an empty history folder is restored from
+// (holds-<MARKET>.json), the model checks (model-*) and the step marks of the last 7 days with each market's day log of its steps' lines (state/). Uploaded within a minute of any change; at start an empty history folder is restored from
 // it. A reset archives the state in the store (bridge/archive/<time>.json) and the folder, then writes an empty state:
 // never undone by a restore, nothing lost. A failed restore holds every upload (the state here would be younger than
 // the store's copy and would overwrite it). All data goes to svr-net/eod: the data files that are not the state (the
@@ -106,7 +105,7 @@ class Mirror {
   static bool kept(const std::string& rel, const std::string& today = std::format("{:%F}", std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now()))) {
     std::string f = rel;
     std::replace(f.begin(), f.end(), '\\', '/');
-    if (f == "history.jsonl" || f == "fills.json" || f == "buys-on" || f == "buys-off-markets") return true;
+    if (f == "history.jsonl" || f == "fills.json") return true;
     // each book's state (the multi-day book's holds-, weekly momentum's momentum-<MARKET>.json;
     // 21 Dec: momentum's was not kept, lost at every run's start) and the models
     const bool json = f.size() > 5 && f.compare(f.size() - 5, 5, ".json") == 0;
