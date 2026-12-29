@@ -276,8 +276,8 @@ static std::string tiles() {
                                                 {"BuyingPower:GBP", "187632.46"}});
   std::map<std::string, ojson> by;
   for (const auto& x : t) by[x["label"]] = x;
-  check(t.size() == 6 && by["Net liquidation"]["value"] == 50656.85 && by["Net liquidation"]["currency"] == "GBP" && by["Open profit"]["value"] == -367.25 &&
-            by["Open profit"]["currency"] == "GBP" && by["Open profit"]["profit"] == true && by["In positions"]["value"].is_null(),
+  check(t.size() == 6 && by["Net liquidation"]["value"] == 50656.85 && by["Net liquidation"]["currency"] == "GBP" && by["Position profit"]["value"] == -367.25 &&
+            by["Position profit"]["currency"] == "GBP" && by["Position profit"]["profit"] == true && by["In positions"]["value"].is_null(),
         t.dump());
   return t.dump() + "\n";
 }
