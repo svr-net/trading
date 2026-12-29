@@ -33,6 +33,7 @@ const files = {
     tiles: [{ label: 'Net liquidation', value: 10234.5, currency: 'GBP', profit: false }, { label: 'Cash', value: 6000, currency: 'GBP', profit: false },
       { label: 'Position profit', value: 15.25, currency: 'GBP', profit: true }],
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
+  'bridge/cloud/INDEX/state.json': JSON.stringify({ market: 'INDEX', date: today, shares: [], held: [], buys: false }),
   'bridge/cloud/EU/state.json': JSON.stringify({ market: 'EU', date: today, shares: [], held: [], charge: 4 }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, checks: { day: today, count: 42, last: now, ok: true, every: 5, searched: 412, fault: '' },
     sessions: [{ day: today, opens: new Date(Date.now() - 3600e3).toISOString(), closes: new Date(Date.now() + 7200e3).toISOString() }],
@@ -114,6 +115,8 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.waitForFunction(() => { const t = document.getElementById('next').textContent, n = document.getElementById('next-note').textContent; return /PPP/.test(t) && /QQQ/.test(t) && /1,000/.test(t) && /2,000/.test(n); }, null, { timeout: 10000 });
   await page.click('#markets button[data-m="US"]');
   await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /no money for this market/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
+  await page.click('#markets button[data-m="INDEX"]');
+  await page.waitForFunction(() => /New buys are switched off/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="EU"]');
   await page.waitForFunction(() => { const t = document.getElementById('next').textContent;
     return /placed near the open · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up.*no buys while IBKR charges 4\.00 EUR an order.*280 trades, .0\.12% each/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
