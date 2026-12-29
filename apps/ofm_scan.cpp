@@ -1980,14 +1980,19 @@ int cmdCharts(const std::vector<std::string>& a) {
     };
     // the bridge's record (svr-net/eod: its state's holds-<MARKET>.json): today's bars as its 5-minute checks read
     // them, and each share's working buy limit, take-profit and stop at every check that changed one, by session
+    // (a weekly pick's: its own orders', never the evening's learnt bracket, which nothing works at)
     ojson rec = ojson::object();
-    if (ojson bs; tryOJson(store + "/bridge/state.json", bs) && bs.contains("files") && bs["files"].is_object() && bs["files"].contains("holds-" + M + ".json") &&
-                  bs["files"]["holds-" + M + ".json"].is_string())
-      try {
-        const ojson h = ojson::parse(bs["files"]["holds-" + M + ".json"].get<std::string>());
-        if (h.contains("intraday") && h["intraday"].is_object()) rec = h["intraday"];
-      } catch (...) {
-      }
+    std::set<std::string> weekly;
+    if (ojson bs; tryOJson(store + "/bridge/state.json", bs) && bs.contains("files") && bs["files"].is_object()) {
+      const auto file = [&](const std::string& name) {
+        const auto x = bs["files"].find(name + "-" + M + ".json");
+        const ojson was = x != bs["files"].end() && x->is_string() ? ojson::parse(x->get<std::string>(), nullptr, false) : ojson();
+        return was.is_object() ? was : ojson::object();
+      };
+      if (const ojson h = file("holds"); h.contains("intraday") && h["intraday"].is_object()) rec = h["intraday"];
+      if (const ojson h = file("momentum"); h.contains("picks") && h["picks"].is_object())
+        for (const auto& [sym, p] : h["picks"].items()) weekly.insert(code(sym));
+    }
     const auto recOf = [&](const char* k, const std::string& sym) -> const ojson* {  // by the desk's name of the share
       if (!rec.contains(k) || !rec[k].is_object()) return nullptr;
       for (auto it = rec[k].begin(); it != rec[k].end(); ++it)
@@ -2021,8 +2026,10 @@ int cmdCharts(const std::vector<std::string>& a) {
               if (days.size() >= 3) break;
             }
           }
-          // today's session as the bridge's checks read it, until the store has it ([hh:mm, high, low, close, open])
-          if (const ojson* rb = recOf("bars", sym); rb && rb->is_array() && !rb->empty() && rec.contains("day") && rec["day"].is_string() && !days.count(rec["day"].get<std::string>())) {
+          // the last session as the bridge's checks read it, until the store has as many of its bars ([hh:mm, high, low,
+          // close, open])
+          if (const ojson* rb = recOf("bars", sym); rb && rb->is_array() && !rb->empty() && rec.contains("day") && rec["day"].is_string() &&
+                                                      (!days.count(rec["day"].get<std::string>()) || days[rec["day"].get<std::string>()].size() < rb->size())) {
             ojson t = ojson::array();
             for (const auto& x : *rb)
               if (x.is_array() && x.size() >= 5) t.push_back({x[0], x[2], x[3], x[4], x[1]});
@@ -2060,7 +2067,7 @@ int cmdCharts(const std::vector<std::string>& a) {
                 if (x.is_array() && x.size() >= 4 && x[0].is_string() && x[0].get<std::string>() <= t.substr(6)) at = &x;
             if (at) {
               for (std::size_t k = 1; k <= 3; ++k) row.push_back((*at)[k].is_number() && (*at)[k].get<double>() > 0 ? ojson(r5((*at)[k].get<double>() / last - 1)) : ojson());
-            } else
+            } else if (!weekly.count(sym))
               withBracket(row, sym, sessionOf[q], last);  // the bracket working that session
             rows.push_back(row);
           }
@@ -2605,6 +2612,8 @@ int cmdTest() {
                                                        {"2026-11-04", {{"AAA", ojson::array({ojson::array({"08:00", 5.0, nullptr, 4.5}), ojson::array({"08:05", 5.2, nullptr, 4.6})})}}}}}}}};
       fs::create_directories(cd / "eod/bridge");
       writeFile((cd / "eod/bridge/state.json").string(), ojson{{"files", {{"holds-UK.json", holdsUK.dump()}}}}.dump());
+      writeFile((cd / "ix/LSE/AAA/2026-11.json").string(),  // the store's 11-04 cut short: the bridge's has more of it
+                R"({"days":{"2026-11-02":[["08:00",4,3,3.5,3.2,9]],"2026-11-03":[["08:00",5,4,4.5,null,9],["08:05",6,5,5,5.5,9]],"2026-11-04":[["08:00",9,8,8.5,8,9]]}})");
       cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string(), (cd / "ix").string()});
       ojson r5;
       tryOJson((cd / "site/store/charts5/UK.json").string(), r5);
@@ -2614,6 +2623,11 @@ int cmdTest() {
             "charts: the bridge's levels stepping at each check");
       check(near(a5[2][5], 4.8 / 6 - 1) && near(a5[2][6], 6.5 / 6 - 1) && near(a5[1][5], 1.0 * 185 / 6 - 1),
             "charts: an earlier session's levels from its checks, its learnt bracket before the first");
+      const ojson weeklyUK = {{"picks", {{"AAA", {{"qty", 2}}}}}};
+      writeFile((cd / "eod/bridge/state.json").string(), ojson{{"files", {{"holds-UK.json", holdsUK.dump()}, {"momentum-UK.json", weeklyUK.dump()}}}}.dump());
+      cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string(), (cd / "ix").string()});
+      tryOJson((cd / "site/store/charts5/UK.json").string(), r5);
+      check(r5["LSE:AAA"][1].size() == 5 && near(r5["LSE:AAA"][2][5], 4.8 / 6 - 1), "charts: a weekly pick's bracket only as its own orders worked it");
     }
     fs::remove_all(cd);
     std::cout << "charts: the desk's shares' last 90 bars and last 3 sessions of 5-minute bars as moves from the last close (today's from the bridge's checks), the brackets stepping at each check, no prices; OK\n";

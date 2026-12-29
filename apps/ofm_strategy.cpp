@@ -1092,6 +1092,7 @@ int main(int argc, char** argv) {
     const auto atH = [&](const std::vector<double>& v, std::size_t h, std::size_t f) { return f < 2 ? v[f * nH + h] : v[h] + v[nH + h]; };
     if (atH(nh, 0, 2) < 20) return out;
     // a choice's score on fold f's days (f 2: all), -1e300 where it is no choice there
+    bool protect = false;  // a position no bracket of is expected to gain: the bracket that costs it least
     const auto scoreOf = [&](std::size_t kq, std::size_t f) -> double {
       const std::size_t hq = kq % nXH / nX, bq = kq % nX % nB;
       if (holdFrom && (kq / nXH != 0 || hq >= holdFrom)) return -1e300;  // a position: held from now, its sessions left
@@ -1110,6 +1111,7 @@ int main(int argc, char** argv) {
       const double per = nf > 0 ? std::max(1.0, at(sd, kq, f) / nf) : 1.0;
       const double m = at(sm, kq, f) / n, v = std::max(0.0, at(s2, kq, f) / n - m * m);
       double sc = (m - std::sqrt(v / nEff)) / per;
+      if (protect) return sc;
       if (recovery) {  // the recovery period, shortest best (a bracket that gains only)
         if (!(sc > 0)) return -1e300;
         const double loss = -std::log((1 - tB[bq] * s0) * (1 - stopSlip * s0));  // the stop's distance under the buy's limit
@@ -1123,11 +1125,17 @@ int main(int argc, char** argv) {
     };
     double best = -1e300, bestF[2] = {-1e300, -1e300};
     std::size_t bk = 0, bkF[2] = {0, 0};
-    for (std::size_t kq = 0; kq < G; ++kq) {
-      if (const double sc = scoreOf(kq, 2); sc > best) best = sc, bk = kq;
-      for (std::size_t f = 0; f < 2; ++f)
-        if (const double sc = scoreOf(kq, f); sc > bestF[f]) bestF[f] = sc, bkF[f] = kq;
-    }
+    const auto choose = [&] {
+      for (std::size_t kq = 0; kq < G; ++kq) {
+        if (const double sc = scoreOf(kq, 2); sc > best) best = sc, bk = kq;
+        for (std::size_t f = 0; f < 2; ++f)
+          if (const double sc = scoreOf(kq, f); sc > bestF[f]) bestF[f] = sc, bkF[f] = kq;
+      }
+    };
+    choose();
+    // A position always has a learnt bracket: with none expected to gain it was left on a guess (the other positions'
+    // stop distance, no take-profit) just when it needed protecting: ANF on 52 of its 64 checks on 28 Dec.
+    if (holdFrom && best == -1e300) protect = true, choose();
     if (best == -1e300) return out;  // no choice allowed (none with a stop): no trade
     // the expected return out of sample: each fold's choice on the other fold's days (one fold without a choice: none)
     double oos = 0, ow = 0;
@@ -1141,7 +1149,7 @@ int main(int argc, char** argv) {
     out[3] = holdFrom ? c0 : c0 * (1 + tE[e] * s0);  // the buy's limit (a position: the price now), the bracket's base
     out[0] = tA[a] > 0 ? out[3] * (1 + tA[a] * s0) : 0.0;
     out[1] = tB[b] > 0 && tB[b] * s0 < 1 ? out[3] * (1 - tB[b] * s0) : 0.0;
-    out[2] = ow > 0 ? std::expm1(oos / ow) : 0.0;  // its expected return, out of sample (no estimate: none)
+    out[2] = ow > 0 && !protect ? std::expm1(oos / ow) : 0.0;  // its expected return, out of sample (no estimate, or no gain: none)
     out[4] = md == 1 || splitOn ? 1.0 : 0.0;  // works during the day (from the check's minute: either mode)
     out[5] = double(md), out[6] = double(e), out[7] = double(kx), out[8] = double(hz + 1);
     return out;
@@ -1737,9 +1745,10 @@ int main(int argc, char** argv) {
     }
     f << "]";
     // The rescan's levels: every position's take-profit and stop learnt from the price now over the sessions it has left,
-    // held on or not (the bridge's other books keep their positions' limits at them: weekly momentum's). A position
-    // whose best bracket has no stop gets the median learnt stop distance of the others (in its own sigmas), or with
-    // none the widest a position may have (kHeldStopMax): every position has a stop.
+    // held on or not (the bridge's other books keep their positions' limits at them: weekly momentum's): the one
+    // expected to gain most, else the one that costs it least. A position with too few days to learn from gets the
+    // median learnt stop distance of the others (in its own sigmas), or with none the widest a position may have
+    // (kHeldStopMax): every position has a stop.
     if (rescan) {
       std::vector<double> sds;
       for (const auto& [i, lv] : heldLv)

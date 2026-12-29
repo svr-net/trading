@@ -108,8 +108,13 @@ for c in before full; do
 done
 { grep -q "actors: 0 read back, [1-9]" "$W/act-before.out" && grep -q "actors: [1-9][0-9]* read back, [1-9]" "$W/act-full.out" && cmp -s "$W/rescan.json" "$W/act-full.json"; } \
   || { echo "FAIL: the checks' actors: not read back, or other orders"; grep -h "actors" "$W/act-before.out" "$W/act-full.out"; exit 1; }
-# every held share's level (the other books' positions keep their limits at them) has a stop, at most 5 daily
+# every held share's level (the other books' positions keep their limits at them) has a learnt stop, at most 5 daily
 # volatilities under the price now
-jq -e '(.levels | length) > 0 and all(.levels[]; .stop > 0 and (1 - .stop / .close) / .sigma <= 5 + 1e-9)' "$W/rescan.json" > /dev/null \
-  || { echo "FAIL: a held share's level without a stop, or one over 5 daily volatilities under its price"; jq -c '.levels[] | {ticker, close, sigma, stop}' "$W/rescan.json"; exit 1; }
+jq -e '(.levels | length) > 0 and all(.levels[]; .stopLearnt and .stop > 0 and (1 - .stop / .close) / .sigma <= 5 + 1e-9)' "$W/rescan.json" > /dev/null \
+  || { echo "FAIL: a held share's level without a learnt stop, or one over 5 daily volatilities under its price"; jq -c '.levels[] | {ticker, close, sigma, stop}' "$W/rescan.json"; exit 1; }
+# and with every share falling 1% a day, no bracket expected to gain: each position's is still learnt (the least costly)
+awk -F, -v OFS=, 'NR == 1 { print; next } !($1 in n) { n[$1] = ++k } { f = exp(-0.01 * n[$1]); for (j = 3; j <= 6; j++) $j = sprintf("%.6f", $j * f); print }' "$W/full.csv" > "$W/falls.csv"
+tail -n +2 "$W/full.csv" | cut -d, -f2 | sort -u | sed 's/$/ 2/' > "$W/held.txt"
+"$BIN" --csv "$W/falls.csv" --costs US $LIVE --param minvalue=1 --param recovery=1 --rescan "$W/held.txt" --orders "$W/falls.json" > /dev/null || { echo "FAIL: the rescan of falling shares did not run"; exit 1; }
+jq -e '(.levels | length) > 0 and all(.levels[]; .stopLearnt and .stop > 0)' "$W/falls.json" > /dev/null || { echo "FAIL: a falling position left without a learnt bracket"; jq -c '.levels[]' "$W/falls.json"; exit 1; }
 echo "model: $n orders unchanged by later data; the same on every back end ($(echo $backs | tr ' ' ',')); costs at the end, the final orders by expected return, each with a stop; the watchlist ($(jq '.watch | length' "$W/$first.orders") shares) each with a stop and a gain after costs, none of the orders; the rescan holds $(jq '[.orders[] | select(.held == true)] | length' "$W/rescan.json") of 3 held shares on from now"

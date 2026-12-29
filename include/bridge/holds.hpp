@@ -510,8 +510,8 @@ class Holds {
 
   // The day's record for the desk's 5-minute charts, in the bridge's state (svr-net/eod; the bars' history is
   // svr-net/eod-intraday's): each watched or held share's bars today as the checks read them, and its working buy
-  // limit, take-profit and stop at every check where one changed (the market's time, IBKR's prices). Today's bars
-  // only; the levels of the last 3 sessions.
+  // limit (once held, the price paid), take-profit and stop at every check where one changed (the market's time, IBKR's
+  // prices), a guarded share's by its own book's orders. Today's bars only; the levels of the last 3 sessions.
   static std::string hhmm(int minute) {
     char b[8];
     std::snprintf(b, sizeof b, "%02d:%02d", minute / 60 % 24, minute % 60);
@@ -536,13 +536,17 @@ class Holds {
     ojson& rec = st_["intraday"];
     std::map<std::string, std::array<double, 3>> now;
     for (const auto& [sym, b] : rec["bars"].items()) now[sym] = {NAN, NAN, NAN};
+    for (const auto* book : {&held_, &guardedHeld_})
+      for (const auto& [sym, p] : *book)
+        if (now.count(sym) && p.avgCost > 0) now[sym][0] = p.avgCost;
     if (now.empty()) return;
     for (const auto& t : ib_.openOrders()) {
       const auto it = now.find(t.share.symbol);
       if (it == now.end() || t.dead()) continue;
       if (t.action == "BUY" && t.type == "LMT" && t.ref == ref_) it->second[0] = t.limit;
-      if (t.action == "SELL" && t.ref.rfind(stopRef_, 0) == 0 && t.type == "LMT") it->second[1] = t.limit;
-      if (t.action == "SELL" && t.ref.rfind(stopRef_, 0) == 0 && t.type == "STP") it->second[2] = t.aux;
+      if (t.action != "SELL" || !(t.ref.rfind(stopRef_, 0) == 0 || guardedHeld_.count(t.share.symbol))) continue;
+      if (t.type == "LMT") it->second[1] = t.limit;
+      if (t.type == "STP") it->second[2] = t.aux;
     }
     ojson& lv = rec["levels"];
     if (!lv.is_object()) lv = ojson::object();
