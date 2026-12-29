@@ -21,12 +21,12 @@ jobs:
       - uses: ./.github/actions/ofm-tools
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-      - name: The desk's files (svr-net/eod, bridge/ only)
+      - name: The desk's files and the months' daily bars (svr-net/eod, no more of it)
         env:
           EOD_TOKEN: ${{ secrets.EOD_TOKEN }}
         run: |
           git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" store
-          git -C store sparse-checkout set bridge
+          git -C store sparse-checkout set --no-cone /bridge/ "/ibkr/*/daily/$(date -u +%Y-%m).csv" "/ibkr/*/daily/$(date -u -d '14 days ago' +%Y-%m).csv"
       - name: The checks, the search and the real trades
         run: |
           set -o pipefail

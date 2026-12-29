@@ -1837,9 +1837,17 @@ int cmdDesk(const std::vector<std::string>& a) {
 int cmdLive(const std::vector<std::string>& a) {
   if (a.size() < 2) die("live STORE [--results]");
   const std::string bridge = a[1] + "/bridge";
-  const auto real = live::real(jsonLines(readOJson(bridge + "/state.json").at("files").at("history.jsonl").get<std::string>()), addDays(today(), -live::kDays));
+  const std::vector<std::string> markets{"UK", "EU", "US", "APAC", "INDEX"};
+  const std::string since = addDays(today(), -live::kDays);
+  live::Ranges ranges;  // this month's daily bars and those of the first day judged
+  for (const auto& m : markets)
+    for (const auto& month : std::set<std::string>{since.substr(0, 7), today().substr(0, 7)}) {
+      std::ifstream bars(a[1] + "/ibkr/" + m + "/daily/" + month + ".csv");
+      live::addBars(ranges, m, bars);
+    }
+  const auto real = live::real(jsonLines(readOJson(bridge + "/state.json").at("files").at("history.jsonl").get<std::string>()), since, ranges);
   int faults = 0;
-  for (const std::string m : {"UK", "EU", "US", "APAC", "INDEX"}) {
+  for (const auto& m : markets) {
     const ojson st = readOJson(bridge + "/cloud/" + m + "/state.json");
     const std::string fault = live::checksFault(st, std::time(nullptr));
     const auto r = real.find(m);
@@ -2441,6 +2449,15 @@ int cmdTest() {
     records.push_back(ojson::parse(R"({"kind":"result","market":"UK","date":"2026-12-21","trades":[{"ticker":"B","sold":4,"pnl":2.5,"currency":"GBP"},{"ticker":"C","sold":0,"pnl":-1,"currency":"GBP"}],"fills":[]})"));
     check(live::real(records, "2026-12-20").at("UK").text() == "1 trades closed, 1 won, +2.50 GBP after costs", "live: a record without each sale's profit: its trades'");
     const auto lost = live::real(records, "2026-12-22"), few = live::real(records, "2026-12-23");
+    std::istringstream bars("date,ticker,open,high,low,close,volume\n2026-12-24,NYSE:S,105,107.7,104.2,105.7,1\n2026-12-28,S,105,106.6,102,102.6,1\n2026-12-28,T,10,11,9,10,1\n");
+    live::Ranges ranges;
+    live::addBars(ranges, "US", bars);
+    const std::vector<ojson> paper{ojson::parse(R"({"kind":"result","market":"US","date":"2026-12-24","trades":[{"ticker":"S","bought":8,"buy":102.5,"sold":0,"sell":null,"pnl":0,"currency":"USD"}],"fills":[]})"),
+                                   ojson::parse(R"({"kind":"result","market":"US","date":"2026-12-28","fills":[{"side":"SLD","ticker":"S","price":105,"pnl":20,"currency":"USD"},{"side":"SLD","ticker":"T","price":11.5,"pnl":9,"currency":"USD"},{"side":"SLD","ticker":"T","price":10.5,"pnl":-2,"currency":"USD"}]})")};
+    const auto counted = live::real(paper, "2026-12-27", ranges).at("US");
+    check(counted.total() == -2 && counted.apart.size() == 2 && counted.apartPnl == 29 &&
+              counted.text() == "1 trades closed, 0 won, -2.00 USD after costs (2 more, +29.00, at prices the session never reached: not counted)",
+          "live: a paper fill outside its day's range, or the sale of one, counted apart: " + counted.text());
     check(lost.at("US").losing() && lost.at("US").text() == "5 trades closed, 0 won, -10.00 USD after costs" && !few.at("US").losing(), "live: a market losing on its real trades: said; too few: not judged");
   }
   {  // the desk's history: the bridge's records merged by day, a later record replacing an earlier one
