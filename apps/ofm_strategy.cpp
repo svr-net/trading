@@ -342,9 +342,9 @@ void writeSynthetic(const std::string& path, unsigned seed) {
   const int N = 80, T = 1400;  // long enough for the longest warm-up (a year and the 200-day averages)
   std::vector<double> c(N, 100), mu(N, 0);
   for (int t = 0; t < T; ++t) {
-    const int y = 2019 + t / 252, m = 1 + (t % 252) / 21, dd = 1 + (t % 21);
+    const std::time_t at = 1546819200 + std::time_t(86400) * (t / 5 * 7 + t % 5);  // Monday to Friday, from 7 Jan 2019
     char day[16];
-    std::snprintf(day, sizeof day, "%04d-%02d-%02d", y, m, dd);
+    std::strftime(day, sizeof day, "%Y-%m-%d", std::gmtime(&at));
     const double mk = 0.008 * z(g);
     for (int i = 0; i < N; ++i) {
       if (t % 63 == 0) mu[i] = 0.0008 * z(g);
