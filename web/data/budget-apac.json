@@ -8,7 +8,7 @@
   "EU": 0.05,
   "INDEX": 0.05,
   "UK": 0.05,
-  "US": 0.3881853853995035
+  "US": 0.3880052381599239
  },
  "record": {
   "2026-08-20": 0.0,
@@ -33,7 +33,7 @@
   "2026-09-16": 0.0,
   "2026-09-17": 0.0,
   "2026-09-18": 0.0,
-  "2026-09-21": 0.0,
+  "2026-09-21": 0.0144013,
   "2026-09-22": 0.0,
   "2026-09-23": 0.0,
   "2026-09-24": 0.0,
@@ -41,7 +41,7 @@
   "2026-09-28": 0.0,
   "2026-09-29": 0.0,
   "2026-09-30": 0.0,
-  "2026-10-01": 0.0,
+  "2026-10-01": 0.00518721,
   "2026-10-02": 0.0,
   "2026-10-05": 0.0,
   "2026-10-06": 0.0,
@@ -55,8 +55,8 @@
   "2026-10-16": 0.0,
   "2026-10-19": 0.0,
   "2026-10-20": 0.0,
-  "2026-10-21": 0.0,
-  "2026-10-22": 0.0,
+  "2026-10-21": -0.00392941,
+  "2026-10-22": -0.00590379,
   "2026-10-23": 0.0,
   "2026-10-26": 0.0,
   "2026-10-27": 0.0,
@@ -64,12 +64,12 @@
   "2026-10-29": 0.0,
   "2026-10-30": 0.0,
   "2026-11-02": 0.0,
-  "2026-11-03": 0.0,
+  "2026-11-03": 0.0105825,
   "2026-11-04": 0.0,
   "2026-11-05": 0.0,
-  "2026-11-06": 0.0,
+  "2026-11-06": 0.00191607,
   "2026-11-09": 0.0,
-  "2026-11-10": 0.0,
+  "2026-11-10": 0.00034755,
   "2026-11-11": 0.0,
   "2026-11-12": 0.0,
   "2026-11-13": 0.0,
@@ -105,47 +105,54 @@
   "2026-12-28": 0.0,
   "2026-12-29": 0.0
  },
- "total": 3907.694537631831,
+ "total": 3907.7132302253112,
  "currency": "AUD",
  "slots": [
   1
  ],
  "next": 1,
- "amount": 3907.694537631831,
+ "amount": 3907.7132302253112,
  "chosen": {
-  "learnsize=2048,mccost=1": 0,
-  "learnsize=2048,mccost=0": 0,
-  "learnsize=4096,mccost=1": 0,
-  "learnsize=4096,mccost=0": 0,
-  "learnsize=8192,mccost=1": 0,
-  "learnsize=8192,mccost=0": 93
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=250": 0,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=375,recovery=1,tradewindow=250": 0,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=1500,recovery=1,tradewindow=250": 0,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 93,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=125": 0,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=500": 0
  },
  "annual": {
-  "learnsize=2048,mccost=1": -0.023329625531487447,
-  "learnsize=2048,mccost=0": -0.023329625531487447,
-  "learnsize=4096,mccost=1": 0.0,
-  "learnsize=4096,mccost=0": 0.0,
-  "learnsize=8192,mccost=1": 0.0,
-  "learnsize=8192,mccost=0": 0.0
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=250": 0.0317875336507656,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=375,recovery=1,tradewindow=250": 0.0317875336507656,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=1500,recovery=1,tradewindow=250": 0.0317875336507656,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 0.05178392652466897,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=125": 0.0,
+  "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=1,tradewindow=500": 0.0
  },
  "auto": {
-  "annual": 0.0,
-  "cumulative": 0.0,
-  "sharpe": 0.0
+  "annual": 0.06258408026255119,
+  "cumulative": 0.022655397651350818,
+  "sharpe": 1.8722231307173904
  },
  "expected": {
-  "daily": 0.0,
-  "yearly": 0.0,
-  "ordersPerDay": 0.0,
-  "filled": 0.0,
-  "lastYearDaily": 0.0,
-  "lastYearYearly": 0.0
+  "daily": 0.00015648747311827955,
+  "yearly": 0.04021950982191358,
+  "ordersPerDay": 0.22580645161290322,
+  "filled": 0.2857142857142857,
+  "lastYearDaily": 0.00015648747311827955,
+  "lastYearYearly": 0.04021950982191358
  },
  "learnt": {
-  "settings": "learnsize=8192,mccost=0",
+  "settings": "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250",
   "params": {
+   "groups": 4.0,
+   "halflife": 480.0,
+   "hold": 2.0,
    "learnsize": 8192.0,
-   "mccost": 0.0
+   "mccost": 0.0,
+   "mcesl": 0.1,
+   "mcwindow": 750.0,
+   "recovery": 0.0,
+   "tradewindow": 250.0
   }
  }
 }
