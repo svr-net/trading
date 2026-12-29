@@ -934,6 +934,15 @@ static std::string nearCheck() {
   ojson bk = book("uk", 2, 3, ojson::array());
   bk["budget"] = {{"total", 5000.0}}, bk["near"] = evening.json();
   const fs::path st = dir / "holds-UK-near.json";
+  {  // a share twice as wild as a full position's: half the money
+    Filled w;
+    w.quoteOf = b.quoteOf;
+    ojson wild = bk;
+    for (auto& s : wild["near"]["shares"]) s["past"][6] = 19 * std::pow(2 * near::kFullVol, 2);
+    at("Europe/London", 16, 21);
+    const std::string half = run(w, "UK", "near", dir / "holds-UK-wild.json", wild);
+    check(std::fabs(w.trades.at(0)->order.qty * 98 / 62500 - 1) < 0.03, "half the money in a share twice as wild: " + half);
+  }
   at("Europe/London", 16, 21);
   std::string out = run(b, "UK", "near", st, bk);
   const auto buys = b.where([](const T& t) { return t.order.action == "BUY"; });

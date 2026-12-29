@@ -266,6 +266,11 @@ inline std::vector<Pick> rank(const Models& models, const std::vector<Offer>& of
   return out;
 }
 
+// The part of a position's money that buys a share: all of it up to this volatility a session, less for a wilder one, so
+// that a bad trade costs about the same in any share.
+inline constexpr double kFullVol = 0.04;
+inline double partOf(double vol) { return std::min(1.0, kFullVol / vol); }
+
 // --- the limits ------------------------------------------------------------------------------------------------------
 // A trade's limits, in its share's volatility at the buy: a stop under the price paid that follows the highest price of
 // the sessions finished since (trail) or stays, and a take-profit (0: none).

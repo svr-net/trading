@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <iostream>
 
+#include "bridge/chance.hpp"
 #include "bridge/steps.hpp"
 #include "fake_broker.hpp"
 
@@ -151,16 +152,12 @@ static std::string state() {
   b.place(share("AAA"), NewOrder::of("SELL", "STP", 3, 0, 320, "ofm-UKSL-2026-11-19", "GTC"));
   ojson book = ojson::parse(R"({"positions": {"AAA": {"qty": 3, "since": "2026-11-19", "entry": 350, "bracketTake": 380, "bracketStop": 320,
                                                    "days": 2, "closes": 1}, "SOLD": {"qty": 5, "entry": 10}}})");
-  // the hold book's record of its checks: each share's chance of a net profit at the last one today (shown with it)
-  book["intraday"] = {{"levels", {{TODAY, {{"AAA", ojson::array({ojson::array({"09:00", nullptr, 380, 320, 0.61})})}, {"DDD", ojson::array({ojson::array({"09:00", 75, nullptr, 70, 0.08, 0.64})})}}}}}};
   const ojson s = bridge::steps::state(b, "UK", "CCC,DDD,AAA", TODAY, book);
   std::map<std::string, std::string> states;
   std::map<std::string, ojson> rows;
   for (const auto& r : s["shares"]) states[r["ticker"]] = r["state"], rows[r["ticker"]] = r;
   check(states["DDD"] == "waiting to buy" && states["AAA"] == "held from an earlier day, sale waiting" && s["shares"].size() == 3, s.dump());
   check(rows["AAA"]["stop"] == 320, "the safety net's working stop shown: " + rows["AAA"].dump());
-  check(rows["DDD"]["p"] == 0.08 && rows["AAA"]["p"] == 0.61 && !rows["CCC"].contains("p"), "each share's chance of a net profit at the last check: " + s.dump());
-  check(rows["DDD"]["pb"] == 0.64 && !rows["AAA"].contains("pb"), "a buy's chance once bought beside its chance with its fill: " + s.dump());
   check(rows["CCC"]["sold"] == 10 && rows["CCC"]["pnl"] == 80 && rows["CCC"]["soldBy"] == "take-profit", "the book's take-profit sale counted: " + rows["CCC"].dump());
   // the day at a glance and the held rows, worked out here for the desk (it only shows them)
   const ojson& d = s["day"];
@@ -172,7 +169,7 @@ static std::string state() {
             std::fabs(h[0]["stopRel"].get<double>() - (320 / px - 1)) < 1e-12 && std::fabs(h[0]["ret"].get<double>() - (px / 350 - 1)) < 1e-12,
         "the held rows (one sold since: not shown): " + h.dump());
   check(h[0]["status"] == "stop working" && h[0]["protected"] == true, "its protection as IBKR has it: its stop working, no take-profit: " + h[0].dump());
-  check(h[0]["p"] == 0.61, "the held row's chance of a net profit: " + h[0].dump());
+  check(h[0]["left"] == 1 && h[0]["even"] == 350, "the held row's sessions left, and the price that pays its costs: " + h[0].dump());
   // an LSE share: the book's prices in pence, IBKR's in pounds (DOCS, 18 Dec: shown at -99%, its stop 9,000% above): each
   // level shown in IBKR's unit, its moves from the price the same
   {
@@ -250,6 +247,28 @@ static std::string state() {
   return s.dump() + "\n";
 }
 
+// The chance of a net profit: of sessions that rise 2% and fall 2% in turn (their trend out), one from 100 ends above
+// 101 every other time; with a stop crossed on the way in every session, never; with a take-profit reached first, always.
+static std::string chances() {
+  namespace ch = bridge::chance;
+  std::string csv = "date,ticker,open,high,low,close,volume\r\n";
+  double c = 100;
+  for (int k = 0; k < 200; ++k) {
+    const double was = c;
+    c *= k % 2 ? 1 / 1.02 : 1.02;
+    csv += std::format("2026-01-01,AMS:AAA,{},{},{},{},1000\r\n2026-01-01,AMS:AAAB,7,7,7,7,1000\r\n", was, was * 1.03, was * 0.97, c);
+  }
+  const auto past = ch::sessions({csv}, "AAA");
+  check(past.size() == 199 && ch::sessions({csv}, "AA").empty(), "its own sessions, by its code: " + std::to_string(past.size()));
+  check(std::fabs(ch::of(past, 1, false, 100, 0, 0, 101) - 0.5) < 0.01 && ch::of(past, 2, false, 100, 0, 0, 101) == 0, "up every other session, over two never");
+  check(ch::of(past, 1, false, 100, 0, 98, 97) == 1 && ch::of(past, 1, false, 100, 0, 98, 99) == 0, "its stop sells it at 98");
+  check(ch::of(past, 3, true, 100, 102.5, 0, 101) == 1 && std::isnan(ch::of(past, 150, false, 100, 0, 0, 101)), "its take-profit sells it at 102.5; too few sessions: none");
+  ojson s = {{"held", {{{"ticker", "AAA"}, {"qty", 5}, {"left", 1}, {"price", 100}, {"take", nullptr}, {"stop", 98}, {"even", 97}}, {{"ticker", "BBB"}, {"qty", 5}, {"left", nullptr}, {"price", 100}, {"even", 97}}}}};
+  ch::add(s, false, [&](const std::string&) { return past; });
+  check(s["held"][0]["p"] == 1 && !s["held"][1].contains("p"), "each held row's, where it counts its sessions: " + s.dump());
+  return s.dump() + "\n";
+}
+
 // The account's tiles: the profits from IBKR's ledger in the base currency, the rest in the account's currency.
 static std::string tiles() {
   const ojson t = bridge::steps::accountTiles({{"NetLiquidation:GBP", "50656.85"}, {"NetLiquidation:BASE", "50656.85"}, {"TotalCashValue:GBP", "44880.13"},
@@ -273,6 +292,7 @@ int main() {
   show(close(), "close: today's orders cancelled, what they bought sold at the close, never twice; OK");
   show(report(), "report: today's fills by share with the return and how it was sold, the hold book's with its stops' sales, and every fill with its order; OK");
   show(noted(), "fills: those the gateway no longer lists after midnight London kept to the end of their market's day; OK");
+  show(chances(), "the chance of a net profit: a held share's real sessions, its stop and take-profit, its costs; OK");
   show(tiles(), "tiles: the account's tiles, the profits from IBKR's ledger in the base currency; OK");
   show(state(), "state: the desk's Today (bought and sold, waiting to buy, held from an earlier day, the hold book's working stops, the day at a glance, the held rows); OK");
 }

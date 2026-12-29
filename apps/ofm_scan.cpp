@@ -2060,9 +2060,6 @@ int cmdCharts(const std::vector<std::string>& a) {
                 if (x.is_array() && x.size() >= 4 && x[0].is_string() && x[0].get<std::string>() <= t.substr(6)) at = &x;
             if (at) {
               for (std::size_t k = 1; k <= 3; ++k) row.push_back((*at)[k].is_number() && (*at)[k].get<double>() > 0 ? ojson(r5((*at)[k].get<double>() / last - 1)) : ojson());
-              // its chance of a net profit at that check (with its fill), and once bought
-              if (at->size() >= 5) row.push_back((*at)[4].is_number() ? (*at)[4] : ojson());
-              if (at->size() >= 6 && (*at)[5].is_number()) row.push_back((*at)[5]);
             } else
               withBracket(row, sym, sessionOf[q], last);  // the bracket working that session
             rows.push_back(row);
@@ -2605,7 +2602,7 @@ int cmdTest() {
       const ojson holdsUK = {{"intraday", {{"day", "2026-11-04"},
                                            {"bars", {{"AAA", ojson::array({ojson::array({"08:00", 5, 6, 4.5, 5.5}), ojson::array({"08:05", 5.5, 6, 5, 6})})}}},
                                            {"levels", {{"2026-11-03", {{"AAA", ojson::array({ojson::array({"08:05", 4.8, 6.5, 4.0})})}}},
-                                                       {"2026-11-04", {{"AAA", ojson::array({ojson::array({"08:00", 5.0, nullptr, 4.5}), ojson::array({"08:05", 5.2, nullptr, 4.6, 0.55, 0.72})})}}}}}}}};
+                                                       {"2026-11-04", {{"AAA", ojson::array({ojson::array({"08:00", 5.0, nullptr, 4.5}), ojson::array({"08:05", 5.2, nullptr, 4.6})})}}}}}}}};
       fs::create_directories(cd / "eod/bridge");
       writeFile((cd / "eod/bridge/state.json").string(), ojson{{"files", {{"holds-UK.json", holdsUK.dump()}}}}.dump());
       cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string(), (cd / "ix").string()});
@@ -2615,7 +2612,6 @@ int cmdTest() {
       check(a5.size() == 5 && a5.back()[0] == "11-04 08:05" && a5.back()[4] == 0.0 && a5[3][0] == "11-04 08:00", "charts: today's bars from the bridge as the newest session");
       check(near(a5[3][5], 5.0 / 6 - 1) && a5[3][6].is_null() && near(a5[3][7], 4.5 / 6 - 1) && near(a5[4][5], 5.2 / 6 - 1) && near(a5[4][7], 4.6 / 6 - 1),
             "charts: the bridge's levels stepping at each check");
-      check(a5[4].size() == 10 && a5[4][8] == 0.55 && a5[4][9] == 0.72 && a5[3].size() == 8, "charts: the chance of a net profit each check aimed at (with its fill, and once bought), where it has one");
       check(near(a5[2][5], 4.8 / 6 - 1) && near(a5[2][6], 6.5 / 6 - 1) && near(a5[1][5], 1.0 * 185 / 6 - 1),
             "charts: an earlier session's levels from its checks, its learnt bracket before the first");
     }
@@ -2648,12 +2644,15 @@ int cmdTest() {
       for (int d = 704; d < 706; ++d) offered[d].push_back({k, std::size_t(d - 504), *near::pastOf(s.bars.data() + (d - 504)), {d, 98, 98, 95, 96, 0}, 96});
       m.shares.push_back(std::move(s));
     }
-    const auto run = [&](int slots) { return near::tested(m, offered, {near::Models{{before}}}, {slots, 1000, {0.001, 0.001}}); };
+    Costs costs;
+    costs.market = "US", costs.spreadOther = 0.001;
+    const auto run = [&](int slots) { return near::tested(m, offered, {near::Models{{before}}}, near::spreadOver(m, costs, 1000 * slots, slots)); };
     const near::Test four = run(4);
     check(four.trades.size() == 2 && run(1).trades.size() == 1, "near-close: one buy a day, into a free position");
     double made = 0;
     for (const auto& [d, x] : four.record(m)) made += x;
     check(four.record(m).size() == 6 && std::fabs(made - (four.trades[0].after + four.trades[1].after) / 4) < 1e-12 && four.sure(m) > 0, "near-close: every session in its record, together what it made");
+    check(four.trades[0].part == 1 && near::partOf(2 * near::kFullVol) == 0.5, "near-close: a full position in a calm share, half in one twice as wild");
     std::cout << "near-close: taught by the weeks before alone, a model read back the same, its limits, its positions; OK\n";
   }
   {  // a share's opening: its first three bars swing (an outlier among the day's), the rest are quiet; its depth under

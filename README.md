@@ -61,8 +61,8 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **The near-close buy (`include/scan/near.hpp`; the markets with `"near"` in `config/markets.json`):** 8 boosted-tree
   models, taught on every market's daily bars since 2018 (each share-day bought at its close and sold at the week's last),
   rank the market's shares on their prices about 20 minutes before; the bridge (`Holds::nearClose`) buys the best one
-  about 10 minutes before the close with a quarter, a half or all of the market's money (as its test paid the most), under a learnt stop that follows the highest price of
-  its finished sessions, and sells it at the week's last close at the latest. Each evening tests it again on the
+  about 10 minutes before the close with a quarter, a half or all of the market's money (as its test paid the surest), less in a share wilder than 4% a
+  session so that each risks about as much, under a learnt stop, and sells it at the week's last close at the latest. Each evening tests it again on the
   5-minute bars (`near-close:` in the scan), every day judged by models taught on the weeks before; it buys only while
   that test makes money after costs.
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).

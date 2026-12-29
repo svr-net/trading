@@ -155,15 +155,17 @@ struct Trade {
   int day, sold;  // bought near this day's close; the day it was sold
   std::string ticker;
   double before, after;  // what it made, before and after its costs
+  double part;           // of a position's money (partOf)
 };
 // The market's money spread over its positions: an order's value and each share's round trip at it.
 struct Spread {
   int slots = kSlots;
   double order = kOrder;
   std::vector<double> cost;
+  const Costs* costs = nullptr;
 };
 inline Spread spreadOver(const Market& m, const Costs& costs, double money, int slots) {
-  Spread s{slots, money / slots, {}};
+  Spread s{slots, money / slots, {}, &costs};
   for (const auto& x : m.shares) s.cost.push_back(costs.roundTrip(s.order, x.ticker, x.bars.back().close / m.unit));
   return s;
 }
@@ -176,7 +178,7 @@ struct Test {
     std::map<int, double> r;
     if (!trades.empty())
       for (auto d = m.moved.find(trades.front().day); d != m.moved.end(); ++d) r[d->first] = 0;
-    for (const auto& t : trades) r[t.sold] += t.after / spread.slots;
+    for (const auto& t : trades) r[t.sold] += t.part * t.after / spread.slots;
     return r;
   }
   double sure(const Market& m) const {  // what it made over how much it swung on the way
@@ -236,7 +238,7 @@ inline Test tested(const Market& m, const std::map<int, std::vector<Quoted>>& da
   for (const auto& [d, q] : days) dates.push_back(d);
   Test out;
   out.days = int(dates.size()), out.spread = std::move(spread);
-  const auto& [slots, order, cost] = out.spread;
+  const auto& [slots, order, cost, costs] = out.spread;
   std::array<std::pair<double, int>, kLimits.size()> made{};         // each limits' results over the picks of the weeks before
   std::vector<std::array<double, kLimits.size()>> week;              // this week's
   std::vector<std::string> bought;                                   // this week's shares: a share once a week
@@ -264,9 +266,10 @@ inline Test tested(const Market& m, const std::map<int, std::vector<Quoted>>& da
         auto& r = week.emplace_back();
         for (std::size_t l = 0; l < kLimits.size(); ++l) r[l] = heldTo(after, n, q.paid, picks[p].vol, kLimits[l]).made;
       }
-      if (!buys || q.paid > order * m.unit || std::find(bought.begin(), bought.end(), s.ticker) != bought.end()) continue;
+      const double value = order * partOf(picks[p].vol);
+      if (!buys || q.paid > value * m.unit || std::find(bought.begin(), bought.end(), s.ticker) != bought.end()) continue;
       const Held h = heldTo(after, n, q.paid, picks[p].vol, out.limits);
-      out.trades.push_back({dates[t], after[h.sessions - 1].day, s.ticker, h.made, h.made - cost[q.share]});
+      out.trades.push_back({dates[t], after[h.sessions - 1].day, s.ticker, h.made, h.made - costs->roundTrip(value, s.ticker, q.paid / m.unit), value / order});
       bought.push_back(s.ticker), buys = false;
     }
   }

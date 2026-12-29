@@ -744,7 +744,7 @@ class Holds {
 
   // The near-close buy (scan/near.hpp): the market's shares ranked by the evening's models on their prices now, the best
   // that the money buys bought at market under its learnt stop, and sold at the week's last close at the latest. One a day,
-  // for its part of the market's money (evening.slots); none on the week's last session, nor on prices for less than half
+  // for its part of the market's money (evening.slots), less in a wild share (near::partOf); none on the week's last session, nor on prices for less than half
   // the shares, nor with less than half that part left (its costs weigh too much on less).
   void nearClose(const ojson& book) {
     const auto say = [&](const std::string& s) { lines_.push_back("near the close: " + s); };
@@ -775,7 +775,7 @@ class Holds {
     const long long days = sessions - session + 1;
     for (const auto& p : near::rank(evening.models, offers, evening.market5)) {
       const std::string& ticker = listed[p.offer]->ticker;
-      const double px = offers[p.offer].now.close * scale[p.offer], qty = sharesFor({{"ticker", ticker}}, money, px / unit);
+      const double px = offers[p.offer].now.close * scale[p.offer], qty = sharesFor({{"ticker", ticker}}, money * near::partOf(p.vol), px / unit);
       const Share c = qty < 1 ? Share{} : ib_.qualify(shares[p.offer]);
       if (!c.valid()) continue;
       const auto& l = evening.limits;

@@ -347,21 +347,6 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     else if (!st.empty() && st != "null") r["state"] = "waiting to buy";
     else r["state"] = "no order";
   }
-  // each share's chance of a net profit at the bridge's last check today (its buy's, or its bracket's when held: the
-  // hold book's record of its checks), by IBKR's name of the share
-  // (with its fill), and its chance once bought
-  std::map<std::string, double> pNow, pbNow;
-  if (holdBook.contains("intraday") && holdBook["intraday"].is_object() && holdBook["intraday"].contains("levels") && holdBook["intraday"]["levels"].is_object() &&
-      holdBook["intraday"]["levels"].contains(today))
-    for (const auto& [sym, lv] : holdBook["intraday"]["levels"][today].items()) {
-      if (!lv.is_array() || lv.empty() || !lv.back().is_array()) continue;
-      if (lv.back().size() >= 5 && lv.back()[4].is_number()) pNow[sym] = lv.back()[4].get<double>();
-      if (lv.back().size() >= 6 && lv.back()[5].is_number()) pbNow[sym] = lv.back()[5].get<double>();
-    }
-  for (auto& [sym, r] : rows.items()) {
-    if (pNow.count(sym)) r["p"] = pNow.at(sym);
-    if (pbNow.count(sym)) r["pb"] = pbNow.at(sym);
-  }
   std::vector<ojson> shares;
   for (const auto& r : rows) shares.push_back(r);
   std::stable_sort(shares.begin(), shares.end(), [](const ojson& a, const ojson& b) {
@@ -420,14 +405,16 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     const bool exiting = p.value("exiting", std::string()) == today, other = p.contains("exit") && p["exit"].is_string(), guarded = other && p.value("guarded", false);
     const std::string protection = exiting ? "being sold" : stopOn && takeOn ? "stop and take-profit working" : stopOn ? "stop working" : "NO STOP WORKING";
     const std::string status = guarded ? protection + "; " + p["exit"].get<std::string>() : other ? p["exit"].get<std::string>() : protection;
+    // what a share's sale must pay to cover the buy and both orders' costs: IBKR's average cost has the buy's in it (the
+    // UK's with its stamp duty, which a sale has not)
+    const double paid = std::max(0.0, h->avgCost - entry - (market == "UK" ? 0.005 * entry : 0.0));
     held.push_back({{"ticker", t}, {"qty", val(p, "qty") > 0 ? std::min(val(p, "qty"), h->qty) : h->qty}, {"since", p.value("since", "")}, {"entry", fin(entry)}, {"price", px > 0 ? fin(px) : ojson()},
                     {"take", take > 0 ? fin(take) : ojson()}, {"stop", stop > 0 ? fin(stop) : ojson()},
                     {"takeRel", px > 0 && take > 0 ? fin(take / px - 1) : ojson()}, {"stopRel", px > 0 && stop > 0 ? fin(stop / px - 1) : ojson()},
                     {"session", other && !(val(p, "days") > 0) ? ojson() : ojson(std::to_string(std::min(closes + 1, days)) + " of " + std::to_string(days))},
                     {"open", h ? fin(h->unrealizedPnl) : ojson()}, {"ret", px > 0 && entry > 0 ? fin(h->qty < 0 ? 1 - px / entry : px / entry - 1) : ojson()},
                     {"status", status}, {"protected", (other && !guarded) || exiting || stopOn}, {"value", px > 0 ? fin(px * h->qty) : ojson()},
-                    {"p", pNow.count(h->share.symbol) ? ojson(pNow.at(h->share.symbol)) : ojson()},
-                    {"pb", pbNow.count(h->share.symbol) ? ojson(pbNow.at(h->share.symbol)) : ojson()}});
+                    {"left", val(p, "days") > 0 ? ojson(std::max(1LL, days - closes)) : ojson()}, {"even", fin(entry + 2 * paid)}});
   }
   return {{"market", market}, {"date", today}, {"at", isoNow()}, {"shares", shares},
           {"day", {{"pnl", dayPnl}, {"currency", cur}, {"bought", bought}, {"held", heldN}}}, {"held", held}};

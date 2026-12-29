@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "bridge/book.hpp"
+#include "bridge/chance.hpp"
 #include "bridge/holds.hpp"
 #include "bridge/momentum.hpp"
 #include "bridge/http.hpp"
@@ -162,6 +163,7 @@ class Bridge {
   std::map<std::string, steady_clock::time_point> beats;
   std::map<std::string, std::pair<steady_clock::time_point, ojson>> trades;
   std::map<std::string, std::string> tradesNote;
+  std::map<std::string, std::pair<std::string, std::vector<chance::Session>>> pasts;  // "<MARKET> <share>": the day it was read, its last year
   std::optional<std::pair<steady_clock::time_point, ojson>> portfolio, ibdiag;
   std::string portfolioNote;
   std::set<std::string> finalReads;  // "trades-<MARKET>", "portfolio": the cached read was taken once the day was over
@@ -815,6 +817,21 @@ class Bridge {
       reading.erase(name);
     }).detach();
   }
+  // A share's last year of sessions from the store's daily bars, read once a day.
+  std::vector<chance::Session> sessionsOf(const std::string& m, const std::string& code) {
+    const std::string id = m + " " + code, day = today(m);
+    {
+      std::lock_guard<std::mutex> l(m_);
+      if (const auto it = pasts.find(id); it != pasts.end() && it->second.first == day) return it->second.second;
+    }
+    const std::string dir = "ibkr/" + m + "/daily";
+    const auto names = store::list(dir);
+    std::vector<std::string> months;
+    for (std::size_t k = names.size() > 13 ? names.size() - 13 : 0; k < names.size(); ++k) months.push_back(store::get(dir + "/" + names[k]).value_or(""));
+    const auto past = chance::sessions(months, code);
+    std::lock_guard<std::mutex> l(m_);
+    return (pasts[id] = {day, past}).second;
+  }
   void readTrades(const std::string& m) {
     auto t = modelTickers(m);
     for (const auto& s : holdSymbols(m)) t.push_back(s);
@@ -833,6 +850,10 @@ class Bridge {
       return {true, ""};
     });
     const bool over = !live(m);
+    if (d.ok && !got.is_null()) {
+      const auto next = bridge::calendar::upcoming(m, today(m), 1);
+      chance::add(got, !next.empty() && clockNow() >= next[0].opens && clockNow() < next[0].closes, [&](const std::string& code) { return sessionsOf(m, code); });
+    }
     std::lock_guard<std::mutex> l(m_);
     if (!d.ok || got.is_null()) tradesNote[m] = d.summary.empty() ? "no answer from IBKR" : d.summary;
     else {
