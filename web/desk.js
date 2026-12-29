@@ -28,6 +28,7 @@ const pct = (x, d = 1) => (x == null ? '–' : `${x >= 0 ? '+' : ''}${(100 * x).
 const prob = (x) => (x == null ? '–' : `${Math.round(100 * x)}%`);  // a chance (no sign)
 const signed = (x, d = 2) => (x == null ? '–' : `${x >= 0 ? '+' : ''}${num(x, d)}`);
 const tone = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
+// A cell of class `under` (a status in words) is no column: a line of its own below its row.
 function table(t, head, rows, empty) {
   t.replaceChildren();
   const th = t.createTHead().insertRow();
@@ -37,8 +38,9 @@ function table(t, head, rows, empty) {
   for (const row of rows) {
     const r = tb.insertRow();
     for (const [v, c, onClick] of row) {
-      const td = r.insertCell();
-      if (v instanceof Node) td.append(v); else td.textContent = v;
+      const under = c?.startsWith('under'), td = (under ? tb.insertRow() : r).insertCell();
+      if (under) td.colSpan = head.length;
+      td.append(under ? el('span', v) : v);
       if (c) td.className = c;
       if (onClick) { td.classList.add('link'); td.addEventListener('click', onClick); }
     }
@@ -143,13 +145,13 @@ function renderPositions() {
   const p = state.portfolio;
   const rows = (p?.positions || []).slice().sort((a, b) => (b.unrealized || 0) - (a.unrealized || 0));
   const level = (v, rel) => (v ? `${num(v, 3)} (${pct(rel, 1)})` : '–');
-  table($('positions'), [['Share'], ['Market'], ['Shares', 'num'], ['Since'], ['Session', 'num'], ['Paid', 'num'], ['Price', 'num'], ['Stop', 'num'], ['Take-profit', 'num'], ['Chance once bought', 'num'], ['Status'], ['Open P&L', 'num']],
+  table($('positions'), [['Share'], ['Market'], ['Shares', 'num'], ['Since'], ['Session', 'num'], ['Paid', 'num'], ['Price', 'num'], ['Stop', 'num'], ['Take-profit', 'num'], ['Chance once bought', 'num'], ['Open P&L', 'num']],
     rows.map((r) => {
       const [m, h] = heldOfPosition(r);
       const cost = r.avgCost * r.qty, ret = cost ? r.unrealized / Math.abs(cost) : null;
       return [[r.symbol, '', () => openChart([m], r.symbol, h ? { takeRel: h.takeRel, stopRel: h.stopRel } : null)], [m], [num(r.qty, 0), 'num'], [h?.since || '–'], [h?.session || '–', 'num'],
         [num(r.avgCost, 3), 'num'], [num(r.price, 3), 'num'], [level(h?.stop, h?.stopRel), 'num neg'], [level(h?.take, h?.takeRel), 'num pos'],
-        [prob(h?.pb ?? h?.p), 'num'], [h ? h.status : 'not in a book', h && !h.protected ? 'neg' : ''], [`${signed(r.unrealized)} ${r.currency} (${pct(ret)})`, `num ${tone(r.unrealized)}`]];
+        [prob(h?.pb ?? h?.p), 'num'], [h ? h.status : 'not in a book', `under ${h && !h.protected ? 'neg' : ''}`], [`${signed(r.unrealized)} ${r.currency} (${pct(ret)})`, `num ${tone(r.unrealized)}`]];
     }), p ? 'No positions: everything is in cash.' : 'Reading the account…');
   $('pos-note').textContent = p ? `${rows.length} position${rows.length === 1 ? '' : 's'} in all markets${p.age != null && !Number.isNaN(p.age) ? ` · read ${p.age < 120 ? `${p.age} s` : `${Math.round(p.age / 60)} min`} ago` : ''}` : '';
 }
@@ -195,8 +197,8 @@ function renderMarket() {
   const near = state.next[m]?.near;
   if (near?.bought) $('next-note').textContent += ` Near the close: one more share a day, the best on the prices then, with a stop, sold by the week's last close. Its test at ${money(near.order)} an order: ${near.bought} trades, ${Math.round(100 * near.won / near.bought)}% won, ${pct(near.after, 2)} each after costs.`;
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
-  table($('next'), [['Share'], ['Near the open'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
-    (nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [o.placed === false ? 'waiting for money' : `placed${o.capital ? ` · ${money(o.capital)}` : ''}`, o.placed === false ? 'muted' : ''],
+  table($('next'), [['Share'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
+    (nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [o.placed === false ? 'waiting for money' : `placed near the open${o.capital ? ` · ${money(o.capital)}` : ''}`, 'under'],
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'near the open'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num pos'],
       [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num neg'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
@@ -214,14 +216,14 @@ function renderToday() {
   const rows = [...by.values()].map(({ s, h }) => {
     const ticker = (s || h).ticker, pnl = s ? (s.pnl || 0) + (s.open || 0) : h.open;
     return [[ticker, '', () => openChart([m], ticker, h ? { takeRel: h.takeRel, stopRel: h.stopRel, since: h.since } : null)],
-      [s?.state || `held since ${h.since}`], [s?.bought ? `${num(s.bought, 0)} @ ${num(s.buy, 3)}` : '–', 'num'], [s?.sold ? `${num(s.sold, 0)} @ ${num(s.sell, 3)}` : '–', 'num'],
+      [s?.state || `held since ${h.since}`, 'under'], [s?.bought ? `${num(s.bought, 0)} @ ${num(s.buy, 3)}` : '–', 'num'], [s?.sold ? `${num(s.sold, 0)} @ ${num(s.sell, 3)}` : '–', 'num'],
       [h ? num(h.qty, 0) : s?.held ? num(s.held, 0) : '–', 'num'], [h ? num(h.entry, 3) : '–', 'num'], [h?.price ? num(h.price, 3) : '–', 'num'],
       [h?.take ? num(h.take, 3) : s?.take ? num(s.take, 3) : '–', 'num pos'], [h?.stop ? num(h.stop, 3) : s?.stop ? num(s.stop, 3) : '–', 'num neg'],
       [s?.limit != null && !(s?.held) ? num(s.limit, 3) : '–', 'num'], [prob(h || s?.held ? null : s?.p), 'num'], [prob(h ? h.pb ?? h.p : s?.held ? s.pb ?? s.p : s?.pb), 'num'],
       [h?.session || '–', 'num'],
       [pnl == null ? '–' : `${signed(pnl)} ${s?.currency || ''}${h?.ret != null ? ` (${pct(h.ret)})` : ''}`.trim(), `num ${tone(pnl)}`]];
   });
-  table($('today'), [['Share'], ['State'], ['Bought', 'num'], ['Sold', 'num'], ['Held', 'num'], ['Paid', 'num'], ['Price', 'num'], ['Take-profit', 'num'], ['Stop', 'num'], ['Buy limit', 'num'], ['Chance with its fill', 'num'], ['Chance once bought', 'num'], ['Session', 'num'], ['P&L', 'num']],
+  table($('today'), [['Share'], ['Bought', 'num'], ['Sold', 'num'], ['Held', 'num'], ['Paid', 'num'], ['Price', 'num'], ['Take-profit', 'num'], ['Stop', 'num'], ['Buy limit', 'num'], ['Chance with its fill', 'num'], ['Chance once bought', 'num'], ['Session', 'num'], ['P&L', 'num']],
     rows, t ? (t.error || 'Nothing traded or held in this market today.') : 'Reading today…');
   $('today-note').textContent = `A buy's chances of a net profit at the last check: with its fill (that the buy fills and then gains after costs) and once bought (given it fills); a held share's, once bought, its bracket's.${held.length ? ' A held position sells at its take-profit, its stop, or the close of its last session; the bridge checks every 5 minutes that both orders are working.' : ''}`;
 }
