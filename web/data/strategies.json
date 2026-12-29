@@ -34,13 +34,15 @@
      "mcnnstep": 5,
      "mcesl": 0.1,
      "minvalue": 100000,
-     "hold": 2,
-     "recovery": 1,
-     "viable": 0.3,
-     "groups": 4,
+     "hold": 2.0,
+     "halflife": 480.0,
+     "recovery": 1.0,
+     "groups": 4.0,
      "entrypart": 0.2,
      "learnsize": 4096.0,
-     "mccost": 0.0
+     "mccost": 0.0,
+     "mcwindow": 750.0,
+     "tradewindow": 250.0
     }
    }
   ],
