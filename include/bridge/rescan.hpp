@@ -61,20 +61,25 @@ inline bool copyOut(const std::string& from, const fs::path& to) {
   return true;
 }
 
-// The day's working folder for the market (the store's copy taken at its first rescan of the day; the evening's bars,
-// kept a month a file in the store, put together again); empty: the store has no rescan for it.
+// The day's working folder for the market: the store's copy of its newest scan (taken again when a newer one is there;
+// the evening's bars, kept a month a file in the store, put together again); empty: the store has no rescan for it. The
+// replay's own folder (marked ready with its day) stays as it is.
 inline fs::path prepared(const std::string& market, const std::string& day) {
   const fs::path dir = fs::path(env("RESCAN_DIR", "/tmp/ofm-rescan")) / market / day;
-  if (fs::exists(dir / "ready")) return dir;
+  std::string ready;
+  std::ifstream(dir / "ready") >> ready;
+  if (ready == day) return dir;
+  const std::string from = "learn-cache/" + market + "/rescan", scan = store::version(from);
+  if (!ready.empty() && (scan.empty() || ready == scan)) return dir;
   fs::remove_all(dir);
-  if (!copyOut("learn-cache/" + market + "/rescan", dir)) return {};
+  if (!copyOut(from, dir)) return {};
   {
     const auto args = nlohmann::json::parse(std::ifstream(dir / "args.json")).get<std::vector<std::string>>();
     if (const auto csv = std::find(args.begin(), args.end(), "--csv"); csv != args.end() && csv + 1 != args.end() && fs::is_directory(dir / *(csv + 1)))
       months::join(dir / *(csv + 1));
   }
   fs::create_directories(dir / "lc");  // the engine's learn cache: none read in a check (its settings' fingerprint only)
-  std::ofstream(dir / "ready") << day;
+  std::ofstream(dir / "ready") << scan;
   return dir;
 }
 

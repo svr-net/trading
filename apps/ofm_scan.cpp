@@ -1113,16 +1113,27 @@ int cmdRun(const std::vector<std::string>& args) {
       }
     }
   }
-  // the candidates' records, by their place in cands (the walk-forward choice's keys: ties to the last, the most trades)
+  // the candidates' own backtests, by their place in cands (the walk-forward choice's keys: ties to the last, the most
+  // trades). Each day's setting is chosen on them and only that one is replayed: a year of 5-minute checks is nearly
+  // all of a scan's work, and with every setting replayed five sixths of it was thrown away.
   std::map<int, Record> series;
-  std::map<int, std::size_t> replayed;  // the days each run's record took from the replay
   for (std::size_t ci = 0; ci < cands.size(); ++ci) series[int(ci)] = daysOf("data/budget/trades-" + cands[ci].id + ".csv.days");
-  const std::map<int, Record> engineOwn = series;  // the engine's own backtest, shown beside the replay
-  if (replayOn) {  // the replays (each a process; a failed one leaves the engine's record, said)
+  // before a record (the first 60 days, not in the choice's record), the next session's: the most trades with the
+  // market's first listed combination (each market's list starts with its settings before: the scan's own choice
+  // decides only once its records do; the last listed, the day entries in the UK's first scan, 18 Dec, had the
+  // replay's record +5.4% a year where the first had +10.2%)
+  int startC = 0;
+  for (std::size_t ci = 0; ci < cands.size(); ++ci)
+    if (cands[ci].k == slots.back() && cands[ci].v == 0) startC = int(ci);
+  Choice ch = choose(series, 250, 60, startC);
+  const auto& days = ch.days;
+  std::size_t replayed = 0;  // the chosen days the replay traded
+  if (replayOn && !days.empty()) {
     // The live system: the evening's book placed by the bridge's own code, and its 5-minute checks run as the bridge
     // runs them (the engine's rescan on the session so far: buys, limits and brackets moved, sales), each session's
-    // checks with that evening's network. A year of sessions in blocks, one a core, all at once (a block starts with
-    // nothing held: a position carried over a block's edge is left out).
+    // checks with that evening's network. The split's year in blocks of one setting, one a core at once (a block starts
+    // with nothing held: a position carried over a block's edge is left out; each holds the market's 5-minute bars, the
+    // UK's about 0.5 GB). A failed block leaves the engine's record, said.
     const std::string engineAbs = [&] {  // the engine's path (the checks start it from the session's own folder)
       if (engineBin.find('/') != std::string::npos) return fs::absolute(engineBin).string();
       std::istringstream ps(std::getenv("PATH") ? std::getenv("PATH") : "");
@@ -1135,97 +1146,70 @@ int cmdRun(const std::vector<std::string>& args) {
     // in its own folder
     const char* checksDir = std::getenv("OFM_CHECKS_CACHE");
     if (checksDir && *checksDir) setenv("OFM_CHECKS_CACHE", fs::absolute(checksDir).c_str(), 1), checksDir = std::getenv("OFM_CHECKS_CACHE");
-    const std::size_t blocks = std::max(1u, std::thread::hardware_concurrency());
-    // every combination's blocks queued, at most one a CPU thread at once (each replay holds the market's 5-minute bars:
-    // the UK's about 0.5 GB; all six combinations' 24 blocks at once ran the US's 16 GB runner out of memory, 18 Dec)
-    struct ReplayJob {
-      int k;
-      std::size_t bl;
-      std::vector<std::string> cmd;
-      int code = -1;
-    };
-    std::vector<ReplayJob> rp;
-    std::string first = "9999";  // the first session replayed (the checks' learning before it let go below)
-    for (std::size_t ci = 0; ci < cands.size(); ++ci) {
-      const int k = int(ci);
-      const std::string K = cands[ci].id;
-      // the checks' engine arguments: the budget run's, its files' paths absolute (the checks run in their own folders)
-      std::vector<std::string> ra = withCapital(argsOf(cands[ci]), twoFigures(total / cands[ci].k), K);
+    // the checks' engine arguments: the budget run's, its files' paths absolute (the checks run in their own folders)
+    const auto checksFile = [&](const Cand& cd) {
+      std::vector<std::string> ra = withCapital(argsOf(cd), twoFigures(total / cd.k), cd.id);
       if (learnt) ra.push_back("--money"), ra.push_back(g(total));
-      ra.push_back("--slots"), ra.push_back(std::to_string(cands[ci].k));  // as the run's (its X_NPICK), as the live checks' (writeRescan)
+      ra.push_back("--slots"), ra.push_back(std::to_string(cd.k));  // as the run's (its X_NPICK), as the live checks' (writeRescan)
       ra = checksArgs(engine, ra);
       for (std::size_t q = 0; q + 1 < ra.size(); ++q)
         if (ra[q] == "--csv") ra.erase(ra.begin() + long(q), ra.begin() + long(q) + 2), --q;
         else if (engineInput(ra[q])) ra[q + 1] = fs::absolute(ra[q + 1]).string();
-      writeFile("data/budget/rescan-args-" + K + ".json", ojson(ra).dump());
-      // the split's year only (its last 250 sessions; the days before keep the engine's own): a replay's work is its
-      // sessions' checks, every session with 5-minute bars, and on the 10-year history (25 Dec) those were 790 in the
-      // UK and 756 in the US, past the scan's 300 minutes
-      std::vector<std::string> sessions;
-      for (auto it = series[k].size() > kReplayed ? std::prev(series[k].end(), long(kReplayed)) : series[k].begin(); it != series[k].end(); ++it) sessions.push_back(it->first);
-      if (!sessions.empty()) first = std::min(first, sessions.front());
-      const std::size_t inBlock = (sessions.size() + blocks - 1) / std::max<std::size_t>(1, blocks);
-      for (std::size_t bl = 0; bl * inBlock < sessions.size(); ++bl) {
-        const std::string B = K + "-" + std::to_string(bl);
-        std::vector<std::string> cmd{replayBin, "--market", market, "--books", "data/budget/books-" + K, "--intraday", intraday, "--csv", csvPath,
-                                     "--capital", g(learnt ? total : twoFigures(total / cands[ci].k)), "--slots", learnt ? "1" : std::to_string(cands[ci].k), "--from", sessions[bl * inBlock],
-                                     "--to", sessions[std::min(sessions.size(), (bl + 1) * inBlock) - 1], "--out", "data/budget/replay-" + B + ".csv"};
-        if (lcDir) cmd.insert(cmd.end(), {"--rescan", "data/budget/rescan-args-" + K + ".json", "--learn-cache", lcDir});
-        if (replayPart < 1) cmd.insert(cmd.end(), {"--participation", g(replayPart)});
-        rp.push_back({k, bl, cmd});
-      }
+      const std::string path = "data/budget/rescan-args-" + cd.id + ".json";
+      writeFile(path, ojson(ra).dump());
+      return path;
+    };
+    struct ReplayJob {
+      std::string id;
+      std::vector<std::string> cmd;
+      int code = -1;
+    };
+    std::vector<ReplayJob> rp;
+    const std::size_t from = days.size() > kReplayed ? days.size() - kReplayed : 0, inBlock = (days.size() - from + cores - 1) / cores;
+    for (std::size_t i = from, z = from; i < days.size(); i = z) {
+      while (z < days.size() && z - i < inBlock && ch.picks[z] == ch.picks[i]) ++z;
+      const Cand& cd = cands[std::size_t(ch.picks[i])];
+      const std::string B = std::to_string(rp.size());
+      std::vector<std::string> cmd{replayBin, "--market", market, "--books", "data/budget/books-" + cd.id, "--intraday", intraday, "--csv", csvPath,
+                                   "--capital", g(learnt ? total : twoFigures(total / cd.k)), "--slots", learnt ? "1" : std::to_string(cd.k),
+                                   "--from", days[i], "--to", days[z - 1], "--out", "data/budget/replay-" + B + ".csv"};
+      if (lcDir) cmd.insert(cmd.end(), {"--rescan", checksFile(cd), "--learn-cache", lcDir});
+      if (replayPart < 1) cmd.insert(cmd.end(), {"--participation", g(replayPart)});
+      rp.push_back({B, cmd});
     }
-    {
-      std::vector<std::pair<std::size_t, Proc>> running;
-      std::size_t next = 0;
-      while (next < rp.size() || !running.empty()) {
-        while (next < rp.size() && running.size() < blocks) {
-          const ReplayJob& j = rp[next];
-          running.emplace_back(next++, spawn(j.cmd, {{"OFM_ENGINE", engineAbs}, {"OFM_THREADS", "1"}},
-                                             "data/budget/replay-" + cands[std::size_t(j.k)].id + "-" + std::to_string(j.bl) + ".txt"));
-        }
-        const auto [jx, p] = running.front();
-        running.erase(running.begin());
-        rp[jx].code = waitFor(p);
+    std::vector<std::pair<std::size_t, Proc>> running;
+    std::size_t next = 0;
+    while (next < rp.size() || !running.empty()) {
+      while (next < rp.size() && running.size() < cores) {
+        const ReplayJob& j = rp[next];
+        running.emplace_back(next++, spawn(j.cmd, {{"OFM_ENGINE", engineAbs}, {"OFM_THREADS", "1"}}, "data/budget/replay-" + j.id + ".txt"));
       }
+      const auto [jx, p] = running.front();
+      running.erase(running.begin());
+      rp[jx].code = waitFor(p);
     }
-    std::map<int, std::string> merged;  // each run's replay, its blocks' days together
-    std::set<int> failed;
-    for (const auto& [k, bl, cmd_, code] : rp) {
-      const std::string B = cands[std::size_t(k)].id + "-" + std::to_string(bl);
-      if (code) {
-        std::cout << "budget:   " << cands[std::size_t(k)].label << (variants.size() > 1 ? "" : " trades") << ": a block of the replay failed (" << code << "): the engine's own record\n" << readFile("data/budget/replay-" + B + ".txt");
-        failed.insert(k);
+    std::string merged = "date,ret,bars\n";  // the blocks' days together
+    for (const auto& j : rp) {
+      if (j.code) {
+        std::cout << "budget:   a block of the replay failed (" << j.code << "): the engine's own record\n" << readFile("data/budget/replay-" + j.id + ".txt");
         continue;
       }
-      std::istringstream in(readFile("data/budget/replay-" + B + ".csv"));
+      std::istringstream in(readFile("data/budget/replay-" + j.id + ".csv"));
       std::string line;
       std::getline(in, line);
-      while (std::getline(in, line)) merged[k] += line + "\n";
+      while (std::getline(in, line)) merged += line + "\n";
     }
-    for (std::size_t ci = 0; ci < cands.size(); ++ci) {
-      const int k = int(ci);
-      if (failed.count(k)) continue;
-      const std::string K = cands[ci].id;
-      writeFile("data/budget/replay-" + K + ".csv", "date,ret,bars\n" + merged[k]);
-      series[k] = withReplay(series[k], "data/budget/replay-" + K + ".csv", replayed[k]);
-      std::cout << "budget:   " << cands[ci].label << (variants.size() > 1 ? "" : " trades") << ": the replay with the 5-minute checks (the bridge's own code, the engine's rescan every 5 minutes), "
-                << replayed[k] << " sessions, in " << blocks << " blocks (at most " << blocks << " replays at once)" << (lcDir ? "" : " (no learn cache: without the checks)") << "\n";
-    }
+    writeFile("data/budget/replay.csv", merged);
+    Record path;
+    for (std::size_t i = 0; i < days.size(); ++i) path[days[i]] = ch.meta[i];
+    path = withReplay(std::move(path), "data/budget/replay.csv", replayed);
+    for (std::size_t i = 0; i < days.size(); ++i) ch.meta[i] = path[days[i]];
+    std::cout << "budget:   the replay of the chosen settings: " << replayed << " sessions in " << rp.size() << " blocks" << (lcDir ? "" : " (no learn cache: without the checks)") << "\n";
     if (checksDir && *checksDir && fs::is_directory(checksDir)) {
-      const auto [kept, gone] = pruneChecks(checksDir, first);
-      std::cout << "budget:   the checks' learning kept for the next night: " << g(double(kept) / 1048576.0) << " MB (" << gone << " sessions before " << first << " let go)\n";
+      const auto [kept, gone] = pruneChecks(checksDir, days[from]);
+      std::cout << "budget:   the checks' learning kept for the next night: " << g(double(kept) / 1048576.0) << " MB (" << gone << " sessions before " << days[from] << " let go)\n";
     }
   }
-  // before a record (the first 60 days, not in the choice's record), the next session's: the most trades with the
-  // market's first listed combination (each market's list starts with its settings before: the scan's own choice
-  // decides only once its records do; the last listed, the day entries in the UK's first scan, 18 Dec, had the
-  // replay's record +5.4% a year where the first had +10.2%)
-  int startC = 0;
-  for (std::size_t ci = 0; ci < cands.size(); ++ci)
-    if (cands[ci].k == slots.back() && cands[ci].v == 0) startC = int(ci);
-  Choice ch = choose(series, 250, 60, startC);
-  const auto& days = ch.days;
   const Cand chosenC = cands[std::size_t(ch.next)];  // the candidate chosen for the next session: its trades, its settings
   const Variant& chosenV = variants[chosenC.v];
   int nxt = chosenC.k;
@@ -1271,17 +1255,10 @@ int cmdRun(const std::vector<std::string>& args) {
     std::snprintf(line, sizeof line, "budget:   %2d trades of %s%s: %+.1f%% cumulative (%+.1f%% a year), Sharpe %.2f; chosen on %ld of %zu days", cands[ci].k, thousands(runTotal / cands[ci].k).c_str(),
                   variants.size() > 1 ? (", " + variants[cands[ci].v].label).c_str() : "", 100 * p.cum, 100 * p.annual, p.sharpe, cnt, days.size());
     lines.push_back(line);
-    if (replayOn) {
-      std::vector<double> e;
-      for (const auto& d : days) e.push_back(engineOwn.at(k).count(d) ? engineOwn.at(k).at(d) : 0.0);
-      const Perf ep = perfOf(e);
-      char own[160];
-      std::snprintf(own, sizeof own, " (the engine's own backtest: %+.1f%% cumulative, %+.1f%% a year, Sharpe %.2f)", 100 * ep.cum, 100 * ep.annual, ep.sharpe);
-      lines.push_back("budget:      the replay (the bridge's own code on the 5-minute bars, its 5-minute checks too) on " + std::to_string(replayed[k]) + " of its sessions" +
-                      (replayed[k] ? "; the engine's own record on the days without bars" : ": no 5-minute bars, the engine's own record") + own);
-    }
     annual[cands[ci].label] = p.annual, chosen[cands[ci].label] = cnt;
   }
+  if (replayOn)
+    lines.push_back("budget:   the chosen settings replayed (the bridge's own code on the 5-minute bars, its 5-minute checks too) on " + std::to_string(replayed) + " sessions; the engine's own backtest on the others");
   if (variants.size() > 1) lines.push_back("budget:   learnt settings for the next session: " + chosenV.label);
   const Perf all = perfOf(ch.meta);
   const double aAll = all.annual, shAll = all.sharpe;

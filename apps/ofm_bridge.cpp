@@ -289,16 +289,7 @@ class Bridge {
 
   // --- the orders file, and whether it is from the last session
   ojson orders(const std::string& m) const { return book::orders(m); }
-  static std::string lastSession(const std::string& day) {
-    auto d = parseDay(day) - days(1);
-    while (std::chrono::weekday{d}.iso_encoding() >= 6) d -= days(1);
-    return std::format("{:%F}", d);
-  }
-  std::string stale(const ojson& bk, const std::string& m) const {
-    const std::string asOf = bk.value("asOf", "");
-    if (asOf.empty()) return "orders with no date";
-    return asOf < lastSession(today(m)) ? "orders from " + asOf + ", not from the last session (" + lastSession(today(m)) + ")" : "";
-  }
+  std::string stale(const ojson& bk, const std::string& m) const { return book::stale(bk, m, today(m)); }
   bool liveIsHold(const std::string& m) {
     const std::string d = today(m);
     {

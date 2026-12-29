@@ -38,8 +38,8 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   run reports its orders' forecasts against what they made (`its forecasts:`).
 - **Each market's own settings (`live.learn` in `config/markets.json`):** the settings a market lists (the order size its
   trades are learnt at, `learnsize`; how much of each order's round trip the simulation charges, `mccost`) are learnt per
-  market: every combination is run and replayed at each scan and chosen walk-forward on the market's own replayed record, each day the one whose year before was best,
-  so they move with its results. The chosen record starts at its first choice (60 days in), with no stand-in setting's
+  market: every combination is backtested at each scan and chosen walk-forward, each day the one whose year before was best,
+  and only the one chosen is replayed through its 5-minute checks (a scan's record and nearly all of its work). The chosen record starts at its first choice (60 days in), with no stand-in setting's
   days before it. Every market's buys fill, as they go in, at
   most 20% of their first 5-minute bar (`entrypart`, not learnt: the yardstick every combination is judged by).
 - **Held up to 2 sessions (`hold`), each trade its own period:** learnt with its buy and bracket (1 or 2 sessions,
