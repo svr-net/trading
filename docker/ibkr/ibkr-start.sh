@@ -52,6 +52,7 @@ socketOf() { if [ "$1" = data ]; then echo "$HIST/data.sock"; else echo "$HIST/b
 bridgeLoop() {  # the role's bridge, started again whenever it exits
   cd /app || exit 1
   while true; do
+    if [ -f bridge/version ]; then BRIDGE_VERSION=$(<bridge/version); fi  # a newer bridge swapped in (bridge-gateway.yml)
     BRIDGE_SOCKET=$(socketOf "$1") /app/bridge/ofm_bridge "$1"
     echo "ibkr-start: the $1 bridge stopped (exit $?); starting it again in 5 seconds"
     sleep 5
