@@ -413,13 +413,19 @@ class Bridge {
       return {false, e.what()};
     }
   }
+  // The market's book on the newest split: together never more than the account's money. Its buying switched off: no
+  // orders and no money, so neither the placing nor a check's search buys.
+  ojson sized(const std::string& m, double shares, const std::map<std::string, double>& split) {
+    ojson bk = book::withinAccount(orders(m), shares, m, split);
+    return marketBuys(m) ? bk : book::onSplit(std::move(bk), 0);
+  }
   Done placeHolds(const std::string& m) {
     return step([&]() -> Done {
       const double shares = book::sharesOfAll();
       const auto split = book::latestSplit();
-      ojson bk = book::withinAccount(orders(m), shares, m, split);  // every market on the newest split: together never more than the account's money
+      ojson bk = sized(m, shares, split);
       const std::string old = stale(bk, m);
-      if (!marketBuys(m) || !old.empty()) bk["orders"] = ojson::array();  // no new buys: its book's updates only
+      if (!old.empty()) bk["orders"] = ojson::array();  // no new buys: its book's updates only
       const auto r = holds(m, "place", bk);
       const double f = bk.contains("withinAccount") ? bk["withinAccount"].get<double>() : 1.0;
       const std::string scaled = f == 1.0 ? ""
@@ -432,7 +438,7 @@ class Bridge {
     const Done d = step([&]() -> Done {
       ojson bk;  // the newest scan's orders, sized on the newest split: the market's money and the learnt tables at every check
       try {
-        bk = book::withinAccount(orders(m), book::sharesOfAll(), m, book::latestSplit());
+        bk = sized(m, book::sharesOfAll(), book::latestSplit());
       } catch (...) {
         bk = ojson();
       }
