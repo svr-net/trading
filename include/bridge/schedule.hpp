@@ -135,9 +135,11 @@ inline bool mayTry(const World& w, const std::string& step, double everyMin, int
 
 // What is wrong with a market's search for new buys after its day's checks ("" nothing): with money, after 30 minutes of
 // checks (6), no share beyond its plans was judged though some are left (29 Dec: every market's checks ran and none
-// searched, a setting had switched it off; nothing said so). `search`: the book's `discover` with `funded`. The index
-// funds have no 5-minute prices at IBKR (no Frankfurt subscription): not judged by it.
+// searched, a setting had switched it off; nothing said so); or, in any market, the engine has not answered the last two
+// checks (the same day: it refused the arguments of the scans made before it). `search`: the book's `discover` with
+// `funded`. The index funds have no 5-minute prices at IBKR (no Frankfurt subscription): not judged by their searches.
 inline std::string searchFault(const std::string& market, int count, const ojson& search) {
+  if (search.is_object() && search.value("unanswered", 0) > 1) return std::format("the engine did not answer the last {} checks", search.value("unanswered", 0));
   if (market == "INDEX" || count < 6 || !search.is_object() || !search.value("funded", false) || search.value("searched", 0) > 0 || search.value("whole", false)) return "";
   const int tried = search.value("tried", 0);
   return tried > 0 ? std::format("IBKR gave no 5-minute prices for any of the {} shares searched today", tried) : std::format("no new share searched in {} checks today", count);

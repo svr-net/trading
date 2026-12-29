@@ -83,6 +83,7 @@ int main() {
     expect(fault("UK", 9, {{"funded", true}, {"tried", 80}, {"searched", 3}}).empty() && fault("UK", 9, {{"funded", false}}).empty() &&
                fault("UK", 9, {{"funded", true}, {"whole", true}}).empty() && fault("INDEX", 9, {{"funded", true}}).empty(),
            "none: shares searched, no money, the whole market judged already, or no 5-minute prices to be had");
+    expect(fault("UK", 2, {{"funded", false}, {"unanswered", 2}}) == "the engine did not answer the last 2 checks" && fault("UK", 1, {{"unanswered", 1}}).empty(), "the engine silent twice in a row: said");
     for (int k = 0; k < 6; ++k) sch::countCheck(c, "US", "2026-12-09", "2026-12-09T15:00:00Z", true, "", {{"funded", true}});
     expect(c["count"] == 6 && c["searched"] == 0 && c["fault"] == "no new share searched in 6 checks today", "the fault kept with the market's checks");
   }

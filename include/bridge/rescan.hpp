@@ -348,7 +348,12 @@ inline nlohmann::ordered_json run(const std::string& market, const std::string& 
     std::this_thread::sleep_for(nap);
     nap = std::min(nap * 2, std::chrono::microseconds(2000));
   }
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || !fs::exists(dir / "now.json")) return nullptr;
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || !fs::exists(dir / "now.json")) {
+    std::string said;
+    std::getline(std::ifstream(dir / "now.log") >> std::ws, said);
+    std::cerr << "bridge: " << market << ": the rescan's engine failed (" << status << "): " << said << std::endl;
+    return nullptr;
+  }
   try {
     return nlohmann::ordered_json::parse(std::ifstream(dir / "now.json"));
   } catch (...) {
