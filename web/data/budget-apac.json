@@ -1,6 +1,6 @@
 {
  "market": "APAC",
- "date": "2026-12-28",
+ "date": "2026-12-29",
  "score": 0.0,
  "share": 0.05,
  "allocation": {
@@ -9,8 +9,8 @@
   "INDEX": 0.05,
   "UK": 0.05,
   "US": 0.05,
-  "US-late": 0.05,
-  "US-momentum": 0.05
+  "US-late": 0.0,
+  "US-momentum": 0.0
  },
  "record": {
   "2026-08-20": 0.0,
@@ -104,30 +104,31 @@
   "2026-12-22": 0.0,
   "2026-12-23": 0.0,
   "2026-12-24": 0.0,
-  "2026-12-28": 0.0
+  "2026-12-28": 0.0,
+  "2026-12-29": 0.0
  },
- "total": 3905.4573293384465,
+ "total": 3907.6837156040265,
  "currency": "AUD",
  "slots": [
   1
  ],
  "next": 1,
- "amount": 3905.4573293384465,
+ "amount": 3907.6837156040265,
  "chosen": {
-  "dayentry=0,learnsize=2048,mccost=1": 0,
-  "dayentry=0,learnsize=2048,mccost=0": 0,
-  "dayentry=0,learnsize=4096,mccost=1": 0,
-  "dayentry=0,learnsize=4096,mccost=0": 0,
-  "dayentry=0,learnsize=8192,mccost=1": 0,
-  "dayentry=0,learnsize=8192,mccost=0": 92
+  "learnsize=2048,mccost=1": 0,
+  "learnsize=2048,mccost=0": 0,
+  "learnsize=4096,mccost=1": 0,
+  "learnsize=4096,mccost=0": 0,
+  "learnsize=8192,mccost=1": 0,
+  "learnsize=8192,mccost=0": 93
  },
  "annual": {
-  "dayentry=0,learnsize=2048,mccost=1": 0.0,
-  "dayentry=0,learnsize=2048,mccost=0": 0.0,
-  "dayentry=0,learnsize=4096,mccost=1": -0.0005823218371752174,
-  "dayentry=0,learnsize=4096,mccost=0": -0.0005823218371752174,
-  "dayentry=0,learnsize=8192,mccost=1": 0.0,
-  "dayentry=0,learnsize=8192,mccost=0": 0.0
+  "learnsize=2048,mccost=1": 0.0,
+  "learnsize=2048,mccost=0": 0.0,
+  "learnsize=4096,mccost=1": 0.0,
+  "learnsize=4096,mccost=0": 0.0,
+  "learnsize=8192,mccost=1": 0.0,
+  "learnsize=8192,mccost=0": 0.0
  },
  "auto": {
   "annual": 0.0,
@@ -137,15 +138,14 @@
  "expected": {
   "daily": 0.0,
   "yearly": 0.0,
-  "ordersPerDay": 0.010869565217391304,
+  "ordersPerDay": 0.010752688172043012,
   "filled": 0.0,
   "lastYearDaily": 0.0,
   "lastYearYearly": 0.0
  },
  "learnt": {
-  "settings": "dayentry=0,learnsize=8192,mccost=0",
+  "settings": "learnsize=8192,mccost=0",
   "params": {
-   "dayentry": 0.0,
    "learnsize": 8192.0,
    "mccost": 0.0
   }
