@@ -9,8 +9,8 @@
   "INDEX": 0.05,
   "UK": 0.05,
   "US": 0.05,
-  "US-late": 0.046875,
-  "US-momentum": 0.046875
+  "US-late": 0.0,
+  "US-momentum": 0.0
  },
  "record": {
   "2025-12-30": 0.0,
@@ -264,13 +264,13 @@
   "2026-12-24": 0.0,
   "2026-12-28": 0.0
  },
- "total": 2593.1404383500003,
+ "total": 2593.08821035,
  "currency": "USD",
  "slots": [
   1
  ],
  "next": 6,
- "amount": 432.1900730583334,
+ "amount": 432.18136839166664,
  "chosen": {
   "learnsize=8192,mccost=1": 0,
   "learnsize=8192,mccost=0": 0,
