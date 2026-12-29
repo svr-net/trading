@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "bridge/broker.hpp"
+#include "bridge/fills.hpp"
 #include "bridge/holds.hpp"
 
 namespace bridge::steps {
@@ -170,17 +171,6 @@ inline std::string soldBy(const std::string& ref, const std::string& type) {
 }
 
 inline ojson fin(double x) { return std::isfinite(x) && std::fabs(x) < 1e300 ? ojson(x) : ojson(); }
-
-// An order reference of one of the market's books: the day's (ofm-<M>-), the hold book's (H-) and its stops (S), the
-// last half-hour's (L-, LL-) and weekly momentum's (M-, MM-); never another market's whose name starts the same (UKP).
-// Whatever day it names (a held position's stop placed days before fills today): IBKR's executions are today's.
-inline bool marketRef(const std::string& ref, const std::string& market) {
-  const std::string p = "ofm-" + market;
-  if (ref.rfind(p, 0) != 0) return false;
-  for (const std::string k : {"-", "H-", "S", "L-", "LL-", "M-", "MM-"})
-    if (ref.compare(p.size(), k.size(), k) == 0) return true;
-  return false;
-}
 
 // The report: today's fills of the model's orders (the day's and the hold book's), a share at a time; and every fill of
 // the market's books, one by one, with its time and its order's kind, limit and time in force (what the backtest's prices
