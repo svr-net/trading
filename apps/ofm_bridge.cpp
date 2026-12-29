@@ -32,7 +32,6 @@
 
 #include "bridge/book.hpp"
 #include "bridge/holds.hpp"
-#include "bridge/late.hpp"
 #include "bridge/momentum.hpp"
 #include "bridge/http.hpp"
 #include "bridge/isolate.hpp"
@@ -126,7 +125,7 @@ class Bridge {
   fs::path mark(const std::string& m, const std::string& step) const { return history / "state" / sch::day(m, floor<seconds>(clockNow())) / (m + "-" + step); }
   bool isDone(const std::string& m, const std::string& step) const { return fs::exists(mark(m, step)); }
   // A step's lines (each order and IBKR's answer) appended to the market's day log, state/<day>/<MARKET>-log: kept in the
-  // store with the day's marks, 7 days (22 Dec: the last half-hour's and momentum's lines were dropped, only their
+  // store with the day's marks, 7 days (22 Dec: momentum's lines were dropped, only their
   // summaries kept, and a day's closing-auction orders that never worked could not be traced).
   void dayLog(const std::string& m, const std::string& step, const std::vector<std::string>& lines) {
     if (lines.empty()) return;
@@ -246,13 +245,6 @@ class Bridge {
   // the multi-day book's shares, held or ordered today (the other books leave them alone; 21 Dec: momentum bought GMAB,
   // the book's order of the day)
   std::set<std::string> holdSymbols(const std::string& m) const { return symbolsIn(holdState(m), {"positions", "pending"}); }
-  // the other books' shares (weekly momentum's, the last half-hour's: their picks and what an earlier day left), never the
-  // multi-day book's
-  std::set<std::string> otherSymbols(const std::string& m) const {
-    auto out = symbolsIn(momentumState(m), {"picks", "left"});
-    for (const auto& s : symbolsIn(lateState(m), {"picks", "left"})) out.insert(s);
-    return out;
-  }
   // a book's state file (an empty object when missing or unreadable), and the shares under its keys
   static ojson stateOf(const fs::path& state) {
     try {
@@ -363,7 +355,7 @@ class Bridge {
   steps::Result holds(const std::string& m, const std::string& action, const ojson& bk) {
     const fs::path statePath = holdState(m);
     const std::string day = today(m);
-    const auto others = otherSymbols(m);
+    const auto others = momentumSymbols(m);
     ojson r;
     try {
       r = isolated(m + " " + action, kJobSeconds, [&] {
@@ -465,41 +457,6 @@ class Bridge {
       sch::countCheck(checksLog[m], today(m), std::format("{:%FT%TZ}", floor<seconds>(clockNow())), d.ok, d.summary);
     }
     return d;
-  }
-  // --- the last half-hour (bridge/late.hpp): its own references, state (late-<MARKET>.json) and IBKR connection
-  const std::vector<std::string> lateMarkets = listOf(env("LATE_MARKETS", "US"));
-  bool lateOn(const std::string& m) const { return std::find(lateMarkets.begin(), lateMarkets.end(), m) != lateMarkets.end(); }
-  fs::path lateState(const std::string& m) const { return history / ("late-" + m + ".json"); }
-  bool lateLeft(const std::string& m) const { return !symbolsIn(lateState(m), {"left"}).empty(); }
-  Done lateAction(const std::string& m, const std::string& action) {
-    return step([&]() -> Done {
-      ojson bk;
-      if (action == "enter") {
-        try {
-          bk = book::beside(m, "late");
-        } catch (const std::exception& e) {
-          return {true, m + " last half-hour (enter): no signal file (orders/" + m + "-late.json: " + e.what() + "): nothing placed", false};
-        }
-      }
-      const auto avoid = holdSymbols(m);
-      const bool buysOn = marketBuys(m) && [this] { std::lock_guard<std::mutex> l(m_); return buys; }();
-      ojson r;
-      try {
-        r = isolated(m + " late " + action, kJobSeconds, [&] {
-          auto ib = Ib::connect(rec::clientId(m) + 9);
-          Late l(*ib, m, today(m), lateState(m));
-          const std::string summary = l.run(action, bk, avoid, buysOn);
-          ib->close();
-          return ojson{{"lines", l.lines()}, {"last", summary}};
-        });
-      } catch (...) {
-        mirror.changed();
-        throw;
-      }
-      mirror.changed();
-      const auto lines = r.value("lines", std::vector<std::string>{});
-      return {true, r.value("last", std::string()), !lines.empty(), lines};
-    });
   }
   // --- weekly momentum (bridge/momentum.hpp): its own references, state (momentum-<MARKET>.json) and IBKR connection
   const std::vector<std::string> momentumMarkets = listOf(env("MOMENTUM_MARKETS", "US"));
@@ -850,12 +807,8 @@ class Bridge {
       const std::string day = today(m);
       got = isolated(m + " trades", kJobSeconds, [&] {
         auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), rec::clientId(m) + 6, 2);
-        // the held rows: the multi-day book's, weekly momentum's and the last half-hour's
-        ojson others = Momentum::desk(stateOf(momentumState(m)), m, day);
-        const ojson late = Late::desk(stateOf(lateState(m)), day);
-        for (const auto& [sym, p] : late.items())
-          if (!others.contains(sym)) others[sym] = p;
-        ojson s = steps::state(*ib, m, list, day, stateOf(holdState(m)), others);
+        // the held rows: the multi-day book's and weekly momentum's
+        ojson s = steps::state(*ib, m, list, day, stateOf(holdState(m)), Momentum::desk(stateOf(momentumState(m)), m, day));
         ib->close();
         return s;
       });
@@ -944,7 +897,7 @@ class Bridge {
       if (d.ok && doneOnOk) markDone(m, stepName);
       // a step that gave way to another market's fetch (tried again later) is not an outcome: not on the desk
       // the data's steps (bars, 5-minute bars, spreads) are no trading outcome: on the desk's Activity only when failed
-      if (stepName != "hold-protect" && !((stepName == "late-cover" || stepName == "mom-cover" || stepName == "mom-fills" || stepName == "mom-guard") && d.ok && !d.active) && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
+      if (stepName != "hold-protect" && !((stepName == "mom-cover" || stepName == "mom-fills" || stepName == "mom-guard") && d.ok && !d.active) && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
       err(m + " " + stepName + ": " + (d.ok ? "" : "FAILED ") + d.summary);
       std::lock_guard<std::mutex> l(m_);
       running.erase(k);
@@ -955,13 +908,10 @@ class Bridge {
     sch::World w;
     w.now = floor<seconds>(clockNow());
     const std::string d = today(m);
-    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "late-enter", "late-final", "late-close", "late-after", "late-left",
-                          "mom-enter", "mom-close", "mom-after", "mom-left"})
+    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "mom-enter", "mom-close", "mom-after", "mom-left"})
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
     w.holdBook = w.automatic && liveIsHold(m);
-    w.late = w.automatic && lateOn(m);
-    w.lateLeft = w.late && lateLeft(m);
     w.session = bridge::calendar::session(m, d), w.closesAt = bridge::calendar::earlyClose(m, d);
     w.momentum = w.automatic && momentumOn(m);
     w.weekFirst = bridge::calendar::weekFirst(m, d) == d, w.weekLast = bridge::calendar::weekLast(m, d) == d;
@@ -980,7 +930,7 @@ class Bridge {
       if (r.rfind(m + " ", 0) == 0) w.running.insert(r.substr(m.size() + 1));
       const std::string s = r.substr(r.find(' ') + 1);
       if (s == "leftovers" || s == "place" || s == "close" || s == "flat" || s == "report" || s == "hold-place" || s == "hold-close" || s == "hold-record" ||
-          s.rfind("late-", 0) == 0 || s.rfind("mom-", 0) == 0)
+          s.rfind("mom-", 0) == 0)
         w.stepsPending = true;
     }
     if (!trading() && rec::pause().on()) w.stepsPending = true;  // the trading bridge's step holding IBKR (BRIDGE_SHARED)
@@ -1023,8 +973,6 @@ class Bridge {
       else if (s == "hold-protect") job(m, s, [this, m] { return protectHolds(m); }, false);
       else if (s == "flat") job(m, s, [this, m] { return flatCheck(m); }, false);
       else if (s == "report") job(m, s, [this, m] { return report(m); }, true);
-      else if (s == "late-enter" || s == "late-final" || s == "late-close" || s == "late-after" || s == "late-left") job(m, s, [this, m, s] { return lateAction(m, s.substr(5)); }, true);
-      else if (s == "late-cover") job(m, s, [this, m] { return lateAction(m, "cover"); }, false);
       else if (s == "mom-enter" || s == "mom-close" || s == "mom-after" || s == "mom-left") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, true);
       else if (s == "mom-cover" || s == "mom-fills" || s == "mom-guard") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, false);
     }

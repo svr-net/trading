@@ -250,7 +250,7 @@ inline std::string isoNow() {
 
 // The state: the live state of the day's trades and the model's holdings (the desk's "Today at IBKR").
 // holdBook: the market's hold book (holds-<M>.json: its positions held under their bracket), for the desk's held rows;
-// otherBooks: the other books' shares by ticker (weekly momentum's, the last half-hour's: since, days, closes, qty, entry,
+// otherBooks: the other books' shares by ticker (weekly momentum's: since, days, closes, qty, entry,
 // "exit", how each leaves; "guarded" with bracketTake and bracketStop when its book keeps them working: weekly
 // momentum's), held rows beside the hold book's.
 inline ojson state(Broker& ib, const std::string& market, const std::string& tickers, const std::string& today,
@@ -394,7 +394,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     for (const auto& it : holdings) {
       std::string sym = it.share.symbol;
       std::replace(sym.begin(), sym.end(), ' ', '.');
-      if (it.qty != 0 && sym == t) h = &it;  // a short sale too (the last half-hour's)
+      if (it.qty != 0 && sym == t) h = &it;  // a short position too (a share sold twice)
     }
     if (!h) continue;  // sold (the book forgets it at its next step): not held
     // IBKR's price and the book's levels can be in different units (an LSE share: IBKR's price in pounds, the book's
@@ -404,8 +404,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
     const double entry = val(p, "entry") > 0 ? inPx(val(p, "entry")) : h->avgCost, take = inPx(val(p, "bracketTake")), stop = inPx(val(p, "bracketStop"));
     const long long days = std::max(1LL, (long long)val(p, "days")), closes = (long long)val(p, "closes");
     // its protection as IBKR has it now: a stop and a take-profit working for it (the hold book's, or the other books'
-    // own: weekly momentum's ofm-<M>M-<week>-xL and -xT, the last half-hour's ofm-<M>L-<day>-xL and -xT; a short
-    // position's buy back), or being sold
+    // own: weekly momentum's ofm-<M>M-<week>-xL and -xT; a short position's buy back), or being sold
     bool stopOn = false, takeOn = false;
     const std::string closing = h->qty < 0 ? "BUY" : "SELL";
     for (const auto& o : all) {
@@ -415,8 +414,7 @@ inline ojson state(Broker& ib, const std::string& market, const std::string& tic
       stopOn = stopOn || o.type == "STP" || o.type == "TRAIL", takeOn = takeOn || o.type == "LMT";
     }
     // another book's share: its book's exit, after its stop and take-profit when its book keeps them (guarded: weekly
-    // momentum's); one that keeps none (the last half-hour's, out by the close) protected by its exit; its sessions only
-    // when it counts them
+    // momentum's); one that keeps none protected by its exit; its sessions only when it counts them
     const bool exiting = p.value("exiting", std::string()) == today, other = p.contains("exit") && p["exit"].is_string(), guarded = other && p.value("guarded", false);
     const std::string protection = exiting ? "being sold" : stopOn && takeOn ? "stop and take-profit working" : stopOn ? "stop working" : "NO STOP WORKING";
     const std::string status = guarded ? protection + "; " + p["exit"].get<std::string>() : other ? p["exit"].get<std::string>() : protection;

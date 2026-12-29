@@ -19,7 +19,7 @@
       <nav class="views" id="menu-list" aria-label="Sections" hidden>
         <a href="./#today"><b>Today</b><small>The account, every market's day and the next session's trades</small></a>
         <a href="./#history"><b>History</b><small>What was bought and sold, day by day, against the model</small></a>
-        <a href="how.html" aria-current="page"><b>How it works</b><small>Diagrams: the daily loop, the three books, a weekday, where everything lives</small></a>
+        <a href="how.html" aria-current="page"><b>How it works</b><small>Diagrams: the daily loop, a trade, a weekday, where everything lives</small></a>
       </nav>
     </div>
   </header>
@@ -81,7 +81,7 @@
       </div>
       <figcaption>The loop runs once per market each weekday. The blue box is the only part that talks to IBKR. The blue arrow is how today's results reach tomorrow's scan.</figcaption>
     </figure>
-    <nav class="how-nav" aria-label="On this page"><a href="#scan">The scan</a><a href="#books">Three books</a><a href="#day">A weekday</a><a href="#checks">5-minute checks</a><a href="#money">The money</a><a href="#where">Where things live</a><a href="#page">Reading the desk</a></nav>
+    <nav class="how-nav" aria-label="On this page"><a href="#scan">The scan</a><a href="#books">A trade</a><a href="#day">A weekday</a><a href="#checks">5-minute checks</a><a href="#money">The money</a><a href="#where">Where things live</a><a href="#page">Reading the desk</a></nav>
   </section>
 
   <section class="card how-split" id="scan" aria-labelledby="scan-title">
@@ -101,21 +101,19 @@
   </section>
 
   <section class="card" id="books" aria-labelledby="books-title">
-    <div class="card-head"><h2 id="books-title">The bridge trades three books at IBKR</h2></div>
-    <p>A book is a set of trades with its own rules for buying and selling. Each book has its own order references at IBKR, and no book touches another's shares.</p>
+    <div class="card-head"><h2 id="books-title">How a trade is bought and sold</h2></div>
+    <p>Every market trades the same way: the scan chooses the shares, and the bridge buys them, protects them and sells them at IBKR.</p>
     <figure>
       <div class="scroll">
-<svg viewBox="0 0 1000 300" role="img" aria-label="One week, Monday to Friday, for the three books: the multi-day book buys at each open and holds up to two sessions; weekly momentum buys on Monday at 10:00 New York and sells at the week's last close; the last half-hour trades from 15:30 to each day's close.">
+<svg viewBox="0 0 1000 135" role="img" aria-label="One week, Monday to Friday: shares are bought 5 minutes after each open and held up to two sessions, sold at the take-profit, the stop or the second close.">
 <g fill="currentColor" font-size="14" text-anchor="middle" font-weight="600">
 <text x="290" y="24">Mon</text><text x="440" y="24">Tue</text><text x="590" y="24">Wed</text><text x="740" y="24">Thu</text><text x="890" y="24">Fri</text>
 </g>
 <g class="lane">
-<rect x="225" y="36" width="130" height="250" rx="6"/><rect x="375" y="36" width="130" height="250" rx="6"/><rect x="525" y="36" width="130" height="250" rx="6"/><rect x="675" y="36" width="130" height="250" rx="6"/><rect x="825" y="36" width="130" height="250" rx="6"/>
+<rect x="225" y="36" width="130" height="94" rx="6"/><rect x="375" y="36" width="130" height="94" rx="6"/><rect x="525" y="36" width="130" height="94" rx="6"/><rect x="675" y="36" width="130" height="94" rx="6"/><rect x="825" y="36" width="130" height="94" rx="6"/>
 </g>
 <g fill="currentColor" font-size="15">
-<text x="10" y="80" font-weight="600">Multi-day book</text><text x="10" y="100" font-size="13">every market</text>
-<text class="a" x="10" y="170" font-weight="600">Weekly momentum</text><text x="10" y="190" font-size="13">US only</text>
-<text x="10" y="255" font-weight="600">Last half-hour</text><text x="10" y="275" font-size="13">US only</text>
+<text x="10" y="80" font-weight="600">A market's trades</text><text x="10" y="100" font-size="13">the same in each</text>
 </g>
 <g fill="currentColor">
 <rect x="228" y="66" width="270" height="12" rx="3"/>
@@ -128,26 +126,14 @@
 <text x="228" y="60">buy 5 min after the open</text>
 <text x="398" y="117">held up to 2 sessions: sold at take-profit, stop or the 2nd close</text>
 </g>
-<rect class="a" x="250" y="160" width="695" height="18" rx="4"/>
-<g fill="currentColor" font-size="12">
-<text x="250" y="152">Mon 10:00 New York: buy the top 10 at market</text>
-<text x="945" y="200" text-anchor="end">no stop; sold in the closing auction of the week's last session</text>
-</g>
-<g fill="currentColor">
-<rect x="338" y="245" width="16" height="16" rx="3"/><rect x="488" y="245" width="16" height="16" rx="3"/><rect x="638" y="245" width="16" height="16" rx="3"/><rect x="788" y="245" width="16" height="16" rx="3"/><rect x="938" y="245" width="16" height="16" rx="3"/>
-</g>
-<text x="590" y="280" font-size="12" fill="currentColor" text-anchor="middle">each day at 15:30 New York: buy or short, out in the closing auction</text>
 </svg>
       </div>
-      <figcaption>A normal week. Over Christmas the week's last session is Thursday 24 Dec, an early 13:00 close, so momentum sells then. Nothing is held over a weekend except multi-day trades.</figcaption>
+      <figcaption>Each buy gets a take-profit and a stop that work at IBKR from the fill, learnt again at every 5-minute check.</figcaption>
     </figure>
     <div class="how-books">
-      <div><b class="name">Multi-day book</b><p>The scan's trades. Each buy gets a take-profit and a stop that work at IBKR from the fill.</p>
-        <dl><dt>Buys</dt><dd>5 minutes after the open, or at its limit during the day</dd><dt>Sells</dt><dd>At the take-profit, the stop, or the close of its last session (up to 2)</dd><dt>Markets</dt><dd>UK, EU, US, APAC, INDEX</dd></dl></div>
-      <div><b class="name">Weekly momentum</b><p>Ranks every US share by its gain from 126 to 21 sessions back and buys up to the top 10 in equal parts.</p>
-        <dl><dt>Buys</dt><dd>Week's first session, 10:00 New York, at market</dd><dt>Sells</dt><dd>At the take-profit, the stop, or the closing auction of the week's last session</dd><dt>Limits</dt><dd>Learnt again at every 5-minute check</dd></dl></div>
-      <div><b class="name">Last half-hour</b><p>Ranks US shares by how their last half-hour usually goes and by how far they have moved since the open (moves often turn back by the close).</p>
-        <dl><dt>Trades</dt><dd>15:30 New York: buys the top, shorts the bottom</dd><dt>Closes</dt><dd>All of it in that day's closing auction</dd><dt>Held</dt><dd>Never overnight</dd></dl></div>
+      <div><b class="name">Buys</b><p>5 minutes after the open, or at its limit during the day. Only a trade expected to gain after its costs is placed.</p></div>
+      <div><b class="name">Sells</b><p>At the take-profit, at the stop, or at the close of its last session (up to 2).</p></div>
+      <div><b class="name">Stopped</b><p>Two more US strategies, weekly momentum and the last half-hour, were stopped on 29 December 2026 because they lost money. Momentum's last shares keep their stops and are sold by the close of 31 December.</p></div>
     </div>
   </section>
 
@@ -191,7 +177,7 @@
 </g>
 <text class="a" x="260" y="168" font-size="30" font-weight="600" text-anchor="middle">5 min</text>
 </svg>
-      <figcaption>One cycle. Each book also has fixed steps at set times, such as momentum's Monday buy or its sale at the week's close.</figcaption>
+      <figcaption>One cycle. Each market also has fixed steps at set times, such as the morning's buys and the sales at the close.</figcaption>
     </figure>
   </section>
 
@@ -199,7 +185,7 @@
     <div>
       <div class="card-head"><h2 id="money-title">How the money is split</h2></div>
       <p>The account's money is shared between the markets, and each market's share sets its order sizes. The shares are learnt again at every scan, from each market's own daily results after costs.</p>
-      <p>On the paper account every market, and each of the two extra US books, keeps at least 5%, so its trades keep building a real record. It gets more only while its results show an edge that is still gaining, and at most 50%. Money no market has earned stays in cash.</p>
+      <p>On the paper account every market keeps at least 5%, so its trades keep building a real record. It gets more only while its results show an edge that is still gaining, and at most 50%. Money no market has earned stays in cash.</p>
       <p class="muted small">The bars show each share's range, the same for every market.</p>
     </div>
     <div class="how-money">
@@ -208,8 +194,6 @@
       <div><b>US</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
       <div><b>APAC</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
       <div><b>INDEX</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
-      <div><b>US momentum</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
-      <div><b>US last half-hour</b><span class="track"><i style="width:50%"></i></span><span class="muted small">5% to 50%, by its results</span></div>
     </div>
   </section>
 
@@ -277,7 +261,7 @@
     <div class="card-head"><h2 id="page-title">Reading the desk</h2></div>
     <div class="how-map">
       <div><b>Tiles</b>The account as IBKR reports it: net liquidation, cash, in positions, open profit, realised today, buying power.</div>
-      <div><b>Positions</b>Every position in every market, with its book and how it leaves: a stop and take-profit, "weekly momentum: sold at the close of …", or "last half-hour". "Not in a book" means no book claims it.</div>
+      <div><b>Positions</b>Every position in every market, with its book and how it leaves: its stop and take-profit. "Not in a book" means no book claims it.</div>
       <div><b>Market cards</b>Each market's local time, whether it is open, the day's profit, and how many shares were bought, are held and are planned for the next session.</div>
       <div><b>Today</b>The market's trades today: bought, sold, held, and the chance of a net gain at the last 5-minute check.</div>
       <div><b>Next session</b>The orders the scan wrote: buy as a move from the close, take-profit, stop, how long it may be held, and the chance of a net gain after costs.</div>
@@ -304,7 +288,6 @@
   ];
   const scans = [[5.5, 'scan UK, EU'], [10, 'scan APAC'], [18.5, 'scan EU'], [19, 'scan UK'], [21.5, 'scan UK, EU'], [22.5, 'scan US']];
   const places = [[0, 23.25, 'place 23:15'], [1, 8.08, 'place 08:05'], [2, 8.08, 'place 08:05'], [3, 14.58, 'place 14:35']];
-  const extra = [[3, 15, 'momentum (Mon)'], [3, 20.5, 'last half-hour']];
   const top = 70, rh = 52;
   let s = '';
   for (let h = 0; h <= 24; h += 3) s += `<line x1="${x(h)}" y1="40" x2="${x(h)}" y2="${top + rows.length * rh}" stroke="currentColor" stroke-opacity=".18"/><text x="${x(h)}" y="34" font-size="13" text-anchor="middle" fill="currentColor">${String(h).padStart(2, '0')}:00</text>`;
@@ -314,7 +297,6 @@
     r.spans.forEach(([a, b]) => s += `<rect${r.accent ? ' class="a"' : ''} x="${x(a)}" y="${y + 8}" width="${x(b) - x(a)}" height="22" rx="4" fill="currentColor" opacity="${r.accent ? 1 : 0.8}"/>`);
   });
   places.forEach(([i, h, t]) => { const y = top + i * rh; s += `<path class="a" d="M${x(h)} ${y + 2}l-6 -8h12z"/><text x="${x(h) - 10}" y="${y + 1}" font-size="12" text-anchor="end" fill="currentColor">${t}</text>`; });
-  extra.forEach(([i, h, t]) => { const y = top + i * rh; s += `<line class="gap" x1="${x(h)}" y1="${y + 4}" x2="${x(h)}" y2="${y + 50}" stroke-width="3"/><line x1="${x(h)}" y1="${y + 30}" x2="${x(h)}" y2="${y + 50}" stroke="currentColor"/><text x="${x(h)}" y="${y + 64}" font-size="12" text-anchor="middle" fill="currentColor">${t}</text>`; });
   const my = top + rows.length * rh + 56;
   s += `<text x="0" y="${my + 4}" font-size="15" font-weight="600" fill="currentColor">Scans</text>`;
   scans.forEach(([h, t], k) => { s += `<circle cx="${x(h)}" cy="${my}" r="6" fill="currentColor"/><text x="${x(h)}" y="${my + 24 + (k % 2) * 16}" font-size="12" text-anchor="middle" fill="currentColor">${t}</text>`; });

@@ -17,7 +17,7 @@ struct Share {
   std::string symbol, exchange, primaryExchange, currency;
   Share routed(const std::string& ex) const { return {conId, symbol, ex, primaryExchange, currency}; }
   // Its closing-auction order's route: a US share's through IBKR's SMART routing to its listing exchange (21 and 22 Dec:
-  // sent straight to it, the last half-hour's Nasdaq orders filled at once, at the entry, and its NYSE orders were refused,
+  // sent straight to it, Nasdaq orders filled at once, at the entry, and NYSE orders were refused,
   // closed at market after 15:50); elsewhere straight to its exchange, as its auction takes it.
   Share auctionRoute() const { return currency == "USD" && !primaryExchange.empty() ? routed("SMART") : *this; }
   bool valid() const { return conId != 0 || !symbol.empty(); }
@@ -145,7 +145,7 @@ class Broker {
   // The session before today's last close, as the share's last todayBars read it (asks IBKR nothing); NaN: not read.
   virtual double lastClose(const Share&) { return NAN; }
   // Many shares' quotes at once (delayed allowed), each its fields by name (open, last, close, bid, ask ...; empty: no
-  // answer), in the shares' order: the last half-hour's prices at 15:30 (bridge/late.hpp). None by default.
+  // answer), in the shares' order: weekly momentum's prices as it buys. None by default.
   virtual std::vector<std::map<std::string, double>> quotes(const std::vector<Share>& shares) { return std::vector<std::map<std::string, double>>(shares.size()); }
   // How far behind the share's market data is, in minutes (0: real time). A paper account fills its orders from the
   // data it has: on delayed data the open reaches it that much later.

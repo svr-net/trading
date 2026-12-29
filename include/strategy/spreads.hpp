@@ -1,6 +1,6 @@
 // The quoted spreads the bridge measures at IBKR: the store's spreads/<MARKET>/<yyyy-mm>.csv (date,ticker,open,day,
 // bars), each share's median day spread (the whole spread, a fraction of the price) over every file, and the median of
-// those for a share without one. The engine's round trips and the last half-hour's limits (scan/late.hpp) pay them.
+// those for a share without one. The engine's round trips pay them.
 #pragma once
 
 #include <algorithm>

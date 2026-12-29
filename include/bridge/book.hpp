@@ -144,7 +144,7 @@ inline std::map<std::string, double> latestSplit() {
     }
   return out;
 }
-// A book beside a market's own (its kind "momentum" or "late": orders/<MARKET>-<kind>.json) with its money: its own share
+// A book beside a market's own (its kind "momentum": orders/<MARKET>-<kind>.json) with its money: its own share
 // of the newest split (<MARKET>-<kind>) of the whole account's money in the market's currency; none for it, no money.
 inline ojson beside(const std::string& market, const std::string& kind) {
   ojson book = ojson::parse(csv::slurp(fetch(market + "-" + kind).string()));
