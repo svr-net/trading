@@ -953,6 +953,10 @@ static std::string nearCheck() {
   at("Europe/London", 11, 0), protect();
   check(stopNow(98), "under the price paid until a session is over, not sold by the rescan: " + out);
   at("Europe/London", 16, 20), out += run(b, "UK", "close", st, ojson());
+  ojson whole = bk;  // all the money in one position: DDD leaves less than half of it
+  whole["near"]["slots"] = 1, whole["near"]["asOf"] = "2026-12-02", whole["budget"]["total"] = 2000.0;
+  at("Europe/London", 16, 21), out += run(b, "UK", "near", st, whole);
+  check(b.where([](const T& t) { return t.order.action == "BUY"; }).size() == 1 && contains(out, "no money of the market's left"), "none without a free position: " + out);
   TODAY = "2026-12-04", b.bars5.clear();
   at("Europe/London", 7, 50), protect();
   check(stopNow(110), "then under its highest price: " + out);

@@ -744,15 +744,16 @@ class Holds {
 
   // The near-close buy (scan/near.hpp): the market's shares ranked by the evening's models on their prices now, the best
   // that the money buys bought at market under its learnt stop, and sold at the week's last close at the latest. One a day,
-  // for a quarter of the market's money; none on the week's last session, nor on prices for less than half the shares.
+  // for its part of the market's money (evening.slots); none on the week's last session, nor on prices for less than half
+  // the shares, nor with less than half that part left (its costs weigh too much on less).
   void nearClose(const ojson& book) {
     const auto say = [&](const std::string& s) { lines_.push_back("near the close: " + s); };
     const auto [session, sessions] = calendar::weekSession(market_, today_);
     if (session >= sessions) return say("the week's last session: nothing bought");
     takeMoney(book);
-    const double unit = market_ == "UK" ? 100.0 : 1.0, whole = has(st_, "money") ? num(st_, "money") : 0, money = std::min(whole / near::kSlots, moneyLeft());
-    if (!(money > 0)) return say("no money of the market's left: nothing bought");
     const near::Book evening = near::Book::from(book.at("near"));
+    const double unit = market_ == "UK" ? 100.0 : 1.0, part = (has(st_, "money") ? num(st_, "money") : 0) / evening.slots, money = std::min(part, moneyLeft());
+    if (!(money > part / 2)) return say("no money of the market's left: nothing bought");
     std::vector<const near::Listed*> listed;
     std::vector<Share> shares;
     for (const auto& l : evening.shares) {

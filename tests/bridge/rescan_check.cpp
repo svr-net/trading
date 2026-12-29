@@ -39,7 +39,7 @@ int main() {
       << R"({"days":{"2026-12-07":[["08:00",101,99,100,100,10],["08:05",102,100,101,100,10],["08:10",104,95,98,101,20],["08:15",99,96,100,98,40]],)"
          R"("2026-12-08":[["08:00",101,99,100,100,0],["08:05",101,99,100,100,0]],"2026-12-09":[["08:00",101,99,100,100,5],["08:05",101,99,100,100,5],["08:10",101,99,100,100,5]]}})";
   setenv("OFM_INTRADAY", bars5.c_str(), 1);
-  std::ofstream(day / "ready") << "2026-12-09";
+  std::ofstream(day / "ready") << bridge::rescan::kReplay;
   std::ofstream(day / "args.json") << R"(["--csv","stocks.csv","--costs","UK","--capital","5000","--slots","3"])";
   // the evening's bars through a link to one file holding a later session too (the replay's, for all its sessions):
   // only the lines before the check's session read

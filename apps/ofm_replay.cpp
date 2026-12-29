@@ -378,11 +378,12 @@ int main(int argc, char** argv) {
     for (const auto& x : ojson::parse(std::ifstream(rescanArgs)).get<std::vector<std::string>>())
       if (x.rfind("halflife=", 0) == 0) openingSessions = std::size_t(std::max(2, std::atoi(x.c_str() + 9)));
   const int every = std::max(5, std::atoi(arg(a, "every", "5").c_str()));
+  fs::path actors;  // the checks' learners, kept from session to session of a quarter
+  std::string quarter;
   if (!rescanArgs.empty()) {
     if (lc.empty()) die("--rescan needs --learn-cache");
     setenv("RESCAN_DIR", (fs::temp_directory_path() / ("ofm-replay-rescan-" + std::to_string(::getpid()))).c_str(), 1);
-    const fs::path actors = fs::path(std::getenv("RESCAN_DIR")) / "actors";  // the checks' learners, kept from session to session
-    fs::create_directories(actors);
+    actors = fs::path(std::getenv("RESCAN_DIR")) / "actors";
     setenv("OFM_ACTORS", actors.c_str(), 1);
     setenv("OFM_INTRADAY", ix.c_str(), 1);  // the checks learn from their minute on this clone's 5-minute bars (before each session)
   }
@@ -399,7 +400,7 @@ int main(int argc, char** argv) {
     fs::copy_file(fs::path(booksDir) / (evening + ".net"), dir / "net.bin", fs::copy_options::overwrite_existing);
     fs::remove(dir / "lc");
     fs::create_directory_symlink(fs::absolute(lc), dir / "lc");
-    std::ofstream(dir / "ready") << d;
+    std::ofstream(dir / "ready") << bridge::rescan::kReplay;
   };
   const auto setClock = [&](int minute) {  // the session's day at minute (the market's local time)
     bridge::clock() = [t = sim.zone->to_sys(local_days{year_month_day{year{std::stoi(sim.day.substr(0, 4))}, month{unsigned(std::stoi(sim.day.substr(5, 2)))},
@@ -440,7 +441,13 @@ int main(int argc, char** argv) {
       if (const auto* s = sim.daysOf(sym)) has = s->count(d) > 0;
       noBars += !has, covered += has;
     }
-    if (!rescanArgs.empty()) prepare(d, days[x - 1]);
+    if (!rescanArgs.empty()) {
+      if (const std::string q = d.substr(0, 4) + char('1' + (std::stoi(d.substr(5, 2)) - 1) / 3); q != quarter) {  // a learner starts again with its quarter
+        fs::remove_all(actors), fs::create_directories(actors);
+        quarter = q;
+      }
+      prepare(d, days[x - 1]);
+    }
     std::size_t before = sim.fillList.size();
     const int entry = opening::entryOf(market);
     for (int m = open + 5; m < entry; m += 5) run("protect", ojson(), m);
@@ -493,6 +500,7 @@ int main(int argc, char** argv) {
   const std::size_t h = daily.size() / 2;
   std::printf("replay %s: %zu sessions, %zu buys and %zu sales filled, costs %.0f; orders without bars that session: %zu\n", market.c_str(), sessions, buys, sells,
               sim.costs / (market == "UK" ? 100.0 : 1.0), noBars);
+  if (!rescanArgs.empty() && !std::getenv("OFM_REPLAY_KEEP")) fs::remove_all(std::getenv("RESCAN_DIR"));
   if (daily.size() >= 2)
     std::printf("replay %s: %s .. %s | %s .. %s: %s | %s | whole %s\n", market.c_str(), daily.front().first.c_str(), daily[h - 1].first.c_str(), daily[h].first.c_str(),
                 daily.back().first.c_str(), stats(0, h).c_str(), stats(h, daily.size()).c_str(), stats(0, daily.size()).c_str());

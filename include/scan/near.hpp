@@ -38,7 +38,7 @@ inline const std::map<std::string, Times>& times() {
   static const std::map<std::string, Times> t{{"US", {15 * 60 + 50, 10}}, {"EU", {17 * 60 + 20, 10}}, {"UK", {16 * 60 + 20, 10}}, {"APAC", {15 * 60 + 50, 10}}};
   return t;
 }
-inline constexpr int kSlots = 4;  // one buy a day, Monday to Thursday: a quarter of the market's money each
+inline constexpr int kSlots = 4;  // the most held at once: one buy a day, Monday to Thursday
 
 // --- the traits ------------------------------------------------------------------------------------------------------
 inline constexpr int kTraits = 16;
@@ -307,6 +307,7 @@ struct Book {
   std::string asOf;      // the session it was made after
   double market5 = 0;    // the market's median move over its last 5 sessions
   Limits limits = kLimits[1];
+  int slots = kSlots;    // the positions the market's money is spread over, as its test paid the most
   Models models;
   std::vector<Listed> shares;
   nlohmann::ordered_json test;  // its test's trades, summed up (neartest.hpp); `after`: what one made after its costs
@@ -314,10 +315,10 @@ struct Book {
   nlohmann::ordered_json json() const {
     auto list = nlohmann::ordered_json::array();
     for (const auto& s : shares) list.push_back({{"ticker", s.ticker}, {"past", s.past.json()}, {"cost", s.cost}});
-    return {{"asOf", asOf}, {"market5", market5}, {"stop", limits.stop}, {"take", limits.take}, {"trail", limits.trail}, {"test", test}, {"shares", std::move(list)}, {"models", models.json()}};
+    return {{"asOf", asOf}, {"market5", market5}, {"stop", limits.stop}, {"take", limits.take}, {"trail", limits.trail}, {"slots", slots}, {"test", test}, {"shares", std::move(list)}, {"models", models.json()}};
   }
   static Book from(const nlohmann::ordered_json& j) {
-    Book b{j.at("asOf"), j.at("market5"), {j.at("stop"), j.at("take"), j.at("trail")}, Models::from(j.at("models")), {}, j.at("test")};
+    Book b{j.at("asOf"), j.at("market5"), {j.at("stop"), j.at("take"), j.at("trail")}, j.value("slots", kSlots), Models::from(j.at("models")), {}, j.at("test")};
     for (const auto& s : j.at("shares")) b.shares.push_back({s.at("ticker"), Past::from(s.at("past")), s.at("cost")});
     return b;
   }
