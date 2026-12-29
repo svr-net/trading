@@ -400,7 +400,7 @@ int main(int argc, char** argv) {
     fs::copy_file(fs::path(booksDir) / (evening + ".net"), dir / "net.bin", fs::copy_options::overwrite_existing);
     fs::remove(dir / "lc");
     fs::create_directory_symlink(fs::absolute(lc), dir / "lc");
-    std::ofstream(dir / "ready") << d;
+    std::ofstream(dir / "ready") << bridge::rescan::kReplay;
   };
   const auto setClock = [&](int minute) {  // the session's day at minute (the market's local time)
     bridge::clock() = [t = sim.zone->to_sys(local_days{year_month_day{year{std::stoi(sim.day.substr(0, 4))}, month{unsigned(std::stoi(sim.day.substr(5, 2)))},

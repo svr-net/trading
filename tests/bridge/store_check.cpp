@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <iostream>
 
+#include "bridge/rescan.hpp"
 #include "bridge/store.hpp"
 #include "eod/stand_in.hpp"
 
@@ -60,6 +61,23 @@ int main() {
   daily.push_back({"2026-12-02", "AAA", "3"});
   check(store::putDailyByMonth("UK", daily) == 1 && si::tip(origin).second == 5, "a new day: only its month written again, one commit");
   check(!was.empty() && store::version("ibkr/UK") != was && store::version("intraday") == other && store::version("nope").empty(), "a folder's version changes with its files only");
+  // the day's scan for the 5-minute checks: a newer one in the store replaces the one kept, whoever left it (29 Dec: the
+  // copy an earlier bridge had marked with its day stayed until the evening)
+  const auto scan = [&](const char* capital) { store::put("learn-cache/UK/rescan/args.json", std::string(R"(["--csv","csv","--capital",")") + capital + "\"]", "a scan"); };
+  const auto kept = [&] { return csv::slurp((rescan::prepared("UK", "2026-12-03") / "args.json").string()); };
+  setenv("RESCAN_DIR", (w / "rescan").c_str(), 1), setenv("EOD_FRESH", "0", 1);
+  const auto left = w / "rescan" / "UK" / "2026-12-03";
+  std::filesystem::create_directories(left);
+  std::ofstream(left / "args.json") << "old", std::ofstream(left / "ready") << "2026-12-03";
+  scan("1");
+  const std::string first = kept();
+  std::ofstream(left / "now.json") << "a check's";
+  const bool same = kept() == first && std::filesystem::exists(left / "now.json");
+  scan("2");
+  check(first.find("\"1\"") != std::string::npos && same && kept().find("\"2\"") != std::string::npos, "the newest scan taken, an unchanged one kept: " + first + kept());
+  std::ofstream(left / "ready") << rescan::kReplay;
+  scan("3");
+  check(kept().find("\"2\"") != std::string::npos, "a replay's own folder left as it is");
   std::filesystem::remove_all(w);
-  std::cout << "store through libgit2: read, listed; two months and a removal in one commit; another push first kept; daily bars by month (only the months changed); OK\n";
+  std::cout << "store through libgit2: read, listed; two months and a removal in one commit; another push first kept; daily bars by month (only the months changed); the newest scan for the checks; OK\n";
 }
