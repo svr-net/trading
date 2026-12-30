@@ -111,7 +111,27 @@ The index trade's own rule, unchanged, where it was not found (2019-2026): 11 US
 by week, t 4.2; S&P 500 +0.34% (t 2.1), Dow +0.15% (t 1.1). They are the same market in the same weeks, so this is no new proof, but the effect is not the
 Nasdaq's alone. Buying the S&P 500 or the Dow on days the Nasdaq gives no buy added 47 trades of +0.14% (t 0.8), -0.07% each since 2023: fails, not built.
 
-**48 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
+**The other markets.** The same rule, unchanged, on every index outside the US in the store, 2019-2026, a trade after costs:
+
+| | IBKR's prices of its Frankfurt fund, or the index's own | |
+|---|---|---|
+| Germany (DAX) | -0.17% (t -0.8) | the future +0.47%, but +0.04% bought at the next open |
+| Euro 50 | -0.20% (t -1.0) | |
+| Europe 600 | no rule makes money | |
+| UK (the FTSE future) | +0.09% (t 1.3) | -0.02% since 2023 |
+| Japan (a fund in Frankfurt) | -0.02% (t -0.3) | |
+| Australia | +0.12% (t 1.2) | since 2023 |
+| Hong Kong | +0.09% (t 0.5) | since 2023 |
+| Taiwan | +0.32% (t 1.7) | since 2023 |
+
+**A trap to remember:** on the store's other price source (`store/series/FRA_*`) Germany, Europe and Japan make +0.3% to +0.4% a trade, t 3 to 4. Its closes are 0.4% to 0.5% under IBKR's on
+the days the rule buys: the profit is the difference between the two sources. A European result counts on IBKR's prices only.
+
+**A second look a day at the Nasdaq-100, at Frankfurt's close,** passed its bar: with New York's +5.2% a year against +4.0%, the added trades +0.47% (t 2.4) on IBKR's prices of the Frankfurt fund.
+Then it broke: on US 5-minute prices at the minute it could be bought (22 trades since December 2023) it made +0.05% at once and -0.11% after 20 minutes. Not built. Two London funds of US indices, bought at the
+next open, made nothing either (+0.04%, -0.06%).
+
+**50 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
 
 | After | 1 month | 3 months | 6 months | 12 months |
 |---|---|---|---|---|
