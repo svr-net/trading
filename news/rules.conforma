@@ -110,6 +110,86 @@ def said(facts: List<Fact>, shares: Int) -> Said {
   return Nothing;
 }
 
+// ---- an analyst's price target
+// The figure after "target" (or "tgt", "PT"), and the one it was before, where the headline gives it (0: it does not).
+struct Target {
+  new: Float,
+  old: Float,
+}
+
+def figure(w: String) -> Option<Float> {
+  var s = replace(replace(w, ",", ""), "$", "");
+  while (ends_with(s, ".") || ends_with(s, ";") || ends_with(s, ")")) {
+    s = slice(s, 0, len(s) - 1);
+  }
+  match (parse_float(s)) {
+    Some(x) if x > 0.0 => {
+      return Some(x);
+    }
+    _ => {
+      return None;
+    }
+  }
+}
+
+def target_in(headline: String) -> Option<Target> {
+  let ws = keep(split(lower(headline), " "), fn(w) => w != "");
+  var t = Target(0.0, 0.0);
+  var near = 0;
+  for i in 0 .. len(ws) {
+    if (starts_with(ws[i], "target") || starts_with(ws[i], "tgt") || ws[i] == "pt") {
+      t = Target(0.0, 0.0);
+      near = 8;
+      continue;
+    }
+    near -= 1;
+    if (near <= 0) {
+      continue;
+    }
+    match (figure(ws[i])) {
+      Some(x) => {
+        if (ws[i - 1] == "from") {
+          t.old = x;
+        } else if (t.new == 0.0) {
+          t.new = x;
+        }
+      }
+      None => {
+      }
+    }
+    if (ends_with(ws[i], ";") || ends_with(ws[i], ".")) {
+      near = 0;
+    }
+  }
+  if (t.new == 0.0) {
+    return None;
+  }
+  return Some(t);
+}
+
+// What an analyst does to a share.
+def by_analyst(f: Fact) -> Bool {
+  return f.sure && any(["upgrad", "downgrad", "reiterat", "initiat", "maintain", "raise", "lower", "cut"], fn(stem) => begins(f.kind, stem));
+}
+
+// The book a change of target goes in ("": none; beyond 60% it is a split or a slip).
+def book_of(t: Target) -> String {
+  if (t.old <= 0.0 || t.new == t.old || abs(t.new / t.old - 1.0) > 0.6) {
+    return "";
+  }
+  let change = t.new / t.old - 1.0;
+  if (change >= 0.0999) {
+    return "up 10% or more";
+  }
+  if (change <= -0.0999) {
+    return "down 10% or more";
+  }
+  if (change > 0.0) {
+    return "up less";
+  }
+  return "down less";
+}
+
 // ---- the text a headline is read as
 // IBKR puts what it knows of a headline before it ("{A:800015:L:en:K:n/a:C:0.97}!Micron raises ..."): taken off, and a stop put after it.
 def plain(headline: String) -> String {
@@ -127,6 +207,8 @@ def plain(headline: String) -> String {
   while (starts_with(s, "!") || starts_with(s, "*")) {
     s = trim(slice(s, 1, len(s)));
   }
+  // "target to 175" is read, "to $175" is not
+  s = replace(s, "$", "");
   if (s == "" || ends_with(s, ".") || ends_with(s, "?") || ends_with(s, "!")) {
     return s;
   }

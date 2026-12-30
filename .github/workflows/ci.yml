@@ -84,10 +84,10 @@ jobs:
         run: |
           git init -q .meaning && cd .meaning && git fetch -q --depth 1 https://github.com/svr-net/meaning "$MEANING" && git checkout -q FETCH_HEAD && cd ..
           for f in news/*.conforma; do ~/conforma/conforma fmt "$f" --check; done
-          for p in rules judge check replay; do ~/conforma/conforma check --strict "news/$p.conforma"; done
-          for p in read check replay; do ~/conforma/conforma build "news/$p.conforma" --runtime ~/conforma -o "news.$p"; done
+          for p in rules judge check replay comment; do ~/conforma/conforma check --strict "news/$p.conforma"; done
+          for p in read check replay comment; do ~/conforma/conforma build "news/$p.conforma" --runtime ~/conforma -o "news.$p"; done
           mkdir words && cp ~/conforma/grammar/en.grammar .meaning/grammar/en.words words/
-          ./news.check && ./news.read check words
+          ./news.check && ./news.comment check && ./news.read check words
 
   e2e:
     runs-on: ubuntu-24.04

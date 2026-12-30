@@ -152,7 +152,7 @@ mid-2025); the six together +0.05% by week (t 0.4). The S&P 500 +0.20%, the Nasd
 **One more night.** As the index trade earns in its first night, the Nasdaq-100 held for a night after any weak day (under -0.5 usual ones, nothing held, no weekend): +0.09% a night
 to November 2023 (166, t 1.2), then -0.10% on the contract (88, t -1.2). Fails; the account does worse with it.
 
-**55 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
+**56 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
 
 | After | 1 month | 3 months | 6 months | 12 months |
 |---|---|---|---|---|
@@ -208,13 +208,22 @@ the numbers into words adds nothing to them, and throws some away. Words help wh
 
 `news/` asks what companies and analysts say, in Conforma from end to end: IBKR's headlines (svr-net/eod `news/US`) are read by
 [svr-net/meaning](https://github.com/svr-net/meaning)'s reader, which is Conforma too and is called as it is; six stems decide (upgraded, downgraded, guidance raised or lowered, guided above or below
-consensus; what is denied or only possible counts for nothing); bought 5 or 30 minutes later, sold at the week's last close, against shares that swing as much. Both rules were written down before a headline was in:
+consensus; what is denied or only possible counts for nothing); bought 5 or 30 minutes later, sold at the week's last close, against shares that swing as much. All four rules were written down before a headline was in:
 
 1. good news bought, as above;
-2. a fall of over 2.5 usual weeks with **no** headline at all, bought back. The same fall without a results filing made +0.18% a trade in 2022-2026, too little for its costs; a real "nobody said anything" may be sharper.
+2. a fall of over 2.5 usual weeks with **no** headline at all, bought back. The same fall without a results filing made +0.18% a trade in 2022-2026, too little for its costs; a real "nobody said anything" may be sharper;
+3. a price target raised by 10% or more, bought as in 1. `meaning` says that an analyst firm spoke, a small rule takes the figures; the old target is the one the headline gives, or the same firm's last on the share. Smaller
+   raises and cuts stand beside it: do bigger changes move a share more?
+4. a comment on every share, every week (`news/comment.conforma`): "MU fell hard against shares like it on heavy trading, near its low of the year; nobody said why." The forecast is what followed the same comment
+   before. The comments are written by rule, from what was known then: whoever comments on the past by hand knows how it went on.
 
 To pass: t 3 over like shares in the first half of the headlines' time, and over the costs in the second. A rehearsal on real prices with 20,000 made-up headlines at random times read 13,286 of 13,294
 as they were meant, and lost what the costs are (-0.11% to -0.24% a trade over like shares), as it should: the test does not flatter.
+
+The comments on behaviour alone, without the news, can be judged already, and fail: 252,571 of them, the 20 best forecasts a week over like shares after costs -0.13% (t -1.3) from 2019 and -0.18% (t -1.5) from 2023.
+What followed them is the old reversal, before costs: rose hard -0.19% in the week after (8,926 times), rose -0.11%, fell +0.07%, fell near its low of the year +0.15%. Less than a round trip costs.
+
+A rehearsal of the targets with 24,000 made-up headlines found 13,457 of 14,292 changes, and lost the costs, like the other.
 
 ## What the numbers leave out
 

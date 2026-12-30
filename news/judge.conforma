@@ -19,7 +19,7 @@ struct Headline {
 struct Event {
   unix: Int,
   share: Int,
-  good: Bool,
+  book: String,
   why: String,
 }
 
@@ -31,7 +31,7 @@ struct Purchase {
 
 struct Done {
   day: Int,
-  good: Bool,
+  book: String,
   why: String,
   made: Float,
   own: Float,
@@ -103,19 +103,87 @@ def headlines(dir: String) -> Result<List<Headline>, String> with io {
   return Ok(collect(out, fn(h) => Headline(h.unix, h.share, h.text, filed[slice(iso_of_unix(h.unix), 0, 10) + h.text])));
 }
 
-// ---- what they said: unix,share,good or bad,why
+// ---- what they said: unix,share,book,why; the books are good, bad and other
 def written(h: Headline, s: Said) -> String {
+  let head = str(h.unix) + "," + h.share + ",";
   match (s) {
     Good(why) => {
-      return str(h.unix) + "," + h.share + ",good," + why + "\n";
+      return head + "good," + why + "\n";
     }
     Bad(why) => {
-      return str(h.unix) + "," + h.share + ",bad," + why + "\n";
+      return head + "bad," + why + "\n";
     }
     Nothing => {
-      return "";
+      if (h.shares > 3) {
+        return "";
+      }
+      return head + "other,\n";
     }
   }
+}
+
+// ---- the price targets: the same lines, a book for each size of change
+// A firm is a name that does what analysts do under five shares or more: no list of them.
+def firms(hs: List<Headline>, read: Map<String, List<Fact>>) -> Map<String, Int> {
+  var under: Map<String, Int> = map();
+  var seen: Map<String, Bool> = map();
+  for h in hs {
+    for f in read[h.text] {
+      if (by_analyst(f) && f.subject != "" && !has(seen, f.subject + "|" + h.share)) {
+        seen[f.subject + "|" + h.share] = true;
+        if (has(under, f.subject)) {
+          under[f.subject] += 1;
+        } else {
+          under[f.subject] = 1;
+        }
+      }
+    }
+  }
+  return under;
+}
+
+def firm_in(facts: List<Fact>, under: Map<String, Int>) -> String {
+  for f in facts {
+    if (by_analyst(f)) {
+      for name in [f.subject, f.object] {
+        if (has(under, name) && under[name] >= 5) {
+          return name;
+        }
+      }
+    }
+  }
+  return "";
+}
+
+def targets(hs: List<Headline>, read: Map<String, List<Fact>>) -> List<String> {
+  let under = firms(hs, read);
+  var last: Map<String, Float> = map();
+  var when: Map<String, Int> = map();
+  var out: List<String> = [];
+  for h in sorted_by(hs, fn(a, b) => a.unix < b.unix) {
+    let firm = firm_in(read[h.text], under);
+    if (h.shares > 3 || firm == "") {
+      continue;
+    }
+    match (target_in(h.text)) {
+      None => {
+      }
+      Some(found) => {
+        var t = found;
+        let key = firm + "|" + h.share;
+        if (t.old == 0.0 && has(last, key) && h.unix - when[key] < 400 * 86400) {
+          t.old = last[key];
+        }
+        last[key] = t.new;
+        when[key] = h.unix;
+        let book = book_of(t);
+        if (book != "") {
+          out.append(str(h.unix) + "," + h.share + "," + book + ",\n");
+        }
+      }
+    }
+  }
+  return out;
 }
 
 def events(body: String, ids: Map<String, Int>) -> List<Event> {
@@ -125,7 +193,7 @@ def events(body: String, ids: Map<String, Int>) -> List<Event> {
     if (len(f) == 4 && has(ids, f[1])) {
       match (parse_int(f[0])) {
         Some(at) => {
-          out.append(Event(at, ids[f[1]], f[2] == "good", f[3]));
+          out.append(Event(at, ids[f[1]], f[2], f[3]));
         }
         None => {
         }
@@ -259,7 +327,7 @@ def judge(es: List<Event>, shares: List<week.Share>, days: List<Int>, spread: Ma
         if (end + 1 >= len(days) && (last + 3) % 7 < 3) {
           continue;
         }
-        let key = str(e.share) + " " + str(week.week_of(first)) + str(e.good);
+        let key = str(e.share) + " " + str(week.week_of(first)) + e.book;
         if (has(held, key)) {
           continue;
         }
@@ -329,7 +397,7 @@ def judge(es: List<Event>, shares: List<week.Share>, days: List<Int>, spread: Ma
             if (has(spread, shares[e.share].name)) {
               cost += spread[shares[e.share].name];
             }
-            out.append(Done(days[from], e.good, e.why, made - cost, made - money.mean(peers) - cost, fine));
+            out.append(Done(days[from], e.book, e.why, made - cost, made - money.mean(peers) - cost, fine));
           }
         }
       }
@@ -382,22 +450,25 @@ def line(name: String, ds: List<Done>) {
   print("  " + pad_right(name, 34, " "), pad_left(str(len(ds)), 5, " "), "trades,", str(r.weeks), "weeks:", percent(r.made), "after costs;", percent(r.own), "over its like (t " + fixed(r.own_t, 1) + ")");
 }
 
-def report(ds: List<Done>, wait: Int) -> String {
-  let good = keep(ds, fn(d) => d.good);
-  if (len(good) == 0) {
-    return "no good news";
+// The book that would be traded, in halves of its weeks and by reason, then the others beside it.
+def report(ds: List<Done>, wait: Int, book: String, whys: List<String>, others: List<String>) -> String {
+  let mine = keep(ds, fn(d) => d.book == book);
+  if (len(mine) == 0) {
+    return "nothing to judge";
   }
-  let ws = sorted(collect(good, fn(d) => week.week_of(d.day)));
+  let ws = sorted(collect(mine, fn(d) => week.week_of(d.day)));
   let mid = ws[len(ws) / 2];
-  let first = keep(good, fn(d) => week.week_of(d.day) < mid);
-  let second = keep(good, fn(d) => week.week_of(d.day) >= mid);
+  let first = keep(mine, fn(d) => week.week_of(d.day) < mid);
+  let second = keep(mine, fn(d) => week.week_of(d.day) >= mid);
   print("bought", wait, "minutes after:", week.iso_day(ds[0].day), "to", week.iso_day(ds[len(ds) - 1].day) + ",", count(ds, fn(d) => d.fine), "of", len(ds), "on 5-minute bars");
-  line("good news, first half", first);
-  line("good news, second half", second);
-  for why in ["upgraded", "guidance raised"] {
-    line("  " + why, keep(good, fn(d) => d.why == why));
+  line(book + ", first half", first);
+  line(book + ", second half", second);
+  for why in whys {
+    line("  " + why, keep(mine, fn(d) => d.why == why));
   }
-  line("bad news (not traded)", keep(ds, fn(d) => !d.good));
+  for o in others {
+    line(o + " (not traded)", keep(ds, fn(d) => d.book == o));
+  }
   let no = why_not(weekly(first), weekly(second));
   if (no == "") {
     print("  the rule may trade");

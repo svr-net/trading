@@ -25,6 +25,28 @@ def the_words() {
   assert(plain("{A:800015:L:en:K:n/a:C:0.97}!Micron raises guidance ") == "Micron raises guidance." && plain("{A:1") == "", "IBKR's own marks taken off");
 }
 
+def the_targets() {
+  assert(target_in("Morgan Stanley reiterated Micron coverage with Overweight and target $1,175.50 from $1,150.") == Some(Target(1175.5, 1150.0)), "new and old");
+  assert(target_in("Micron target raised from 150 to 175 at UBS") == Some(Target(175.0, 150.0)), "the other way round");
+  assert(target_in("UBS reiterated Target coverage with Buy and target 95; Q2 due 14 May") == Some(Target(95.0, 0.0)), "Target's target, and nothing after the semicolon");
+  assert(is_none(target_in("Micron raises Q2 guidance to 175")), "guidance is no target");
+  assert(book_of(Target(110.0, 100.0)) == "up 10% or more" && book_of(Target(109.0, 100.0)) == "up less", "up");
+  assert(book_of(Target(90.0, 100.0)) == "down 10% or more" && book_of(Target(95.0, 100.0)) == "down less", "down");
+  assert(book_of(Target(100.0, 100.0)) == "" && book_of(Target(100.0, 0.0)) == "" && book_of(Target(20.0, 200.0)) == "", "no change, none known, a split");
+  var read: Map<String, List<Fact>> = map();
+  var hs: List<Headline> = [];
+  for i in 0 .. 5 {
+    let t = "UBS reiterated S" + str(i) + " target " + str(100 + 20 * i) + ".";
+    read[t] = [fact("ubs", "reiterate", "s" + str(i))];
+    hs.append(Headline(i, "S" + str(i), t, 1));
+  }
+  let later = "S1 target 150 at UBS.";
+  read[later] = [fact("s1", "raise at", "ubs")];
+  hs.append(Headline(86400, "S1", later, 1));
+  assert(targets(hs, read) == ["86400,S1,up 10% or more,\n"], "a firm's own last target is the old one");
+  assert(len(targets(slice(hs, 1, 6), read)) == 0, "under fewer than five shares it is no firm");
+}
+
 def the_clock() {
   let winter = unwrap(unix_of("2026-01-05 14:35:00.0"));
   let summer = unwrap(unix_of("2026-07-06 13:35:00"));
@@ -62,7 +84,7 @@ def planted(drift: Float) -> money.Record with io {
   for i in 260 .. len(days) {
     if (i % 3 == 0 && (days[i] + 3) % 7 < 4) {
       let k = i * 7 % 60;
-      es.append(Event(days[i] * 86400 + 12 * 3600, k, true, "upgraded"));
+      es.append(Event(days[i] * 86400 + 12 * 3600, k, "good", "upgraded"));
       for d in days[i] .. days[i] + 5 {
         if (week.week_of(d) == week.week_of(days[i])) {
           lift[k * 100000 + d] = true;
@@ -112,11 +134,12 @@ def the_files() with io {
   var ids: Map<String, Int> = map();
   ids["A"] = 4;
   ids["B"] = 5;
-  assert(events(body, ids) == [Event(hs[0].unix, 4, true, "upgraded"), Event(hs[3].unix, 5, false, "downgraded")], "what they said, there and back");
+  assert(events(body, ids) == [Event(hs[0].unix, 4, "good", "upgraded"), Event(hs[1].unix, 4, "other", ""), Event(hs[3].unix, 5, "bad", "downgraded")], "what they said, there and back");
 }
 
 def main() with io {
   the_words();
+  the_targets();
   the_clock();
   the_files();
   the_replay();

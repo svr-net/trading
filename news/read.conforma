@@ -1,6 +1,7 @@
 // What the stored headlines say of their shares, read by svr-net/meaning's reader, which is Conforma too and is called here as it is:
 // each headline by itself, so that the same said twice counts twice (its store keeps a fact once).
-//   read EOD WORDS OUT       the headlines in EOD/news/US; WORDS: the folder with en.grammar and en.words; OUT: unix,share,good or bad,why
+//   read EOD WORDS OUT       the headlines in EOD/news/US; WORDS: the folder with en.grammar and en.words; OUT: a folder,
+//                            for said.csv (unix,share,good, bad or other,why) and targets.csv (unix,share,how far a price target moved)
 //   read check WORDS         news/sample.txt says what it should
 // The checkout of svr-net/meaning is `.meaning` in this repository's folder (news/run.sh, ci.yml).
 import "judge.conforma";
@@ -73,6 +74,10 @@ def the_sample(folder: String) -> Result<Unit, String> with actor_io, io {
   return Ok();
 }
 
+def books(lines_: List<String>, book: String) -> Int {
+  return count(lines_, fn(s) => contains(split(s, ","), book));
+}
+
 def main(args: List<String>) -> Result<Unit, String> with actor_io, io {
   if (len(args) == 2 && args[0] == "check") {
     return the_sample(args[1]);
@@ -83,7 +88,9 @@ def main(args: List<String>) -> Result<Unit, String> with actor_io, io {
   let hs = try headlines(args[0] + "/news/US");
   let read = try readings(collect(hs, fn(h) => h.text), args[1]);
   let out = collect(hs, fn(h) => written(h, said(read[h.text], h.shares)));
-  try write_file(args[2], bytes(join(out, "")));
-  print(len(hs), "headlines,", len(read), "different;", count(out, fn(s) => contains(split(s, ","), "good")), "good,", count(out, fn(s) => contains(split(s, ","), "bad")), "bad");
+  let moved = targets(hs, read);
+  try write_file(args[2] + "/said.csv", bytes(join(out, "")));
+  try write_file(args[2] + "/targets.csv", bytes(join(moved, "")));
+  print(len(hs), "headlines,", len(read), "different;", books(out, "good"), "good,", books(out, "bad"), "bad;", len(moved), "price targets moved");
   return Ok();
 }
