@@ -65,6 +65,19 @@ def the_limits() {
   assert(!waits(decide(account(0, 60000.0))) && !waits(decide(account(125, 0.0))), "decided for the day");
 }
 
+// Every price from 2,000 to 40,000 pence: the limit is one London takes, no worse than the quote and at most PAST beyond it.
+def the_steps() {
+  for k in 1 .. 76000 {
+    var s = account(0, 0.0);
+    s.ask = PENCE + 0.5 * float(k);
+    s.bid = s.ask;
+    let up = dearest(s);
+    let down = cheapest(s);
+    assert(int(up) % 10 == 0 && int(down) % 10 == 0 && up == floor(up) && down == floor(down), "round tens of pence");
+    assert(up >= s.ask && up <= s.ask * (1.0 + PAST) && down <= s.bid && down >= s.bid * (1.0 - PAST), "between the quote and a little beyond");
+  }
+}
+
 def the_unknown() {
   let good = account(0, 0.0);
   for bad in [NAN, 0.0, -1.0] {
@@ -135,6 +148,7 @@ def the_replay() {
 def main() {
   the_part();
   the_limits();
+  the_steps();
   the_unknown();
   every_account();
   the_replay();

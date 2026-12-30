@@ -29,7 +29,7 @@ static fs::path dir;
 // An account of 50,000 pounds. An order within the ask fills at it: all of it, or `fills` shares.
 struct Account : test::FakeBroker {
   double value = 50000, fills = 1e9, price = 10000;
-  bool quoted = true, lateCancel = false;
+  bool quoted = true, steps = true;  // `steps`: IBKR answers what the price's steps are
   Account() { shorts = true; }
   std::vector<std::string> accounts() const override { return {"DU0"}; }
   std::map<std::string, std::string> accountValues() const override {
@@ -45,6 +45,7 @@ struct Account : test::FakeBroker {
     if (!quoted) return FakeBroker::quotes(ss);
     return std::vector<std::map<std::string, double>>(ss.size(), {{"ask", price}, {"bid", price * 0.999}, {"last", price}});
   }
+  Ticks ticks(const Share&) override { return steps ? Ticks{{{0, 0.5}, {10000, 1}}, 0.01, 1} : Ticks{{}, 0.01, 1}; }
   double referenceClose(const Share& s) override { return quoted ? FakeBroker::referenceClose(s) : NAN; }
   int place(const Share& s, const NewOrder& o) override {
     std::string why;
@@ -55,6 +56,7 @@ struct Account : test::FakeBroker {
     const int id = FakeBroker::place(s, o);
     T* t = trades.back().get();
     if (!why.empty()) t->status = "Inactive", t->log.push_back(risk::kSays + why);
+    else if (std::fabs(o.limit - std::round(o.limit)) > 1e-9) t->status = "Inactive", t->log.push_back("IBKR: 110: The price does not conform to the minimum price variation for this contract.");
     else if (fills > 0 && (o.action == "BUY" ? o.limit >= price : o.limit <= price * 0.999)) fill(t, std::min(fills, o.qty), o.action == "BUY" ? price : price * 0.999);
     return id;
   }
@@ -118,6 +120,20 @@ int main() {
     expect(l.done && !l.acted && says(l.said, "buying is off"), "17.6% after a fall, buying off: nothing", l.said);
     l = look(a, "2026-12-09");
     expect(l.done && a.has() == 138, "buying on: back up to a quarter", l.said);
+  }
+  {  // the price's steps: whole pence, whether IBKR says so or not (30 December 2026: it did not, and refused the order)
+    for (const bool steps : {true, false})
+      for (const double price : {2003.0, 9871.5, 10243.0, 10867.0, 19999.0}) {
+        fresh();
+        Account a;
+        a.price = price, a.steps = steps;
+        look(a, "2026-12-01");
+        const double bought = a.has(), limit = a.trades.empty() ? 0 : a.completedOrders().at(0).limit;
+        a.nextDay(), a.value = 30000;  // now far over its part: the rest sold
+        const Look l = look(a, "2026-12-02");
+        expect(bought > 0 && a.has() > 0 && a.has() < bought && limit >= price && limit <= price * 1.005 && std::fmod(limit, 10) == 0,
+               "bought and sold at a price IBKR takes, " + g(price) + (steps ? "" : ", its steps not known"), g(limit) + "; " + l.said);
+      }
   }
   {  // the UK's own books and the page
     Account a;

@@ -12,6 +12,7 @@ const MOST: Float = 0.3;
 const PAST: Float = 0.005;
 // The fund costs over 100 pounds a share: a price under this is not in pence.
 const PENCE: Float = 2000.0;
+const STEP: Float = 10.0;
 
 // The account as IBKR has it now, in pounds. `everything`: all that is held and waiting to be bought, the fund too, an
 // index CFD at its full exposure. `ask`, `bid`: the fund's quotes in pence.
@@ -39,12 +40,14 @@ def percent(x: Float) -> String {
 }
 
 // The most a purchase pays and the least a sale takes, in pence.
+// In round tens of pence: London refuses a price between its steps, and at these prices each of its usual steps (half a
+// penny to ten) goes into ten. From PENCE up a round ten always lies between the quote and PAST beyond it.
 def dearest(s: Seen) -> Float {
-  return s.ask * (1.0 + PAST);
+  return floor(s.ask * (1.0 + PAST) / STEP) * STEP;
 }
 
 def cheapest(s: Seen) -> Float {
-  return s.bid * (1.0 - PAST);
+  return ceil(s.bid * (1.0 - PAST) / STEP) * STEP;
 }
 
 // What cannot be trusted ("": all of it can). Not a number fails every comparison, so each is asked for what it must be.
