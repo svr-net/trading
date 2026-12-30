@@ -24,17 +24,16 @@ if (!MARKETS.includes(state.market)) state.market = 'UK';
 // ---- small helpers
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
 const num = (x, d = 2) => (x == null || Number.isNaN(+x) ? '–' : (+x).toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d }));
-const signed = (x, d = 2) => (x == null ? '–' : `${x >= 0 ? '+' : ''}${num(x, d)}`);
 const pct = (x, d = 1) => (x == null ? '–' : `${x >= 0 ? '+' : ''}${(100 * x).toFixed(d)}%`);
 const prob = (x) => (x == null ? '–' : `${Math.round(100 * x)}%`);  // a chance (no sign)
 const tone = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
 // A cell of class `under` (a status in words) is no column: a line of its own below its row.
 function table(t, head, rows, empty) {
   t.replaceChildren();
+  if (!rows.length) { const c = t.createTBody().insertRow().insertCell(); c.className = 'none'; c.textContent = empty; return; }  // no heading over nothing
   const th = t.createTHead().insertRow();
   for (const [h, c] of head) th.append(el('th', h, c || ''));
   const tb = t.createTBody();
-  if (!rows.length) { const r = tb.insertRow(); const c = r.insertCell(); c.colSpan = head.length; c.className = 'muted'; c.textContent = empty; return; }
   for (const row of rows) {
     const r = tb.insertRow();
     for (const [v, c, onClick] of row) {
@@ -137,13 +136,14 @@ const move = (x, d = 1) => (x == null ? '–' : pct(x, d));
 // the account's tiles: IBKR's totals (tools/public.mjs: money), under each what it is of the account in per cent (profit)
 function renderAccount() {
   const m = state.portfolio?.money, g = state.portfolio?.profit || {}, day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
-  const part = (x, says) => (typeof x === 'number' ? `${x ? pct(x, 2) : '0.00%'} ${says}` : ''), of = (x) => part(x, 'of the account');
+  const part = (x, says) => (typeof x === 'number' ? `${x ? pct(x, 2) : '0.00%'} ${says}` : ''), of = (x) => part(x, 'of account');
+  const say = (x, sign) => new Intl.NumberFormat('en-GB', { style: 'currency', currency: m.currency, signDisplay: sign && x ? 'always' : 'auto' }).format(x || 0);
   const tiles = !m ? [] : [['Net liquidation', m.worth, false, part(g.today, 'today'), g.since ? part(g.since.ret, `since ${day(g.since.day)}`) : ''], ['Cash', m.cash],
-    ['In positions', m.invested, false, typeof g.invested === 'number' ? `${(100 * g.invested).toFixed(1)}% of the account` : ''], ['Position profit', m.unsold, true, of(g.unsold)],
+    ['In positions', m.invested, false, typeof g.invested === 'number' ? `${(100 * g.invested).toFixed(1)}% of account` : ''], ['Position profit', m.unsold, true, of(g.unsold)],
     ['Realised today', m.sold, true, of(g.sold)], ['Buying power', m.power]];
   $('account').replaceChildren(...tiles.filter((x) => typeof x[1] === 'number').map(([k, v, profit, ...under]) => {
     const t = el('div', null, 'tile');
-    t.append(el('span', k, 'k'), el('span', profit && v ? signed(v) : num(v), `v ${profit && v ? tone(v) : ''}`), el('span', [m.currency, ...under].filter(Boolean).join(' · '), 's'));
+    t.append(el('span', k, 'k'), el('span', say(v, profit), `v ${profit && v ? tone(v) : ''}`), ...under.filter(Boolean).map((x) => el('span', x, 's')));
     return t;
   }));
 }
@@ -154,7 +154,7 @@ function renderPositions() {
     rows.map((r) => {
       const [m, h] = heldOfPosition(r);
       return [[r.symbol, '', () => openChart([m], r.symbol, h ? { takeRel: h.takeRel, stopRel: h.stopRel } : null)], [m], [h?.since || '–'], [h?.session || '–', 'num'],
-        [move(h?.stopRel), 'num neg'], [move(h?.takeRel), 'num pos'], [prob(h?.p), 'num'], [h ? h.status : 'not in a book', `under ${h && !h.protected ? 'neg' : ''}`], [move(r.ret, 2), `num ${tone(r.ret)}`]];
+        [move(h?.stopRel), 'num'], [move(h?.takeRel), 'num'], [prob(h?.p), 'num'], [h ? h.status : 'not in a book', `under ${h && !h.protected ? 'neg' : ''}`], [move(r.ret, 2), `num ${tone(r.ret)}`]];
     }), p ? 'No positions: everything is in cash.' : 'Reading the account…');
   $('pos-note').textContent = p ? `${rows.length} position${rows.length === 1 ? '' : 's'} in all markets${p.age != null && !Number.isNaN(p.age) ? ` · read ${p.age < 120 ? `${p.age} s` : `${Math.round(p.age / 60)} min`} ago` : ''}` : '';
 }
@@ -193,11 +193,12 @@ function renderMarket() {
   const ck = t?.checks;
   const checks = ck && ck.count ? `checks: ${ck.count} today, the last ${ago(ck.last)}${ck.ok === false ? ' (failed)' : ''}, ${ck.searched || 0} new shares searched${ck.fault ? `. FAULT: ${ck.fault}` : ''}` : '';
   $('mkt-note').classList.toggle('neg', !!ck?.fault);
-  $('mkt-note').textContent = [lastRun ? `last: ${stepText(lastRun)} ${ago(lastRun.at)}` : '', checks].filter(Boolean).join(' · ');
+  $('mkt-note').textContent = ck?.fault || ck?.ok === false ? checks : ck?.count ? `checked ${ago(ck.last)}` : '';  // a fault whole; else when, and the rest on hover
+  $('mkt-note').title = [lastRun ? `last: ${stepText(lastRun)} ${ago(lastRun.at)}` : '', checks].filter(Boolean).join(' · ');
   renderToday();
   const nx = nextOf(m), money = (x) => `${num(100 * x, 1)}% of the money traded`;
   const off = t?.buys === false, only = t?.buys === 'near';  // config/buys.json, as the bridge reads it: none; near the close alone
-  $('next-note').textContent = t?.stopped ? `No new buys in any market: ${t.stopped}. What is held keeps its stop and its sale.` : off ? 'New buys are switched off in this market. What it holds keeps its stop and its sale.' : only ? 'This market only buys near the close, so the orders below are not placed.' : !nx ? 'Loading…' : !nx.money ? `After the close of ${nx.asOf || '?'}: no money for this market, so no orders (its record, the bridge's own code on the 5-minute bars, is not positive).`
+  $('next-note').textContent = t?.stopped ? `No new buys in any market: ${t.stopped}. What is held keeps its stop and its sale.` : off ? 'New buys are switched off in this market. What it holds keeps its stop and its sale.' : only ? 'This market only buys near the close, so the orders below are not placed.' : !nx ? 'Loading…' : !nx.money ? `After the close of ${nx.asOf || '?'}: no money for this market, so no orders (its record, the bridge's own code on the 5-minute bars, is not positive).` : !nx.orders.length ? `After the close of ${nx.asOf || '?'}.`
     : `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. ${nx.budget ? `The market's money (${money(nx.budget.total)}) places them in this order 5 minutes after the open as far as it goes, no margin; ${nx.waiting ? `the ${nx.waiting} waiting are bought only as money frees up (a position sold, an order that cannot fill)` : 'all of them fit'}. ` : ''}Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.`;
   const ix = t?.index;  // the index trade (INDEX's: the bridge's dip.json)
   if (ix?.test && !off) $('next-note').textContent = `INDEX trades the Nasdaq-100, one index CFD (${ix.index}) at a time: ${ix.weak ? `bought just after New York's close when the day ends in the lowest ${prob(ix.weak)} of its range, with a stop that rises with the price, sold after a close over the last day's high or by the week's last close` : 'nothing bought while no rule makes money'}. The day of ${ix.day.date} ended at ${prob(ix.day.at)} of its range. Its test since ${ix.test.from.slice(0, 4)}, each year on settings learnt before it: ${ix.test.bought} trades, ${ix.test.won} won, ${pct(ix.test.after, 2)} each after costs.`;
@@ -208,8 +209,8 @@ function renderMarket() {
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
   table($('next'), [['Share'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
     (ix?.test ? [] : nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [off || only ? 'not placed: buys are off' : o.placed === false ? 'waiting for money' : `placed near the open${o.capital ? ` · ${money(o.capital)}` : ''}`, 'under'],
-      [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'near the open'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num pos'],
-      [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num neg'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
+      [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'near the open'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num'],
+      [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     ix?.test ? 'Decided once New York has closed.' : !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
 }
 
@@ -225,7 +226,7 @@ function renderToday() {
   const rows = [...by.values()].map(({ s, h }) => {
     const ticker = (s || h).ticker, ret = h?.ret ?? s?.ret;
     return [[ticker, '', () => openChart([m], ticker, h ? { takeRel: h.takeRel, stopRel: h.stopRel, since: h.since } : null)],
-      [s?.state || `held since ${h.since}`, 'under'], [move(h?.takeRel), 'num pos'], [move(h?.stopRel), 'num neg'], [prob(h?.p), 'num'], [h?.session || '–', 'num'], [move(ret, 2), `num ${tone(ret)}`]];
+      [s?.state || `held since ${h.since}`, 'under'], [move(h?.takeRel), 'num'], [move(h?.stopRel), 'num'], [prob(h?.p), 'num'], [h?.session || '–', 'num'], [move(ret, 2), `num ${tone(ret)}`]];
   });
   table($('today-rows'), [['Share'], ['Take-profit (from now)', 'num'], ['Stop (from now)', 'num'], ['Chance of a net gain', 'num'], ['Session', 'num'], ['Since bought', 'num']],
     rows, t ? (t.error || 'Nothing traded or held in this market today.') : 'Reading today…');
@@ -321,7 +322,7 @@ async function openChart(markets, ticker, levels) {
     viewBars(0, bars.length);
     if (!$('chart-period').contains(document.activeElement)) $('chart').focus({ preventScroll: true });
     const bands = state.chart.bars.some((b) => b.tk != null || b.sl != null);
-    $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published)${bands ? ' · the bracket as bands (each session\'s learnt one, stepping at every 5-minute check that moved it): buy to take-profit green, stop to buy red, the buy dashed' : ''}${levels ? ` · the bracket working, from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
+    $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published); a faint bar rose, a strong one fell${bands ? ' · the bracket as bands (each session\'s learnt one, stepping at every 5-minute check that moved it): buy to take-profit faint, stop to buy stronger, the buy dashed' : ''}${levels ? ` · the bracket working, from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
     $('chart-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     return;
   }
@@ -347,9 +348,9 @@ function drawChart() {
   const bought = lv.since ? ch.bars.findIndex((b) => day(b.d) >= day(lv.since)) : -1;
   const from = Math.max(0, (bought < 0 ? ch.bars.length : bought) - ch.from), slot = from === bars.length && bought < 0;
   const shown = from < bars.length || slot, levels = [];
-  if (shown && lv.limit != null) levels.push(['buy', lv.limit, col('--accent', '#1f5f8b')]);
-  if (shown && lv.takeRel != null) levels.push(['take-profit', lv.takeRel, col('--good', '#1d7a4f')]);
-  if (shown && lv.stopRel != null) levels.push(['stop', lv.stopRel, col('--bad', '#b3362f')]);
+  if (shown && lv.limit != null) levels.push(['buy', lv.limit, col('--ink', '#171717')]);
+  if (shown && lv.takeRel != null) levels.push(['take-profit', lv.takeRel, col('--ink', '#171717')]);
+  if (shown && lv.stopRel != null) levels.push(['stop', lv.stopRel, col('--ink', '#171717')]);
   const fin = (v) => v != null && Number.isFinite(v);
   const bandVals = bars.flatMap((b) => [b.tk, b.sl, b.by].filter(fin));
   let lo = Math.min(...bars.map((b) => b.l), ...levels.map((x) => x[1]), ...bandVals), hi = Math.max(...bars.map((b) => b.h), ...levels.map((x) => x[1]), ...bandVals);
@@ -357,19 +358,19 @@ function drawChart() {
   const L = 8, R = 64, T = 8, B = 22, w = (W - L - R) / (bars.length + (slot && levels.length ? 1 : 0));
   const y = (p) => T + (H - T - B) * (1 - (p - lo) / (hi - lo));
   ch.barAt = (x) => ch.from + (x - L) / w;
-  g.font = '11px "IBM Plex Mono", monospace';
-  g.fillStyle = col('--muted', '#5a6575');
-  g.strokeStyle = col('--rule', '#d8dde5');
+  g.font = '12px "Geist", system-ui, sans-serif';
+  g.fillStyle = col('--muted', '#6b6b6b');
+  g.strokeStyle = col('--rule', '#ebebeb');
   for (let k = 0; k <= 4; k++) {
     const p = lo + (hi - lo) * k / 4, yy = y(p);
     g.beginPath(); g.moveTo(L, yy); g.lineTo(W - R, yy); g.stroke();
     g.fillText(pct(p, 1), W - R + 6, yy + 4);
   }
   // each bar's bracket (the one learnt for its session), like Bollinger bands under the bars, the same on the daily and
-  // the 5-minute chart: from the buy up to the take-profit dimmed green, from the stop up to the buy dimmed red (no buy
-  // that session: stop to take-profit dimmed blue), each edge a faint line, the buy dashed; a bar without a level breaks
+  // the 5-minute chart: from the buy up to the take-profit in light grey, from the stop up to the buy in darker grey (no buy
+  // that session: stop to take-profit in light grey), each edge a faint line, the buy dashed; a bar without a level breaks
   // its band. Each level holds over its bar, so the bands step from one session's bracket to the next.
-  const good = col('--good', '#1d7a4f'), bad = col('--bad', '#b3362f'), accent = col('--accent', '#1f5f8b');
+  const ink = col('--ink', '#171717'), grey = col('--line', '#a8a8a8');
   const xl = (k) => L + k * w, xr = (k) => L + (k + 1) * w;
   const runsOf = (ok) => {
     const rs = [];
@@ -378,7 +379,7 @@ function drawChart() {
   };
   const area = (top, bot, color, ok) => {
     for (const r of runsOf((b) => fin(b[top]) && fin(b[bot]) && ok(b))) {
-      g.globalAlpha = 0.13; g.fillStyle = color; g.beginPath();
+      g.globalAlpha = 0.12; g.fillStyle = color; g.beginPath();
       for (let k = r.start; k <= r.end; k++) g.lineTo(xl(k), y(bars[k][top])), g.lineTo(xr(k), y(bars[k][top]));
       for (let k = r.end; k >= r.start; k--) g.lineTo(xr(k), y(bars[k][bot])), g.lineTo(xl(k), y(bars[k][bot]));
       g.closePath(); g.fill(); g.globalAlpha = 1;
@@ -393,31 +394,33 @@ function drawChart() {
     }
     g.setLineDash([]); g.globalAlpha = 1;
   };
-  area('tk', 'by', good, () => true), area('by', 'sl', bad, () => true), area('tk', 'sl', accent, (b) => !fin(b.by));
-  edge('tk', good, []), edge('sl', bad, []), edge('by', accent, [3, 3]);
+  area('tk', 'by', grey, () => true), area('by', 'sl', ink, () => true), area('tk', 'sl', grey, (b) => !fin(b.by));
+  edge('tk', grey, []), edge('sl', grey, []), edge('by', grey, [3, 3]);
   bars.forEach((b, k) => {
     const x = L + k * w + w / 2, up = b.c >= b.o;
-    g.strokeStyle = g.fillStyle = up ? col('--good', '#1d7a4f') : col('--bad', '#b3362f');
+    g.strokeStyle = g.fillStyle = up ? grey : ink;
     g.beginPath(); g.moveTo(x, y(b.h)); g.lineTo(x, y(b.l)); g.stroke();
     const top = y(Math.max(b.o, b.c)), bot = y(Math.min(b.o, b.c));
     g.fillRect(x - Math.min(10, Math.max(1, w * 0.35)), top, Math.min(20, Math.max(2, w * 0.7)), Math.max(1, bot - top));
   });
-  g.fillStyle = col('--muted', '#5a6575');
+  g.fillStyle = col('--muted', '#6b6b6b');
   g.fillText(bars[0]?.d || '', L, H - 6);
   g.fillText(bars[bars.length - 1]?.d || '', W - R - 70, H - 6);
-  // the bracket working, from the buy to now, in the same bands: buy to take-profit dimmed green, stop to buy dimmed
-  // red (no buy level: stop to take-profit dimmed blue), each level a line over it
+  // the bracket working, from the buy to now, in the same bands: buy to take-profit in light grey, stop to buy in darker
+  // grey (no buy level: stop to take-profit in light grey), each level a line over it
   const x0 = L + from * w, x1 = W - R;
-  const slab = (a, b, color) => { if (shown && a != null && b != null) { g.globalAlpha = 0.13; g.fillStyle = color; g.fillRect(x0, y(a), x1 - x0, y(b) - y(a)); g.globalAlpha = 1; } };
-  if (lv.limit != null) slab(lv.takeRel, lv.limit, good), slab(lv.limit, lv.stopRel, bad);
-  else slab(lv.takeRel, lv.stopRel, accent);
+  const slab = (a, b, color) => { if (shown && a != null && b != null) { g.globalAlpha = 0.12; g.fillStyle = color; g.fillRect(x0, y(a), x1 - x0, y(b) - y(a)); g.globalAlpha = 1; } };
+  if (lv.limit != null) slab(lv.takeRel, lv.limit, grey), slab(lv.limit, lv.stopRel, ink);
+  else slab(lv.takeRel, lv.stopRel, grey);
   for (const [name, p, c2] of levels) {
     g.strokeStyle = g.fillStyle = c2; g.setLineDash([5, 4]);
     g.beginPath(); g.moveTo(x0, y(p)); g.lineTo(x1, y(p)); g.stroke(); g.setLineDash([]);
-    g.fillText(name, Math.max(L, x0 - g.measureText(name).width - 4), y(p) + 4);
+    const wide = g.measureText(name).width, xn = Math.max(L, x0 - wide - 6);
+    g.fillStyle = col('--surface', '#ffffff'); g.globalAlpha = 0.85; g.fillRect(xn - 3, y(p) - 8, wide + 6, 16); g.globalAlpha = 1;  // readable over the bars
+    g.fillStyle = c2; g.fillText(name, xn, y(p) + 4);
   }
   const at = L + (ch.at - ch.from + 0.5) * w;  // the bar in focus
-  g.strokeStyle = col('--ink', '#1b2330'); g.setLineDash([2, 3]);
+  g.strokeStyle = ink; g.setLineDash([2, 3]);
   g.beginPath(); g.moveTo(at, T); g.lineTo(at, H - B); g.stroke(); g.setLineDash([]);
 }
 // The chart's view: n bars from one of them on, the bar in focus one of these.
@@ -499,8 +502,8 @@ async function refreshWeek() {
   $('week-verdict').textContent = passed.length ? `The rules pass in ${passed.join(', ')}.` : 'The rules pass in no market, so they get no money.';
   const cells = (s) => [[pct(s.made, 2), `num ${tone(s.made)}`], [pct(s.own, 2), `num ${tone(s.own)}`]];
   table($('week-rows'), [['Market'], ['Cost of a trade', 'num'], [`A week, before ${from}`, 'num'], ['From the picks', 'num'], [`A week, kept aside from ${from}`, 'num'], ['From the picks', 'num'], ['Worst fall', 'num']],
-    w.markets.map((m) => [[m.market], [`${(100 * m.cost).toFixed(2)}%`, 'num'], ...cells(m.seen), ...cells(m.kept), [pct(Math.min(m.seen.fall, m.kept.fall), 0), 'num neg'],
-      [m.why ? `no money for the rules here: ${m.why}` : 'the rules may trade here', `under ${m.why ? 'neg' : ''}`]]), 'No market tested.');
+    w.markets.map((m) => [[m.market], [`${(100 * m.cost).toFixed(2)}%`, 'num'], ...cells(m.seen), ...cells(m.kept), [pct(Math.min(m.seen.fall, m.kept.fall), 0), 'num'],
+      [m.why ? `no money for the rules here: ${m.why}` : 'the rules may trade here', 'under']]), 'No market tested.');
 }
 
 // ---- history: each day's orders and trades in the selected market, against the model (GET /history)

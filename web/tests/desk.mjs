@@ -147,7 +147,7 @@ await page.goto(`${base}/#today`);
 
 await step('the account\'s tiles: its totals in money, under each its part in per cent; no bridge status', async () => {
   await page.waitForFunction(() => /bridge ran hold place UK/.test(document.getElementById('conn').textContent) && document.getElementById('conn').offsetHeight === 0 && !document.querySelector('header .pill') &&
-    [...document.querySelectorAll('#account .tile')].map((t) => t.textContent).join(' | ') === 'Net liquidation10,234.50GBP · +1.01% today · -2.53% since 29 Nov | Cash6,000.00GBP | Position profit+15.25GBP · +0.15% of the account | Realised today-8.40GBP · -0.08% of the account', null, { timeout: 15000 });
+    [...document.querySelectorAll('#account .tile')].map((t) => t.textContent).join(' | ') === 'Net liquidation£10,234.50+1.01% today-2.53% since 29 Nov | Cash£6,000.00 | Position profit+£15.25+0.15% of account | Realised today-£8.40-0.08% of account', null, { timeout: 15000 });
   if (shown.profit({ tiles: [] }, risk, start) !== null || shown.money({ tiles: [] }) !== null || shown.profit({ tiles: [{ label: 'Net liquidation', value: 100 }] }, null, null).today !== null) throw new Error('a tile without its numbers');
 });
 await step('a failed run of the bridge is said above the tiles', async () => {
@@ -203,11 +203,11 @@ await step('Today: a share bought today and held under its bracket in one row: t
 });
 await step("a chart: a held share's bars as moves from its last close, its take-profit and stop on it, daily and 5-minute", async () => {
   await page.click('#today-rows tbody td.link');
-  await page.waitForFunction(() => /29 daily bars from IBKR, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /29 daily bars from IBKR, as moves from the last close \(no prices published\); a faint bar rose, a strong one fell · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit faint, stop to buy stronger, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.waitForFunction(() => { const t = document.getElementById('params-trade').textContent;
     return !/Paid/.test(t) && /Session.*2 of 2/.test(t) && /Stop at IBKR, from now.*-13\.9%/.test(t); }, null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="5min"]');
-  await page.waitForFunction(() => /2 5-minute bars from IBKR, the last 3 sessions, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /2 5-minute bars from IBKR, the last 3 sessions, as moves from the last close \(no prices published\); a faint bar rose, a strong one fell · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit faint, stop to buy stronger/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="daily"]');
   await page.waitForFunction(() => /29 daily bars from IBKR/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-close');
@@ -251,6 +251,15 @@ await step('another market (EU): nothing held there, and back', async () => {
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /AAA/.test(document.getElementById('today-rows').textContent), null, { timeout: 10000 });
 });
+await step('greys: nothing on the page in colour but what was gained, lost or failed; no heading over an empty table', async () => {
+  await page.click('#markets button[data-m="EU"]');
+  await page.waitForFunction(() => /^Nothing (?:traded|read)/.test(document.getElementById('today-rows').textContent) && !document.querySelector('#today-rows th'), null, { timeout: 10000 });
+  await page.click('#markets button[data-m="UK"]');
+  await page.waitForFunction(() => document.querySelector('#today-rows th'), null, { timeout: 10000 });
+  const hued = await page.evaluate(() => [...document.querySelectorAll('body, body *')].filter((x) => !x.closest('.pos, .neg, .watch-alert, .bad')).flatMap((x) => { const c = getComputedStyle(x);
+    return [c.color, c.backgroundColor, c.borderTopColor].filter((v) => { const n = v.match(/[\d.]+/g).map(Number); return n[3] !== 0 && Math.max(...n.slice(0, 3)) - Math.min(...n.slice(0, 3)) > 6; }).map((v) => `${x.tagName}.${x.className}: ${v}`); }));
+  if (hued.length) throw new Error(hued.slice(0, 3).join('; '));
+});
 await step('a share under its heading (the cell to tap padded as the others)', async () => {
   const left = await page.evaluate(() => ['th', 'td'].map((c) => getComputedStyle(document.querySelector(`#positions ${c}`)).paddingLeft));
   if (left[0] !== left[1] || left[0] === '0px') throw new Error(`the heading ${left[0]}, the share ${left[1]}`);
@@ -279,7 +288,7 @@ await step("the account's risk limits stopping the buys: said in every market", 
 });
 await step('the 5-minute checks: their count today and the last one', async () => {
   await page.click('#markets button[data-m="UK"]');
-  await page.waitForFunction(() => /checks: 42 today, the last .*, 412 new shares searched$/.test(document.getElementById('mkt-note').textContent) && !document.getElementById('mkt-note').classList.contains('neg'), null, { timeout: 10000 });
+  await page.waitForFunction(() => /^checked .* ago$/.test(document.getElementById('mkt-note').textContent) && /checks: 42 today, the last .*, 412 new shares searched$/.test(document.getElementById('mkt-note').title) && !document.getElementById('mkt-note').classList.contains('neg'), null, { timeout: 10000 });
 });
 await step('the pill with no run listed: the last 5-minute check (a check with nothing to do is no run)', async () => {
   const saved = files['bridge/cloud/runs.json'];

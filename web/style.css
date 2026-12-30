@@ -1,122 +1,68 @@
-/* Layout: one column; a control strip, then expected returns, then the backtest. */
+/* The page's base: greys, one typeface, hairlines. The only colours are a muted green and red, for what was gained or
+   lost and for what failed. */
 :root {
-  --bg: #f5f6f8; --surface: #ffffff; --ink: #18212c; --muted: #5a6575; --rule: #d8dde5;
-  --accent: #1f5f8b; --accent-ink: #ffffff; --model: #1f5f8b; --hedged: #8a5a00; --market: #7b8696; --daybook: #2f8a5b;
-  --good: #1d7a4f; --bad: #b3362f; --good-bg: #e5f3ec; --bad-bg: #f8e6e4;
-  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
-  --body: "IBM Plex Sans", "Segoe UI", Roboto, sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --bg: #fafafa; --surface: #ffffff; --ink: #171717; --muted: #6b6b6b; --rule: #ebebeb; --line: #a8a8a8; --hover: #f5f5f5;
+  --accent: #171717; --accent-ink: #ffffff; --good: #2f7d57; --bad: #b0443b;
+  --font: "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #11161d; --surface: #18202a; --ink: #e5eaf0; --muted: #9aa6b5; --rule: #2a3542;
-    --accent: #6fb0dc; --accent-ink: #0d1520; --model: #6fb0dc; --hedged: #e0b45a; --market: #8e99a8; --daybook: #6cc79a;
-    --good: #5cc592; --bad: #ef7f76; --good-bg: #173226; --bad-bg: #3a1f1d; color-scheme: dark;
+  :root {
+    --bg: #0e0e0e; --surface: #161616; --ink: #ededed; --muted: #9b9b9b; --rule: #272727; --line: #6a6a6a; --hover: #1f1f1f;
+    --accent: #ededed; --accent-ink: #111111; --good: #6dbb92; --bad: #e08a80;
+    color-scheme: dark;
   }
-}
-:root[data-theme="dark"] {
-  --bg: #11161d; --surface: #18202a; --ink: #e5eaf0; --muted: #9aa6b5; --rule: #2a3542;
-  --accent: #6fb0dc; --accent-ink: #0d1520; --model: #6fb0dc; --hedged: #e0b45a; --market: #8e99a8; --daybook: #6cc79a;
-  --good: #5cc592; --bad: #ef7f76; --good-bg: #173226; --bad-bg: #3a1f1d; color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
-body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--body); }
-.wrap { max-width: 1040px; margin: 0 auto; padding-inline: 18px; padding-block: 36px 60px; display: grid; gap: 28px; }
-.wrap > * { min-width: 0; }
-header { display: grid; gap: 8px; }
-
-h1 { font: 800 clamp(30px, 5vw, 42px)/1.05 var(--display); margin: 0; }
-h2 { font: 600 22px var(--display); margin: 18px 0 8px; }
-h3 { font: 600 16px var(--display); margin: 0 0 8px; }
-
-.muted { color: var(--muted); margin: 6px 0; max-width: 80ch; }
-code { font: 13px var(--mono); }
-
-.label { font: 500 12px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
-.row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
-.files { flex-direction: column; align-items: flex-start; }
-
-input[type="number"] { width: 5.5em; font: 14px var(--mono); padding: 4px 6px; border: 1px solid var(--rule); border-radius: 6px; background: var(--bg); color: var(--ink); }
-select { font: 14px var(--body); padding: 6px 8px; border: 1px solid var(--rule); border-radius: 6px; background: var(--bg); color: var(--ink); max-width: 100%; }
-input[type="file"] { max-width: 100%; font-size: 13px; }
-.hint { margin: 0; font-size: 12.5px; color: var(--muted); }
-.run { align-content: end; }
-button { font: 600 15px var(--body); }
-#run { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 8px; padding: 10px 18px; cursor: pointer; justify-self: start; }
-#run:disabled { opacity: .55; cursor: progress; }
-button:focus-visible, input:focus-visible, select:focus-visible, canvas:focus-visible, td.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-
-.tile { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; display: grid; gap: 2px; }
-.tile .k { font: 12px var(--mono); color: var(--muted); }
-.tile .v { font: 700 26px var(--display); font-variant-numeric: tabular-nums; }
-.tile .s { font-size: 13px; color: var(--muted); }
-.pill { display: inline-block; font: 500 11.5px var(--mono); padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
-
-.table-scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; }
-table { border-collapse: collapse; width: 100%; font-size: 14px; }
-th, td { padding: 7px 10px; border-bottom: 1px solid var(--rule); text-align: left; white-space: nowrap; }
-th { font: 500 11.5px var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
-tr:last-child td { border-bottom: 0; }
-td.num, th.num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
-td.pos { color: var(--good); }
-td.neg { color: var(--bad); }
-/* a row's status in words, on its own line below it: in view however far the table is scrolled */
-tr:has(+ tr > td.under) td { border-bottom: 0; padding-bottom: 2px; }
-td.under { padding-top: 0; white-space: normal; font-size: 12.5px; color: var(--muted); }
-td.under span { position: sticky; left: 10px; display: inline-block; max-width: calc(100vw - 60px); }
-td.bar { width: 34%; min-width: 120px; }
-
-tr.gap td { text-align: center; color: var(--muted); font-size: 12px; }
-
-footer { font-size: 13px; color: var(--muted); border-top: 1px solid var(--rule); padding-top: 14px; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--font); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+[hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
-[hidden] { display: none !important; }
+h1 { font-size: 20px; font-weight: 600; line-height: 1.3; letter-spacing: -.015em; margin: 0; }
+h2 { font-size: 16px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; margin: 0; }
+h3 { font-size: 13px; font-weight: 500; color: var(--muted); margin: 24px 0 6px; }
+.muted { color: var(--muted); margin: 6px 0; max-width: 80ch; }
+.small { font-size: 13px; }
+.hint { margin: 16px 0 0; font-size: 13px; color: var(--muted); max-width: 90ch; }
+.hint b { font-weight: 500; color: var(--ink); }
+.row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 
-/* The plan in plain words, and the folded sections. */
-.summary { margin: 18px 0 6px; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--rule); background: var(--surface); font-size: 16px; line-height: 1.45; }
+button { font: 500 14px var(--font); color: var(--ink); }
+button:focus-visible, a:focus-visible, canvas:focus-visible, summary:focus-visible, td.link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 6px; }
 
-.summary.research { border-style: dashed; }
+.tile { background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; padding: 16px 18px; display: grid; gap: 4px; align-content: start; }
+.tile .k, .tile .s { font-size: 13px; color: var(--muted); }
+.tile .v { font-size: 24px; font-weight: 500; line-height: 1.25; letter-spacing: -.025em; }
 
-#plan { width: 100%; }
-#plan th { white-space: normal; }
-#plan td, #plan th { padding: 7px 6px; }
+/* A table lies on its card: hairlines between the rows, no box of its own. */
+.table-scroll { overflow-x: auto; margin-inline: -2px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { padding: 10px 12px; border-bottom: 1px solid var(--rule); text-align: left; white-space: nowrap; }
+th:first-child, td:first-child { padding-left: 2px; }
+th:last-child, td:last-child { padding-right: 2px; }
+th { font-size: 13px; font-weight: 400; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; }
+td.none { color: var(--muted); padding-block: 4px; white-space: normal; }
+/* a row's status in words, on its own line below it: in view however far the table is scrolled */
+tr:has(+ tr > td.under) td { border-bottom: 0; padding-bottom: 2px; }
+td.under { padding-top: 0; white-space: normal; font-size: 13px; color: var(--muted); }
+td.under span { position: sticky; left: 2px; display: inline-block; max-width: calc(100vw - 60px); }
+.pos { color: var(--good); }
+.neg { color: var(--bad); }
 
-tr.gap td { white-space: normal; }
+/* the menu */
+.menu { position: relative; flex: none; margin-right: -12px; }
+#menu-toggle { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border: 0; border-radius: 10px; background: transparent; cursor: pointer; }
+#menu-toggle:hover, #menu-toggle[aria-expanded="true"] { background: var(--rule); }
+#menu-toggle .burger { color: var(--muted); line-height: 1; }
+.views { position: absolute; right: 12px; top: calc(100% + 6px); z-index: 20; display: grid; gap: 2px; width: 300px; max-width: calc(100vw - 32px); padding: 6px; background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; box-shadow: 0 12px 32px rgba(0, 0, 0, .08); }
+.views button, .views a { display: grid; gap: 1px; text-align: left; padding: 10px 12px; border: 0; border-radius: 9px; background: transparent; color: var(--ink); cursor: pointer; text-decoration: none; }
+.views b { font-size: 14px; font-weight: 500; }
+.views small { font-size: 13px; font-weight: 400; line-height: 1.4; color: var(--muted); }
+.views button:hover, .views a:hover, .views [aria-current] { background: var(--hover); }
 
-.menu { position: relative; }
-#menu-toggle { font: 600 14px var(--body); display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 1px solid var(--rule); border-radius: 8px; background: var(--surface); color: var(--ink); cursor: pointer; }
-#menu-toggle[aria-expanded="true"] { border-color: var(--accent); }
-#menu-toggle .burger { font-size: 16px; line-height: 1; }
-.views { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; display: grid; min-width: 290px; padding: 6px; background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 0, 0, .14); }
-.views[hidden] { display: none; }
-.views button, .views a { display: grid; gap: 1px; text-align: left; padding: 9px 12px; border: 0; border-left: 3px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); cursor: pointer; text-decoration: none; }
-.views button b, .views a b { font: 600 14px var(--body); }
-.views button small, .views a small { font-size: 12px; color: var(--muted); }
-.views button:hover, .views a:hover { background: var(--bg); }
-.views [aria-current] { border-left-color: var(--accent); background: var(--bg); }
-.views button:focus-visible, .views a:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.view footer { margin-top: 18px; }
-
-button.small { font-size: 12px; padding: 3px 10px; }
-
-#today-rows td { white-space: pre-line; vertical-align: top; }
-#today-rows td.share::first-line { font-weight: 700; color: var(--ink); }
-#today-rows td.num { white-space: pre; }
-/* Day by day: one fold per past day. */
-.days details.day { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; margin: 0 0 8px; }
-.days summary { display: flex; gap: 10px; align-items: baseline; padding: 10px 12px; cursor: pointer; list-style: none; }
-.days summary::-webkit-details-marker { display: none; }
-.days summary::before { content: "\25B8"; color: var(--muted); }
-.days details[open] summary::before { content: "\25BE"; }
-
-.days details .table-scroll { border: 0; border-top: 1px solid var(--rule); border-radius: 0 0 10px 10px; }
-
-  /* research only: never traded */
-/* The account watch: what at IBKR the bridge did not expect. */
-.watch-alert { display: grid; gap: 4px; margin: 8px 0; padding: 10px 14px; border: 1px solid #c0392b; border-left-width: 4px; border-radius: 8px; background: rgba(192, 57, 43, .08); font-size: 14px; }
-.watch-alert[hidden] { display: none; }
-
+/* what failed, or what at IBKR the bridge did not expect */
+.watch-alert { display: grid; gap: 4px; padding: 12px 16px; border: 1px solid var(--bad); border-radius: 14px; font-size: 14px; color: var(--bad); overflow-wrap: anywhere; }
+.watch-alert b { font-weight: 600; }
