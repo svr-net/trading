@@ -95,7 +95,8 @@ Every order, whichever step or request asks for it, passes one check before it l
   After money is taken out of the account, set `resumed` to the day's date: the values are counted afresh.
 - The page says why the buys are stopped; the account's watch lists it with a position sold short.
 
-What the public page shows of the account is in `tools/public.mjs`: the shares and how far each moved, never an amount.
+What the public page shows of the account is in `tools/public.mjs`: the account's totals, the shares and how far each
+moved, never the account number, a price paid or a quantity.
 
 ## 2e2. State and data in the private store
 
