@@ -138,7 +138,7 @@ markets fall. It is held past Friday and has no stop, unlike every share.
   10:00 (`fund`, every 10 minutes until done, 6 times at most) and places what they say. Its limit is in round tens of pence,
   which London always takes. The order then passes the account's
   limits like any other. An order that does not fill in 20 seconds is taken back.
-- **The switch** is `"FUND": true` in `config/buys.json`. Anything else buys none of it; a fund over 30% is still sold back.
+- **The switch** is `"FUND": true` in `config/buys.json`, off since 30 December 2026 (the fund sold). Anything else buys none of it; a fund over 30% is still sold back.
   To sell all of it, take the switch out first, then `/flatten` with `SWDA`.
 - Its orders are `ofm-UKF-<day>`, in no share book's record. Its state is `fund.json`, beside the history.
 - **The replay** (`fund/replay.conforma`) asks the same rules over the stored prices, with the index trade's own trades beside
