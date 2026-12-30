@@ -12,7 +12,6 @@
 #include <format>
 #include <iostream>
 #include <mutex>
-#include <optional>
 #include <regex>
 #include <set>
 #include <thread>
@@ -949,9 +948,9 @@ int Ib::place(const Share& s, const NewOrder& n) {
       std::lock_guard<std::mutex> l(parent->m);
       if (deadStatus().count(parent->status)) why = "its buy was not sent";
     }
-  std::optional<risk::Lock> lock;  // a buy's until it is sent: the next one checked counts it
+  std::unique_ptr<risk::Lock> lock;  // a buy's until it is sent: the next one checked counts it
   try {
-    if (n.action == "BUY" && why.empty()) lock.emplace(historyDir());
+    if (n.action == "BUY" && why.empty()) lock = std::make_unique<risk::Lock>(historyDir());
     if (why.empty()) why = risk::refused(*this, s, n, historyDir());
   } catch (const std::exception& e) {
     if (n.action == "BUY") why = e.what();
