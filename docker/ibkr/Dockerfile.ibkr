@@ -64,7 +64,7 @@ RUN set -e; mkdir -p /tmp/tw /opt/twsapi-lib; cd /opt/twsapi-client; \
       'g++ -std=gnu++17 -O3 -DNDEBUG -w -I. -IprotobufUnix -I/opt/pb/include -c "$1" -o "/tmp/tw/$(echo "$1" | tr / _).o"' _ {}; \
     ar rcs /opt/twsapi-lib/libtwsapi.a /tmp/tw/*.o && rm -rf /tmp/tw
 # Conforma (the language of the world fund's rules, fund/), the exact commit ci.yml's `week` job checks them with
-ARG CONFORMA=8137ae42260db31665ff89acda0ebbc502e0b366
+ARG CONFORMA=738c11016434572a6925f3c620cff39ed8767284
 RUN set -e; mkdir -p /tmp/cf /opt/conforma; curl -fsSL "https://github.com/svr-net/conforma/archive/$CONFORMA.tar.gz" | tar xz -C /tmp/cf --strip-components 1; \
     cmake -S /tmp/cf -B /tmp/cf-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCONFORMA_TESTS=OFF > /dev/null; cmake --build /tmp/cf-build > /dev/null; \
     cp -r /tmp/cf/include /tmp/cf-build/conforma /tmp/cf-build/libconforma.a /opt/conforma/ && rm -rf /tmp/cf /tmp/cf-build

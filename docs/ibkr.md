@@ -183,6 +183,13 @@ The bridge also collects data for improving the model; it places nothing.
   prices it would trade at, not on a fund's closes. IBKR's data for them is free, but has to be switched on once (Client
   Portal, Market Data Subscriptions, Index CFDs); until then its answer may be refused.
 
+- **News**: the headlines IBKR gives by its API, from every provider the account may read (Briefing.com's analyst actions
+  and market columns and Dow Jones' newsletters are free), as far back as IBKR has them, on request (the IBKR request
+  workflow, `news`, with `symbols` or the market's whole list) into `news/<MARKET>/<share>.csv` in the private store:
+  time (as IBKR gives it), provider, id, headline. A share asked again gets those since its newest. Nothing trades on them; they are
+  to test whether what analysts and companies say pays where prices alone did not ([edges.md](edges.md)), read into facts
+  by [meaning](https://github.com/svr-net/meaning) (who upgrades what, who raises or lowers its guidance, what is denied).
+
 The first two need the exchange's real-time data on the account (for the UK: the LSE level 1 subscription,
 a few pounds a month; a paper account shares the live account's subscriptions). Without it the
 auction samples stay empty and the bars are refused.

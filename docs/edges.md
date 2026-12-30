@@ -45,6 +45,20 @@ It is this effect, and the engine's only trade with evidence behind it: +0.45% a
 years before. With one CFD (some 42% of the account) that is +3.9% a year, worst fall 7.4%. Buying only when the VIX is high, which
 helps the plain S&P rule in both halves (+0.13% and +0.17% a trade against nothing when calm), took this one from +3.9% to +1.3%. It is left as it is.
 
+On the contract's own prices (IBKR's 5-minute bars of the Nasdaq-100 CFD, December 2023 to December 2026, nights included, the stop
+checked on every bar), the same 36 trades made what they made on the fund's closes, so the backtest's prices can be had:
+
+| Bought | A trade after costs |
+|---|---|
+| 16:20 New York, as the bridge does | +0.37% (the fund's closes: +0.37%) |
+| the same, 0.02% worse each way | +0.33% |
+| 18:05 | +0.31% |
+| 3:00 the next morning | +0.07% |
+| 9:35 the next morning | +0.01% |
+
+It pays for the first night, so an order missed after the close is not worth making good the next day. By year: +6.3% in all in 2024, -3.5% in 2025,
++9.4% in 2026. Too few trades to prove the edge by themselves (t 1.1).
+
 ## The rest of the money
 
 The index trade holds something on about one session in six, so most of the account is cash most of the time. A plain world fund beside it, since 2019
@@ -131,7 +145,7 @@ the days the rule buys: the profit is the difference between the two sources. A 
 Then it broke: on US 5-minute prices at the minute it could be bought (22 trades since December 2023) it made +0.05% at once and -0.11% after 20 minutes. Not built. Two London funds of US indices, bought at the
 next open, made nothing either (+0.04%, -0.06%).
 
-**50 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
+**51 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
 
 | After | 1 month | 3 months | 6 months | 12 months |
 |---|---|---|---|---|
@@ -154,6 +168,20 @@ taught each year on the years before it, forecast the S&P 500's next session fro
 
 It can learn (`./net-run check`: a pattern planted in noise is found again), but it finds nothing here that pays: as a filter it would skip most of the weak days, the better ones since 2009. (The plain rule here buys after any fall of a
 usual day; the index trade is choosier.) The share model has one too (`neural.hpp`: how wide a share's next days may spread).
+
+## Days like today
+
+The same question asked of a Conforma space (`net/alike.conforma`): every session is a point, placed by the network's 8 inputs, and each
+session asks for the 100 most like it among those of earlier years (`nearest`). What followed them is the forecast:
+
+| After costs, a session | 1990-2008 | 2009-2026 |
+|---|---|---|
+| every session | -0.020% (t -1.2) | +0.006% (t 0.3) |
+| when the days nearest say so | -0.010% (t -0.4) | +0.006% (t 0.2) |
+| after a weak day they agree with | +0.261% (t 1.8, 60 sessions) | +0.087% (t 0.6, 154) |
+
+It fails: no better than every session. It can find a pattern (`./alike-run check`, one planted in noise). Prices alone have now been asked
+in enough ways; the next question needs something new to ask it of, which is what companies and analysts say (IBKR's news, `docs/ibkr.md` 2g).
 
 ## What the numbers leave out
 

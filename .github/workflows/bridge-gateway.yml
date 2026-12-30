@@ -237,6 +237,10 @@ jobs:
                           job=$(jq -c --arg m "$m" '.markets[$m] // empty | {market: $m, days: .days, tickers: .tickers}' backfill.json 2>/dev/null)
                           if [ -n "$job" ]; then echo "$m: $(postd /intraday "$job" | said)"; else echo "$m: not in config/intraday-backfill.json"; fi
                         done;;
+              news) for m in $ms; do
+                      job=$(jq -c --arg m "$m" --argjson r "$r" '{market: $m, days: ($r.days | tonumber? // 3650), tickers: (if ($r.symbols // []) | length > 0 then $r.symbols else .markets[$m].tickers // [] end)}' backfill.json 2>/dev/null)
+                      if [ -n "$job" ]; then echo "$m: $(postd /news "$job" | said)"; else echo "$m: no list of shares"; fi
+                    done;;
               place) for m in $ms; do echo "$m: $(post /place "{\"market\": \"$m\"}" | said)"; done;;
               report) for m in $ms; do echo "$m: $(post /report "{\"market\": \"$m\"}" | said)"; done;;
               sell) post /flatten "$(jq -c '{symbols: (.symbols // [])}' <<< "$r")" | said | sed -E 's/[0-9]+\.[0-9]+/#/g';;
@@ -381,6 +385,6 @@ jobs:
         run: |
           names=$(GH_TOKEN=$EOD_TOKEN gh api "repos/${{ github.repository_owner }}/eod/contents/bridge/requests" --jq '.[] | select(.name | endswith(".json")) | .name' 2>/dev/null || true)
           [ -n "$names" ] || { echo "no requests waiting"; exit 0; }
-          mins=90; if echo "$names" | grep -q -- '-backfill-'; then mins=340; fi
+          mins=90; if echo "$names" | grep -qE -- '-(backfill|news)-'; then mins=340; fi
           gh api -X POST "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/dispatches" -f ref=main -f "inputs[requests]=true" -f "inputs[minutes]=$mins" &&
             echo "$(echo "$names" | wc -l) requests waiting: a run for them ($mins minutes outside the trading windows)" | tee -a "$GITHUB_STEP_SUMMARY"

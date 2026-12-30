@@ -10,7 +10,7 @@
 #   POST /intraday is taken in the background; a bad market is refused;
 #   the bridge's state reaches the store (the mirror's upload: a commit through libgit2);
 #   split in two (as the container runs it): the trading bridge and the data bridge, each on its own socket, each
-#   taking only its own requests (bars, 5-minute bars and spreads the data bridge's; the steps the trading bridge's).
+#   taking only its own requests (bars, 5-minute bars, spreads and news the data bridge's; the steps the trading bridge's).
 #   tests/bridge/e2e.sh BUILD_DIR
 set -eu
 B=$1
@@ -55,6 +55,7 @@ until_ "get /status | grep -q '\"action\":\"report\",\"ok\":false'" 90 && ok "th
 grep -q '"action":"report"' "$W/h/actions-all.json" 2>/dev/null && ok "its last actions kept in its history (a restart keeps them)" || bad "its last actions kept in its history"
 post /place '{"market":"UK","dryRun":true}' | grep -Eq 'AAA: buy [0-9]+ at 350' && ok "a dry-run placing: the store's orders (through the clone)" || bad "a dry-run placing"
 [ "$(code -H 'X-Bridge-Key: k' http://bridge/intraday -d '{"market":"UK","days":1,"tickers":["AAA"]}')" = 202 ] && ok "POST /intraday: taken in the background" || bad "POST /intraday"
+[ "$(code -H 'X-Bridge-Key: k' http://bridge/news -d '{"market":"US","days":30,"tickers":["AAA"]}')" = 202 ] && ok "POST /news: taken in the background" || bad "POST /news"
 [ "$(code -H 'X-Bridge-Key: k' http://bridge/place -d '{"market":"XX"}')" = 400 ] && ok "a bad market refused" || bad "a bad market refused"
 until_ "\"$B/eod_git\" --dir \"$W/check.git\" --url \"file://$W/origin.git\" --fresh 0 get bridge/state.json | grep -q files" 90 &&
   ok "the bridge's state in the store (the mirror's commit through libgit2)" || bad "the bridge's state in the store"
@@ -73,6 +74,8 @@ until_ "curl -sf --unix-socket \"$T\" http://bridge/live && curl -sf --unix-sock
   ok "split: the trading and the data bridge each answer /live on their own socket" || bad "split: both bridges answer /live"
 [ "$(code2 "$D" http://bridge/intraday -d '{"market":"UK","days":1,"tickers":["AAA"]}')" = 202 ] && [ "$(code2 "$D" http://bridge/place -d '{"market":"UK","dryRun":true}')" = 404 ] &&
   ok "split: the data bridge takes the 5-minute bars, not a placing" || bad "split: the data bridge's requests"
+[ "$(code2 "$D" http://bridge/news -d '{"market":"US","days":30,"tickers":["AAA"]}')" = 202 ] && [ "$(code2 "$T" http://bridge/news -d '{"market":"US","days":30,"tickers":["AAA"]}')" = 409 ] &&
+  ok "the news: the data bridge's, not the trading bridge's" || bad "the news request's bridge"
 [ "$(code2 "$T" http://bridge/intraday -d '{"market":"UK","days":1,"tickers":["AAA"]}')" = 409 ] && curl -s --unix-socket "$T" -H "X-Bridge-Key: k" http://bridge/place -d '{"market":"UK","dryRun":true}' | grep -Eq 'AAA: buy [0-9]+ at 350' &&
   ok "split: the trading bridge places, and sends the 5-minute bars to the data bridge" || bad "split: the trading bridge's requests"
 grep -q 'the data bridge' "$W/log-data" && grep -q 'the trade bridge' "$W/log-trade" && ok "split: each says its role" || bad "split: each says its role"
