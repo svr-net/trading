@@ -1020,81 +1020,6 @@ static std::string nearCheck() {
   return out;
 }
 
-// The bridge's other books' shares (weekly momentum's): never this book's (21 Dec: momentum's U,
-// GMAB and MANH, on the book's watch list, recorded as its own from its plans, given its stops, U offered for sale).
-static std::string otherBooks() {
-  at("Europe/London", 10, 0);
-  FakeBroker b;
-  const fs::path st = dir / "holds-UK-others.json";
-  ojson s = ojson::object();
-  s["plans"] = {{"AAA", {{"conId", 1}, {"ticker", "AAA"}, {"qty", 5}, {"limit", 349}, {"watch", true}, {"fallback", "watching"}, {"placed", TODAY}}},
-                {"BBB", {{"conId", 2}, {"ticker", "BBB"}, {"qty", 9}, {"limit", 119}, {"watch", true}, {"fallback", "watching"}, {"placed", TODAY}}}};
-  s["positions"] = {{"CCC", {{"conId", 3}, {"qty", 10}, {"entry", 80}, {"since", TODAY}, {"days", 2}, {"adopted", TODAY}}}};
-  s["pending"] = ojson::object();
-  save(st, s);
-  for (const auto& [sym, px] : std::vector<std::pair<std::string, double>>{{"AAA", 350}, {"BBB", 120}, {"CCC", 80}}) {  // momentum's buys
-    bridge::Fill f;
-    f.share = b.qualify({0, sym, "", "", ""}), f.side = "BOT", f.shares = 20, f.price = px, f.ref = "ofm-UKM-" + TODAY;
-    b.fillList.push_back(f);
-  }
-  b.place(b.qualify({0, "CCC", "", "", ""}), bridge::NewOrder::of("SELL", "STP", 10, 0, 74, "ofm-UKSL-" + TODAY, "GTC"));  // the stop it gave CCC
-  bridge::Holds h(b, "UK", "protect", st, 5000, TODAY);
-  h.setOthers({"AAA", "CCC"});
-  std::string out = h.run(ojson());
-  for (const auto& l : h.lines()) out += "\n  " + l;
-  const ojson s1 = state(st);
-  check(!s1["positions"].contains("CCC") && !s1["plans"].contains("AAA") && !s1["positions"].contains("AAA") && contains(out, "CCC: another of the bridge's books holds it"),
-        "another book's shares let go: " + out);
-  check(b.where([](const T& t) { return t.share.symbol == "CCC" && t.order.type == "STP" && t.status != "Cancelled"; }).empty(), "its stop here cancelled: " + out);
-  check(s1["positions"].contains("BBB"), "the book's own plan still recorded from what IBKR holds: " + out);
-  ojson bk = book("uk", 2, 3, ojson::array({order("AAA", 350, 351, nullptr, 2, 1000, 2000)}));
-  at("Europe/London", 7, 45);
-  FakeBroker b2;
-  bridge::Holds h2(b2, "UK", "place", dir / "holds-UK-others2.json", 5000, TODAY);
-  h2.setOthers({"AAA"});
-  std::string placed = h2.run(ojson::parse(bk.dump()));
-  for (const auto& l : h2.lines()) placed += "\n  " + l;
-  check(b2.where([](const T& t) { return t.share.symbol == "AAA"; }).empty() && contains(placed, "AAA: another of the bridge's books holds it, not bought"), "never bought: " + placed);
-  // weekly momentum's positions (setGuarded): the 5-minute rescan asks about them as held from now, with the sessions
-  // they have left; their learnt take-profit and stop kept for momentum's own step; never bought, sold or stopped here
-  at("Europe/London", 9, 0);
-  b.bars5["AAA"] = {{350.0, 352, 348, 351}}, b.bars5["BBB"] = {{120.0, 121, 119, 120.5}}, b.bars5["CCC"] = {{80.0, 80.5, 79.5, 80}};
-  std::map<std::string, long long> told;
-  std::set<std::string> barsFor;
-  bridge::Holds h3(b, "UK", "protect", st, 5000, TODAY);
-  h3.setOthers({"AAA", "CCC"});
-  h3.setGuarded({{"AAA", 3}, {"CCC", 3}, {"ZZZ", 2}});
-  h3.setRescan([&](const auto& bars, const auto& held) {
-    told = held;
-    for (const auto& [k, v] : bars) barsFor.insert(k);
-    return ojson{{"orders", ojson::array()},
-                 {"levels", ojson::array({{{"ticker", "AAA"}, {"close", 351}, {"take", 372.4}, {"stop", 331.5}, {"stopLearnt", true}, {"days", 3}},
-                                          {{"ticker", "CCC"}, {"close", 80}, {"take", nullptr}, {"stop", 74.2}, {"stopLearnt", false}, {"days", 3}}})}};
-  });
-  double paid = 0;
-  for (const auto& p : b.positions())  // its own book's bracket working at IBKR
-    if (p.share.symbol == "AAA") {
-      paid = p.avgCost;
-      b.place(p.share, bridge::NewOrder::of("SELL", "STP", p.qty, 0, 330, "ofm-UKM-2026-W1-xL", "GTC"));
-      b.place(p.share, bridge::NewOrder::of("SELL", "LMT", p.qty, 370, 0, "ofm-UKM-2026-W1-xT", "GTC"));
-    }
-  std::string guarded = h3.run(ojson());
-  for (const auto& l : h3.lines()) guarded += "\n  " + l;
-  const ojson steps = state(st)["intraday"]["levels"][TODAY]["AAA"];
-  check(paid > 0 && !steps.empty() && steps.back()[1] == paid && steps.back()[2] == 370.0 && steps.back()[3] == 330.0,
-        "the chart's record of a guarded share: the price paid and its own book's take-profit and stop: " + steps.dump());
-  const ojson lv = state(st)["levels"];
-  check(told.count("AAA") && told.at("AAA") == 3 && told.count("CCC") && told.at("CCC") == 3 && !told.count("ZZZ") && barsFor.count("AAA") && barsFor.count("CCC"),
-        "momentum's held shares asked about, each with its sessions left (ZZZ, not held, not): " + ojson(told).dump() + " " + guarded);
-  check(lv["AAA"]["stop"] == 331.5 && lv["AAA"]["take"] == 372.4 && lv["AAA"]["stopLearnt"] == true && lv["CCC"]["stop"] == 74.2 && lv["CCC"]["take"].is_null() &&
-            !lv.contains("ZZZ"),
-        "their learnt levels kept for momentum's step: " + lv.dump());
-  check(b.where([](const T& t) { return (t.share.symbol == "AAA" || t.share.symbol == "CCC") && t.order.ref.rfind("ofm-UKS", 0) == 0 && t.status != "Cancelled"; }).empty() &&
-            !state(st)["positions"].contains("AAA") && !contains(guarded, "dropped"),
-        "never sold, stopped or recorded here although the rescan lists no order for them: " + guarded);
-  return out + "\n" + placed + "\n" + guarded + "\n";
-}
-
 int main() {
   // the checks' day: today, or the next day every exchange they place on has a full session (a closed exchange's shares
   // are not placed, and CI runs on weekends and holidays too: on 26 Dec, ASX's Boxing Day, APAC's placing found no buy),
@@ -1146,7 +1071,6 @@ int main() {
   show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
   show(discoveryCheck(), "the checks discover the market's other shares in turn (priced as the evening's close says), the rescan buys one from the price now: one of today's plans, judged by the later checks; OK");
   show(nearCheck(), "the near-close buy: the best share on the prices now with its stop, following its highest price, kept from the rescan, sold at the week's last close; OK");
-  show(otherBooks(), "the other books' shares: never this book's (let go with their orders here, never recorded from a watched plan, never bought); OK");
   show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);
 }

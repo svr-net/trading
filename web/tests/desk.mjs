@@ -33,7 +33,8 @@ const files = {
     tiles: [{ label: 'Net liquidation', value: 10234.5, currency: 'GBP', profit: false }, { label: 'Cash', value: 6000, currency: 'GBP', profit: false },
       { label: 'Position profit', value: 15.25, currency: 'GBP', profit: true }],
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
-  'bridge/cloud/INDEX/state.json': JSON.stringify({ market: 'INDEX', date: today, shares: [], held: [], buys: false }),
+  'bridge/cloud/INDEX/state.json': JSON.stringify({ market: 'INDEX', date: today, shares: [], held: [], buys: 'near',
+    index: { fund: 'QQQ', index: 'IBUST100', weak: 0.1, stop: 4, day: { date: '2026-12-29', at: 0.62 }, test: { bought: 163, won: 109, after: 0.0045, from: '2019-01-07' } } }),
   // an earlier day's states: the switch and what IBKR charges still hold
   'bridge/cloud/US/state.json': JSON.stringify({ market: 'US', date: '2026-12-10', shares: [], held: [], buys: 'near' }),
   'bridge/cloud/EU/state.json': JSON.stringify({ market: 'EU', date: '2026-12-10', shares: [], held: [], charge: 4 }),
@@ -118,7 +119,9 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.click('#markets button[data-m="US"]');
   await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /only buys near the close.*no buys while its index fund \(SXR8\) is over its 200-day average.*90 trades/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="INDEX"]');
-  await page.waitForFunction(() => /New buys are switched off/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => /one index CFD \(IBUST100\).*lowest 10% of its range.*ended at 62% of its range.*since 2019.*163 trades, 109 won, .0\.45% each/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
+  files['bridge/cloud/INDEX/state.json'] = JSON.stringify({ market: 'INDEX', date: today, shares: [], held: [], buys: false });
+  await page.waitForFunction(() => /New buys are switched off/.test(document.getElementById('next-note').textContent), null, { timeout: 90000 });
   await page.click('#markets button[data-m="EU"]');
   await page.waitForFunction(() => { const t = document.getElementById('next').textContent;
     return /placed near the open · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up.*no buys while IBKR charges 4\.00 EUR an order.*280 trades, .0\.12% each/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });

@@ -12,7 +12,7 @@ const SESSIONS = {
   EU: ['Europe/Paris', 'Amsterdam · Xetra'],
   US: ['America/New_York', 'New York'],
   APAC: ['Australia/Sydney', 'Sydney · Singapore'],
-  INDEX: ['Europe/Berlin', 'Xetra ETFs'],
+  INDEX: ['Europe/Berlin', 'Nasdaq-100'],
 };
 const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
@@ -133,7 +133,7 @@ function renderAccount() {
   }));
 }
 // a position's row in its market's books (the bridge's held rows: the multi-day book's since, session, bracket and
-// protection; weekly momentum's, how each leaves), and its market
+// protection; the index trade's, how it leaves), and its market
 function heldOfPosition(r) {
   for (const m of marketOfPosition(r)) {
     const h = (heldOf(m) || []).find((x) => code(x.ticker) === code(r.symbol));
@@ -195,6 +195,8 @@ function renderMarket() {
   const off = t?.buys === false, only = t?.buys === 'near';  // config/buys.json, as the bridge reads it: none; near the close alone
   $('next-note').textContent = off ? 'New buys are switched off in this market. What it holds keeps its stop and its sale.' : only ? 'This market only buys near the close, so the orders below are not placed.' : !nx ? 'Loading…' : !nx.money ? `After the close of ${nx.asOf || '?'}: no money for this market, so no orders (its record, the bridge's own code on the 5-minute bars, is not positive).`
     : `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. ${nx.budget ? `The market's money (${money(nx.budget.total)}) places them in this order 5 minutes after the open as far as it goes, no margin; ${nx.waiting ? `the ${nx.waiting} waiting are bought only as money frees up (a position sold, an order that cannot fill)` : 'all of them fit'}. ` : ''}Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.`;
+  const ix = t?.index;  // the index trade (INDEX's: the bridge's dip.json)
+  if (ix?.test && !off) $('next-note').textContent = `INDEX trades the Nasdaq-100, one index CFD (${ix.index}) at a time: ${ix.weak ? `bought just after New York's close when the day ends in the lowest ${prob(ix.weak)} of its range, with a stop that rises with the price, sold after a close over the last day's high or by the week's last close` : 'nothing bought while no rule makes money'}. The day of ${ix.day.date} ended at ${prob(ix.day.at)} of its range. Its test since ${ix.test.from.slice(0, 4)}, each year on settings learnt before it: ${ix.test.bought} trades, ${ix.test.won} won, ${pct(ix.test.after, 2)} each after costs. The orders below are not placed.`;
   const near = state.next[m]?.near;
   if (near?.bought && !off) {  // on what IBKR charged the market's last order, as the bridge decides it (Holds::nearClose)
     const charge = state.trades[m]?.charge || 0, made = near.after - 2 * Math.max(0, charge - (near.commission || 0)) / near.order;

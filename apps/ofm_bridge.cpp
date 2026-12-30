@@ -32,8 +32,8 @@
 
 #include "bridge/book.hpp"
 #include "bridge/chance.hpp"
+#include "bridge/dip.hpp"
 #include "bridge/holds.hpp"
-#include "bridge/momentum.hpp"
 #include "bridge/http.hpp"
 #include "bridge/isolate.hpp"
 #include "bridge/rescan.hpp"
@@ -126,7 +126,7 @@ class Bridge {
   fs::path mark(const std::string& m, const std::string& step) const { return history / "state" / sch::day(m, floor<seconds>(clockNow())) / (m + "-" + step); }
   bool isDone(const std::string& m, const std::string& step) const { return fs::exists(mark(m, step)); }
   // A step's lines (each order and IBKR's answer) appended to the market's day log, state/<day>/<MARKET>-log: kept in the
-  // store with the day's marks, 7 days (22 Dec: momentum's lines were dropped, only their
+  // store with the day's marks, 7 days (22 Dec: a book's lines were dropped, only their
   // summaries kept, and a day's closing-auction orders that never worked could not be traced).
   void dayLog(const std::string& m, const std::string& step, const std::vector<std::string>& lines) {
     if (lines.empty()) return;
@@ -245,8 +245,7 @@ class Bridge {
 
   std::string today(const std::string& m) const { return sch::day(m, floor<seconds>(clockNow())); }
   fs::path holdState(const std::string& m) const { return history / ("holds-" + m + ".json"); }
-  // the multi-day book's shares, held or ordered today (the other books leave them alone; 21 Dec: momentum bought GMAB,
-  // the book's order of the day)
+  // the multi-day book's shares, held or ordered today
   std::set<std::string> holdSymbols(const std::string& m) const { return symbolsIn(holdState(m), {"positions", "pending"}); }
   // a book's state file (an empty object when missing or unreadable), and the shares under its keys
   static ojson stateOf(const fs::path& state) {
@@ -265,11 +264,12 @@ class Bridge {
         for (const auto& [s, v] : st[k].items()) out.insert(s);
     return out;
   }
-  // the day's search for new buys as the hold book counted it, and whether the market has money to buy with
-  ojson searchOf(const std::string& m) const {
+  // the day's search for new buys as the hold book counted it, and whether the market has money to buy with (one that
+  // buys near the close alone does not search)
+  ojson searchOf(const std::string& m) {
     const ojson st = stateOf(holdState(m));
     ojson s = st.contains("discover") && st["discover"].is_object() && st["discover"].value("day", "") == today(m) ? st["discover"] : ojson::object();
-    s["funded"] = st.contains("money") && st["money"].is_number() && st["money"].get<double>() > 0;
+    s["funded"] = marketBuys(m) == Buys::all && st.contains("money") && st["money"].is_number() && st["money"].get<double>() > 0;
     return s;
   }
   // the shares the model placed in this market lately (the leftovers step's only shares; never the book's)
@@ -283,7 +283,6 @@ class Bridge {
           if (o.is_object() && o.contains("ticker")) out.insert(o["ticker"].get<std::string>());
     }
     auto keep = holdSymbols(m);
-    for (const auto& s : momentumSymbols(m)) keep.insert(s);  // weekly momentum's shares: its own steps sell them
     std::vector<std::string> v;
     for (const auto& t : out)
       if (!keep.count(t.substr(t.rfind(':') == std::string::npos ? 0 : t.rfind(':') + 1))) v.push_back(t);
@@ -358,14 +357,11 @@ class Bridge {
   steps::Result holds(const std::string& m, const std::string& action, const ojson& bk) {
     const fs::path statePath = holdState(m);
     const std::string day = today(m);
-    const auto others = momentumSymbols(m);
     ojson r;
     try {
       r = isolated(m + " " + action, kJobSeconds, [&] {
         auto ib = Ib::connect(rec::clientId(m) + 7);
         Holds h(*ib, m, action, statePath, 1000.0, day);
-        h.setOthers(others);
-        h.setGuarded(Momentum::guarded(stateOf(momentumState(m)), m, day));
         // a lead market's moves (APAC's the US) from its daily bars as the bridge keeps them, else the store's
         h.setLead([&](const std::string& lm) {
           const fs::path kept = history / ("ibkr-" + lm + ".csv");
@@ -474,48 +470,32 @@ class Bridge {
         }
     }
     if (!d.ok || !d.summary.empty() || failedBefore) log(m, "hold-protect", d.ok, d.ok && d.summary.empty() ? "checked again: OK" : d.summary, !d.summary.empty());
+    const ojson search = searchOf(m);
     {
       std::lock_guard<std::mutex> l(m_);
-      sch::countCheck(checksLog[m], m, today(m), std::format("{:%FT%TZ}", floor<seconds>(clockNow())), d.ok, d.summary, searchOf(m));
+      sch::countCheck(checksLog[m], today(m), std::format("{:%FT%TZ}", floor<seconds>(clockNow())), d.ok, d.summary, search);
     }
     return d;
   }
-  // --- weekly momentum (bridge/momentum.hpp): its own references, state (momentum-<MARKET>.json) and IBKR connection
-  const std::vector<std::string> momentumMarkets = listOf(env("MOMENTUM_MARKETS", "US"));
-  bool momentumOn(const std::string& m) const { return std::find(momentumMarkets.begin(), momentumMarkets.end(), m) != momentumMarkets.end(); }
-  fs::path momentumState(const std::string& m) const { return history / ("momentum-" + m + ".json"); }
-  bool momentumLeft(const std::string& m) const { return !symbolsIn(momentumState(m), {"left"}).empty(); }
-  std::set<std::string> momentumSymbols(const std::string& m) const { return symbolsIn(momentumState(m), {"picks", "left"}); }
-  Done momentumAction(const std::string& m, const std::string& action) {
-    return step([&]() -> Done {
-      ojson bk;
-      if (action == "enter") {
-        try {
-          bk = book::beside(m, "momentum");
-        } catch (const std::exception& e) {
-          return {true, m + " weekly momentum (enter): no ranking (orders/" + m + "-momentum.json: " + e.what() + "): nothing placed", false};
-        }
-      }
-      if (action == "guard") bk = stateOf(holdState(m)).value("levels", ojson::object());  // learnt by the hold book's rescan
-      const auto avoid = holdSymbols(m);
-      const bool buysOn = marketBuys(m) == Buys::all && [this] { std::lock_guard<std::mutex> l(m_); return buys; }();
-      ojson r;
-      try {
-        r = isolated(m + " momentum " + action, kJobSeconds, [&] {
-          auto ib = Ib::connect(rec::clientId(m) + 4);
-          Momentum mo(*ib, m, today(m), momentumState(m));
-          const std::string summary = mo.run(action, bk, avoid, buysOn);
-          ib->close();
-          return ojson{{"lines", mo.lines()}, {"last", summary}};
-        });
-      } catch (...) {
-        mirror.changed();
-        throw;
-      }
-      mirror.changed();
-      const auto lines = r.value("lines", std::vector<std::string>{});
-      return {true, r.value("last", std::string()), !lines.empty(), lines};
+  // --- the index trade (bridge/dip.hpp), INDEX's: its own references, state (dip.json) and IBKR connection
+  fs::path dipState() const { return history / "dip.json"; }
+  Done dipAction(const std::string& action) {
+    const std::string m = dip::kMarket;
+    const bool buysOn = marketBuys(m) != Buys::none;
+    const Done d = step([&]() -> Done {
+      const ojson r = isolated("index " + action, kJobSeconds, [&] {
+        auto ib = Ib::connect(rec::clientId(m) + 4);
+        dip::Dip trade(*ib, today("US"), dipState());
+        const auto [done, said] = trade.run(action, buysOn);
+        ib->close();
+        return ojson{{"done", done}, {"said", said}, {"acted", trade.acted()}};
+      });
+      const std::string said = r.value("said", std::string());
+      return {r.value("done", false), said, r.value("acted", false), {said}};
     });
+    mirror.changed();
+    if (d.ok && d.active && action != "plan") report(m);  // INDEX's day was reported at Xetra's close: again, with this
+    return d;
   }
   Done holdsAction(const std::string& m, const std::string& action) {
     return step([&]() -> Done {
@@ -786,7 +766,10 @@ class Bridge {
   // --- the background reads: the endpoints answer at once from the latest snapshot
   // A market's IBKR state still moving: a weekday in its zone, its day not yet reported (the report comes after the
   // close's auction). Then the desk's reads are live, from IBKR each time; once over, read once more and kept.
-  bool live(const std::string& m) const { return sch::weekday(m, floor<seconds>(clockNow())) <= 5 && !isDone(m, "report"); }
+  // (INDEX's goes on until the index trade's step after New York's close)
+  bool live(const std::string& m) const {
+    return sch::weekday(m, floor<seconds>(clockNow())) <= 5 && (!isDone(m, "report") || (m == dip::kMarket && bridge::calendar::session("US", today("US")) && !isDone(m, "dip-close")));
+  }
   bool anyLive() const {
     for (const auto& m : automatic)
       if (marketOpen().count(m) && live(m)) return true;
@@ -844,8 +827,10 @@ class Bridge {
       const std::string day = today(m);
       got = isolated(m + " trades", kJobSeconds, [&] {
         auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), rec::clientId(m) + 6, 2);
-        // the held rows: the multi-day book's and weekly momentum's
-        ojson s = steps::state(*ib, m, list, day, stateOf(holdState(m)), Momentum::desk(stateOf(momentumState(m)), m, day));
+        // the held rows: the multi-day book's and the index trade's
+        const ojson index = m == dip::kMarket ? stateOf(dipState()) : ojson::object();
+        ojson s = steps::state(*ib, m, list, day, stateOf(holdState(m)), dip::Dip::desk(index));
+        if (index.contains("test")) s["index"] = index;
         ib->close();
         return s;
       });
@@ -938,7 +923,7 @@ class Bridge {
       if (d.ok && doneOnOk) markDone(m, stepName);
       // a step that gave way to another market's fetch (tried again later) is not an outcome: not on the desk
       // the data's steps (bars, 5-minute bars, spreads) are no trading outcome: on the desk's Activity only when failed
-      if (stepName != "hold-protect" && !((stepName == "mom-cover" || stepName == "mom-fills" || stepName == "mom-guard") && d.ok && !d.active) && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
+      if (stepName != "hold-protect" && !(stepName.starts_with("dip-") && d.ok && !d.active) && d.summary.rfind("waiting", 0) != 0) log(m, stepName, d.ok, d.summary, d.active && !dataStep(stepName));
       err(m + " " + stepName + ": " + (d.ok ? "" : "FAILED ") + d.summary);
       std::lock_guard<std::mutex> l(m_);
       running.erase(k);
@@ -949,15 +934,15 @@ class Bridge {
     sch::World w;
     w.now = floor<seconds>(clockNow());
     const std::string d = today(m);
-    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "hold-near", "mom-enter", "mom-close", "mom-after", "mom-left"})
+    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "hold-near", "dip-close"})
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
     w.holdBook = w.automatic && liveIsHold(m);
     w.session = bridge::calendar::session(m, d), w.closesAt = bridge::calendar::earlyClose(m, d);
-    w.momentum = w.automatic && momentumOn(m);
-    w.weekFirst = bridge::calendar::weekFirst(m, d) == d, w.weekLast = bridge::calendar::weekLast(m, d) == d;
-    w.momLeft = w.momentum && momentumLeft(m);
-    w.momHeld = w.momentum && !Momentum::guarded(stateOf(momentumState(m)), m, d).empty();
+    if (const std::string ny = today("US"); w.automatic && m == dip::kMarket && bridge::calendar::session("US", ny)) {
+      w.dip = true, w.dipHeld = stateOf(dipState()).contains("held");
+      w.dipLast = bridge::calendar::weekLast("US", ny) == ny, w.dipCloses = bridge::calendar::earlyClose("US", ny);
+    }
     {
       std::lock_guard<std::mutex> l(m_);
     }
@@ -971,7 +956,7 @@ class Bridge {
       if (r.rfind(m + " ", 0) == 0) w.running.insert(r.substr(m.size() + 1));
       const std::string s = r.substr(r.find(' ') + 1);
       if (s == "leftovers" || s == "place" || s == "close" || s == "flat" || s == "report" || s == "hold-place" || s == "hold-close" || s == "hold-near" || s == "hold-record" ||
-          s.rfind("mom-", 0) == 0)
+          s.starts_with("dip-"))
         w.stepsPending = true;
     }
     if (!trading() && rec::pause().on()) w.stepsPending = true;  // the trading bridge's step holding IBKR (BRIDGE_SHARED)
@@ -1015,8 +1000,7 @@ class Bridge {
       else if (s == "hold-protect") job(m, s, [this, m] { return protectHolds(m); }, false);
       else if (s == "flat") job(m, s, [this, m] { return flatCheck(m); }, false);
       else if (s == "report") job(m, s, [this, m] { return report(m); }, true);
-      else if (s == "mom-enter" || s == "mom-close" || s == "mom-after" || s == "mom-left") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, true);
-      else if (s == "mom-cover" || s == "mom-fills" || s == "mom-guard") job(m, s, [this, m, s] { return momentumAction(m, s.substr(4)); }, false);
+      else if (s.starts_with("dip-")) job(m, s, [this, s] { return dipAction(s.substr(4)); }, s == "dip-close");
     }
   }
 
@@ -1223,8 +1207,8 @@ class Bridge {
       std::set<std::string> books;
       for (const auto& m : automatic) {
         for (const auto& s : holdSymbols(m)) books.insert(s);
-        for (const auto& s : momentumSymbols(m)) books.insert(s);
       }
+      if (stateOf(dipState()).contains("held")) books.insert(dip::index().symbol);
       for (const auto& p : x.value("positions", ojson::array()))
         if (!books.count(p.value("symbol", ""))) none += (none.empty() ? "" : ", ") + p.value("symbol", "");
       std::string foreign;
@@ -1472,6 +1456,10 @@ class Bridge {
     }
     if (r.path == "/report" || r.path == "/liquidate" || r.path == "/close") {
       const Done d = r.path == "/report" ? report(m) : r.path == "/liquidate" ? holdsAction(m, "liquidate") : closeMarket(m);
+      if (r.path == "/liquidate" && m == dip::kMarket) {
+        const Done t = dipAction("sell");
+        return reply(d.ok && t.ok ? 200 : 500, {{"ok", d.ok && t.ok}, {"log", d.summary + "; " + t.summary}});
+      }
       return reply(d.ok ? 200 : 500, {{"ok", d.ok}, {"log", d.summary}});
     }
     return reply(404, {{"error", "not found"}});

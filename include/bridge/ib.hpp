@@ -19,11 +19,6 @@
 namespace bridge {
 
 // A bar of IBKR's history: its time as IBKR wrote it, its prices and volume (NaN: none).
-struct Bar {
-  std::string time;
-  double open = 0, high = 0, low = 0, close = 0, volume = 0;
-};
-
 class Ib : public Broker {
  public:
   static constexpr int kRequestTimeout = 60;
@@ -77,7 +72,7 @@ class Ib : public Broker {
   // The account's values from the last portfolio() read (IBKR's keys, e.g. "NetLiquidation:GBP").
   std::map<std::string, std::string> accountValues() const;
   // The share's daily bars (TRADES, regular hours), or none when IBKR does not answer (no data subscription: 162).
-  std::vector<Bar> bars(const Share& s, const std::string& duration, int seconds);
+  std::vector<Bar> bars(const Share& s, const std::string& duration, int seconds) override;
   // The share's 5-minute bars (TRADES, regular hours) over `duration` to `end` ("" now; "yyyymmdd-hh:mm:ss" UTC).
   std::vector<Bar> intradayBars(const Share& s, const std::string& end, const std::string& duration, int seconds);
   // The share's 5-minute quotes (BID_ASK, regular hours) over `duration` to now: each bar's open the time-averaged bid,

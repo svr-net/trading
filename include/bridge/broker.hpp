@@ -15,7 +15,8 @@ namespace bridge {
 struct Share {
   int conId = 0;
   std::string symbol, exchange, primaryExchange, currency;
-  Share routed(const std::string& ex) const { return {conId, symbol, ex, primaryExchange, currency}; }
+  std::string secType = "STK";  // the index trade's: CFD
+  Share routed(const std::string& ex) const { return {conId, symbol, ex, primaryExchange, currency, secType}; }
   // Its closing-auction order's route: a US share's through IBKR's SMART routing to its listing exchange (21 and 22 Dec:
   // sent straight to it, Nasdaq orders filled at once, at the entry, and NYSE orders were refused,
   // closed at market after 15:50); elsewhere straight to its exchange, as its auction takes it.
@@ -55,6 +56,10 @@ struct Fill {
 };
 
 // The share's price increments by price band (low edge, increment), its smallest tick and price magnifier.
+struct Bar {
+  std::string time;
+  double open = 0, high = 0, low = 0, close = 0, volume = 0;
+};
 struct Ticks {
   std::vector<std::pair<double, double>> ladder;
   double minTick = 0, magnifier = 1;
@@ -81,6 +86,7 @@ struct NewOrder {
   bool transmit = true;
   double trailPercent = 0, trailStop = 0, limitOffset = 0;
   std::string ocaGroup;  // one cancels the others in the group (a held position's take-profit and stop)
+  bool outside = false;  // fills and triggers outside the regular session too
 
   static NewOrder of(const std::string& action, const std::string& type, double qty, double limit, double aux, const std::string& ref,
                      const std::string& tif) {
@@ -143,10 +149,12 @@ class Broker {
   // The share's finished bars of `day` (yyyy-mm-dd, the market's today) of `minutes` (1 or 5: open, high, low, close),
   // oldest first; none by default, and none while IBKR's newest are an earlier day's.
   virtual std::vector<std::array<double, 4>> todayBars(const Share&, int /*minutes*/, const std::string& /*day*/) { return {}; }
+  // The share's daily bars over the duration ("10 Y"), oldest first, today's so far among them.
+  virtual std::vector<Bar> bars(const Share&, const std::string& /*duration*/, int /*seconds*/) { return {}; }
   // The session before today's last close, as the share's last todayBars read it (asks IBKR nothing); NaN: not read.
   virtual double lastClose(const Share&) { return NAN; }
   // Many shares' quotes at once (delayed allowed), each its fields by name (open, last, close, bid, ask ...; empty: no
-  // answer), in the shares' order: weekly momentum's prices as it buys. None by default.
+  // answer), in the shares' order. None by default.
   virtual std::vector<std::map<std::string, double>> quotes(const std::vector<Share>& shares) { return std::vector<std::map<std::string, double>>(shares.size()); }
   // How far behind the share's market data is, in minutes (0: real time). A paper account fills its orders from the
   // data it has: on delayed data the open reaches it that much later.

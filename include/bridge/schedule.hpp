@@ -17,20 +17,11 @@
 //   bars        IBKR's daily bars, 15 minutes to 6 hours after the report, in every market (Saturdays from AUTO_BARS as well,
 //               automatic markets)
 //   intraday    the day's 5-minute bars, 30 minutes to 6 hours after the report
-// Weekly momentum (bridge/momentum.hpp; a market with "momentum" on, US at 10:00, AUTO_US_MOMENTUM; C: the day's close,
-// 13:00 on an early-closing day):
-//   mom-enter   the week's first session, its time to 30 minutes after (up to 3 tries, 5 minutes apart): the top names
-//               bought at market
-//   mom-fills   the same day, 35 minutes after its time to C+240, every 15 minutes: the buys' fills kept, those of a buy
-//               still working at the close too (21 Dec: MANH's), and the week's picks rebuilt from IBKR if the state lost them;
-//               on every other session the week's picks are held, C+5 to C+240 too: the day's sales kept (a stop or take-profit
-//               that fills after the session's last check: 22 Dec, BRZE's at the close and CRL's after it)
-//   mom-guard   every session the week's picks are held, from 7 minutes after the open (the session's first rescan) to
-//               C-1 (C-30 on the week's last session), every 5 minutes: each held pick's learnt take-profit and stop
-//               kept working at IBKR
-//   mom-cover   the week's last session, C-29 to C-12, every 2 minutes: the take-profits and stops cancelled, the
-//               closing-auction sales
-//   mom-close   C-8 to C-2: what no closing-auction order sells, sold at market
+// The index trade (bridge/dip.hpp; INDEX's, on New York's sessions and times, C: its close, 13:00 on an early-closing day):
+//   dip-plan    04:00 to C-10, every 3 hours: the rule learnt again
+//   dip-guard   04:00 to C+55, every 5 minutes while it holds: its stop kept working and raised
+//   dip-close   C+18 to C+50, every 2 minutes until done: sold when the fund recovered, else bought on a weak close (not on
+//               an early-closing day: the CFD stops with the market); the week's last session: from C-5, what it holds sold
 //   mom-after   C+5 to C+270: the week's result; anything still held noted for the next open
 //   mom-left    from a session's open to 30 minutes before its close: what an earlier week left, sold at market
 #pragma once
@@ -105,10 +96,9 @@ struct World {
   std::string barsSaturday = "06:00";         // AUTO_BARS ("": none)
   bool session = true;                        // the market holds a session today (bridge/calendar.hpp)
   std::string closesAt;                       // today's close when early (hh:mm, the market's time); "" the usual
-  bool momentum = false;                      // the market trades weekly momentum (MOMENTUM_MARKETS)
-  bool weekFirst = false, weekLast = false;   // today is the week's first / last session
-  bool momLeft = false;                       // weekly momentum left a position from an earlier week
-  bool momHeld = false;                       // weekly momentum holds this week's picks
+  bool dip = false;                           // the index trade is the market's, and New York holds a session today
+  bool dipHeld = false, dipLast = false;      // it holds a position; the week's last session in New York
+  std::string dipCloses;                      // New York's close when early (hh:mm); "" the usual
 };
 // The market's usual close (hh:mm): its open and its regular session (the US 16:00, the UK 16:30).
 inline std::string usualClose(const std::string& m) {
@@ -122,8 +112,6 @@ inline int earlyBy(const std::string& m, const World& w) {
   const std::string u = usualClose(m);
   return (std::stoi(u.substr(0, 2)) * 60 + std::stoi(u.substr(3, 2))) - (std::stoi(w.closesAt.substr(0, 2)) * 60 + std::stoi(w.closesAt.substr(3, 2)));
 }
-// Weekly momentum's buying time in the market (hh:mm; "" none): US 10:00 (AUTO_US_MOMENTUM).
-inline std::string momentumAt(const std::string& m) { return m == "US" ? bridge::env("AUTO_US_MOMENTUM", "10:00") : bridge::env(("AUTO_" + m + "_MOMENTUM").c_str(), ""); }
 
 // May the step be tried now: at most `most` times a day (0: no limit), `everyMin` minutes apart.
 inline bool mayTry(const World& w, const std::string& step, double everyMin, int most) {
@@ -137,20 +125,20 @@ inline bool mayTry(const World& w, const std::string& step, double everyMin, int
 // checks (6), no share beyond its plans was judged though some are left (29 Dec: every market's checks ran and none
 // searched, a setting had switched it off; nothing said so); or, in any market, the engine has not answered the last two
 // checks (the same day: it refused the arguments of the scans made before it). `search`: the book's `discover` with
-// `funded`. The index funds have no 5-minute prices at IBKR (no Frankfurt subscription): not judged by their searches.
-inline std::string searchFault(const std::string& market, int count, const ojson& search) {
+// `funded`.
+inline std::string searchFault(int count, const ojson& search) {
   if (search.is_object() && search.value("unanswered", 0) > 1) return std::format("the engine did not answer the last {} checks", search.value("unanswered", 0));
-  if (market == "INDEX" || count < 6 || !search.is_object() || !search.value("funded", false) || search.value("searched", 0) > 0 || search.value("whole", false)) return "";
+  if (count < 6 || !search.is_object() || !search.value("funded", false) || search.value("searched", 0) > 0 || search.value("whole", false)) return "";
   const int tried = search.value("tried", 0);
   return tried > 0 ? std::format("IBKR gave no 5-minute prices for any of the {} shares searched today", tried) : std::format("no new share searched in {} checks today", count);
 }
 // A market's checks of the day (the desk's: their count, the last one's time and outcome, the shares searched and what is
 // wrong with the search) after one more: a new day (or none yet) starts again from 0.
-inline void countCheck(ojson& c, const std::string& market, const std::string& day, const std::string& at, bool ok, const std::string& acted, const ojson& search) {
+inline void countCheck(ojson& c, const std::string& day, const std::string& at, bool ok, const std::string& acted, const ojson& search) {
   if (!c.is_object() || c.value("day", std::string()) != day) c = {{"day", day}, {"count", 0}};
   c["count"] = c.value("count", 0) + 1;
   c["last"] = at, c["ok"] = ok, c["acted"] = acted;
-  c["searched"] = search.is_object() ? search.value("searched", 0) : 0, c["fault"] = searchFault(market, c["count"], search);
+  c["searched"] = search.is_object() ? search.value("searched", 0) : 0, c["fault"] = searchFault(c["count"], search);
 }
 
 // The steps to start now in the market, in order.
@@ -180,6 +168,15 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
   if (w.intradayOn && up && between(report(30), report(360)) && !isDone("intraday") && !w.barsRunning && !w.stepsPending &&
       mayTry(w, "intraday", 30, 3))
     out.push_back("intraday");
+  if (w.dip && up && !running("dip-plan") && !running("dip-guard") && !running("dip-close")) {
+    const bool soon = !w.dipCloses.empty();
+    const auto shut = [&](int add) { return at("US", soon ? w.dipCloses : usualClose("US"), w.now, add); };
+    const auto from = at("US", "04:00", w.now);
+    if (!isDone("dip-close") && (w.dipLast ? between(shut(-5), shut(soon ? 10 : 45)) : !soon && between(shut(18), shut(50))) && mayTry(w, "dip-close", 2, 0))
+      out.push_back("dip-close");
+    else if (w.dipHeld && between(from, shut(soon ? 10 : 55)) && mayTry(w, "dip-guard", 5, 0)) out.push_back("dip-guard");
+    else if (between(from, shut(-10)) && mayTry(w, "dip-plan", 180, 0)) out.push_back("dip-plan");
+  }
   if (!w.session) return out;
   const bool session = between(at(m, t.place, w.now, -30), close(-15));
   if (up && session && !isDone("leftovers") && mayTry(w, "leftovers", 5, 3)) out.push_back("leftovers");
@@ -208,30 +205,6 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
       mayTry(w, "hold-protect", 5, 0))
     out.push_back("hold-protect");
   if (up && between(close(30), close(240)) && !isDone("flat") && mayTry(w, "flat", 10, 0)) out.push_back("flat");
-  const std::string M = w.momentum ? momentumAt(m) : "";
-  if (!M.empty() && up) {
-    const std::string opens = std::format("{:02}:{:02}", o.hour, o.minute), C = w.closesAt.empty() ? usualClose(m) : w.closesAt;
-    const auto momRunning = [&] {
-      for (const char* s : {"mom-enter", "mom-fills", "mom-guard", "mom-cover", "mom-close", "mom-after", "mom-left"})
-        if (running(s)) return true;
-      return false;
-    };
-    const auto me = w.attempts.find("mom-enter");
-    const bool entered = isDone("mom-enter") || (me != w.attempts.end() && me->second.count > 0);
-    if (w.momLeft && between(at(m, opens, w.now, 1), at(m, C, w.now, -30)) && !isDone("mom-left") && !momRunning() && mayTry(w, "mom-left", 10, 0))
-      out.push_back("mom-left");
-    if (w.weekFirst && between(at(m, M, w.now), at(m, M, w.now, 30)) && !isDone("mom-enter") && !momRunning() && w.buysOn && mayTry(w, "mom-enter", 5, 3))
-      out.push_back("mom-enter");
-    const bool fillsTime = (w.weekFirst && entered && between(at(m, M, w.now, 35), at(m, C, w.now, 240))) || (w.momHeld && !w.weekLast && between(at(m, C, w.now, 5), at(m, C, w.now, 240)));
-    if (fillsTime && !momRunning() && mayTry(w, "mom-fills", 15, 0)) out.push_back("mom-fills");
-    if (w.momHeld && between(at(m, opens, w.now, 7), at(m, C, w.now, w.weekLast ? -30 : -1)) && !momRunning() && mayTry(w, "mom-guard", 5, 0))
-      out.push_back("mom-guard");
-    if (w.weekLast && between(at(m, C, w.now, -29), at(m, C, w.now, -12)) && !momRunning() && mayTry(w, "mom-cover", 2, 0)) out.push_back("mom-cover");
-    if (w.weekLast && between(at(m, C, w.now, -8), at(m, C, w.now, -2)) && !isDone("mom-close") && !momRunning() && mayTry(w, "mom-close", 1, 3))
-      out.push_back("mom-close");
-    if (w.weekLast && between(at(m, C, w.now, 5), at(m, C, w.now, 270)) && !isDone("mom-after") && !momRunning() && mayTry(w, "mom-after", 10, 0))
-      out.push_back("mom-after");
-  }
   if (between(report(0), report(180)) && !isDone("report") && mayTry(w, "report", 10, 0)) out.push_back("report");
   return out;
 }
