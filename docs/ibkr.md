@@ -105,6 +105,11 @@ and the world fund go on. The page says which market pauses and why.
 It is there because the share books are the account's largest known cost. Replayed on their real trades of December 2026, it
 would have paused the UK on the 8th and taken off over a third of the month's loss.
 
+**The index trade asked for before it is needed.** It buys some 20 times a year, minutes after New York's close: an order IBKR refuses then is a trade lost,
+or one held without its stop. So its plan step (every three hours until the close) also asks whether the buy and its stop would be taken: the risk
+limits as for a real order, then IBKR's own check (a "what if" order, which is never placed). The step fails and says why when either would be refused
+or IBKR gives no price. Its stop is in whole points, which fit any price step.
+
 What the public page shows of the account is in `tools/public.mjs`: the account's totals, the shares and how far each
 moved, never the account number, a price paid or a quantity.
 

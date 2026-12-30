@@ -144,6 +144,15 @@ class FakeBroker : public Broker {
     trades.push_back(std::move(t));
     return id;
   }
+  // what it would say of an order, nothing placed: a symbol's own answer, else a stop that is no whole number refused
+  std::map<std::string, Fate> wouldSay;
+  std::vector<NewOrder> askedOf;
+  Fate wouldTake(const Share& s, const NewOrder& o) override {
+    askedOf.push_back(o);
+    if (wouldSay.count(o.type)) return wouldSay[o.type];
+    if (o.aux != std::floor(o.aux)) return {"dead", {"110: The price does not conform to the minimum price variation for this contract."}};
+    return {s.valid() ? "taken" : "dead", {}};
+  }
   void cancel(int orderId) override {
     for (auto& t : trades)
       if (t->id == orderId && t->status != "Filled" && t->status != "Cancelled") t->status = "Cancelled";

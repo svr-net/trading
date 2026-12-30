@@ -94,6 +94,7 @@ struct Req {
   }
 };
 
+inline const std::string kWhatIf = "WhatIf";  // an order IBKR checked and would take (Ib::wouldTake)
 // An order this connection placed, or saw: its last status and IBKR's messages.
 struct Live {
   std::mutex m;
@@ -296,6 +297,14 @@ struct Ib::Impl : public DefaultEWrapper {
     {
       std::lock_guard<std::mutex> l(idM);
       if (int(orderId) >= nextId && nextId >= 0) nextId = int(orderId) + 1;  // never an id an order IBKR lists already holds
+    }
+    if (o.whatIf) {  // the answer to wouldTake: no order of the account
+      if (auto l = live(int(orderId), false)) {
+        std::lock_guard<std::mutex> g(l->m);
+        if (!st.warningText.empty()) l->log.push_back(st.warningText);
+        if (!deadStatus().count(l->status)) l->status = kWhatIf;
+      }
+      return;
     }
     if (auto l = live(int(orderId), false)) {
       std::lock_guard<std::mutex> g(l->m);
@@ -611,15 +620,17 @@ Ticks Ib::ticks(const Share& s) {
   else if (!ids.empty()) rid = ids[0];
   if (!rid.empty()) {
     std::lock_guard<std::mutex> call(m.callM);
-    auto rr = std::make_shared<Req>();
-    m.ruleId = std::atoi(rid.c_str());
-    m.set(m.ruleReq, rr);
-    m.send([&](auto& c) { c.reqMarketRule(m.ruleId); });
-    const bool got = rr->wait(10);
-    m.set(m.ruleReq, nullptr);
-    std::lock_guard<std::mutex> l(rr->m);
-    if (got)
-      for (const auto& p : rr->increments) t.ladder.emplace_back(p.lowEdge, p.increment);
+    for (int k = 0; k < 2 && t.ladder.empty(); ++k) {  // asked again once: without it a price can fall between two steps
+      auto rr = std::make_shared<Req>();
+      m.ruleId = std::atoi(rid.c_str());
+      m.set(m.ruleReq, rr);
+      m.send([&](auto& c) { c.reqMarketRule(m.ruleId); });
+      const bool got = rr->wait(10);
+      m.set(m.ruleReq, nullptr);
+      std::lock_guard<std::mutex> l(rr->m);
+      if (got)
+        for (const auto& p : rr->increments) t.ladder.emplace_back(p.lowEdge, p.increment);
+    }
     std::sort(t.ladder.begin(), t.ladder.end());
   }
   t.minTick = d.minTick;
@@ -933,6 +944,26 @@ std::string Ib::hhmmUtc(const std::string& t) {
   }
 }
 
+// An order as IBKR's client takes it.
+static ::Order orderOf(const NewOrder& n) {
+  ::Order o;
+  o.action = n.action;
+  o.orderType = n.type;
+  o.totalQuantity = DecimalFunctions::doubleToDecimal(n.qty);
+  if (n.limit != 0) o.lmtPrice = n.limit;
+  if (n.aux != 0) o.auxPrice = n.aux;
+  if (n.trailPercent != 0) o.trailingPercent = n.trailPercent;
+  if (n.trailStop != 0) o.trailStopPrice = n.trailStop;
+  if (n.limitOffset != 0) o.lmtPriceOffset = n.limitOffset;
+  if (!n.ref.empty()) o.orderRef = n.ref;
+  if (!n.tif.empty()) o.tif = n.tif;
+  if (!n.goodTill.empty()) o.goodTillDate = n.goodTill;
+  if (n.parentId != 0) o.parentId = n.parentId;
+  if (!n.ocaGroup.empty()) o.ocaGroup = n.ocaGroup, o.ocaType = 1;  // a fill cancels the others (with block)
+  o.transmit = n.transmit, o.outsideRth = n.outside;
+  return o;
+}
+
 // Every order the bridge sends, whichever step or endpoint asks: what the account's risk limits refuse (bridge/risk.hpp)
 // never leaves, its fate dead with the reason; nor does the take-profit or stop of a buy that did not.
 int Ib::place(const Share& s, const NewOrder& n) {
@@ -962,21 +993,7 @@ int Ib::place(const Share& s, const NewOrder& n) {
     m.orders[id] = l;
     return id;
   }
-  ::Order o;
-  o.action = n.action;
-  o.orderType = n.type;
-  o.totalQuantity = DecimalFunctions::doubleToDecimal(n.qty);
-  if (n.limit != 0) o.lmtPrice = n.limit;
-  if (n.aux != 0) o.auxPrice = n.aux;
-  if (n.trailPercent != 0) o.trailingPercent = n.trailPercent;
-  if (n.trailStop != 0) o.trailStopPrice = n.trailStop;
-  if (n.limitOffset != 0) o.lmtPriceOffset = n.limitOffset;
-  if (!n.ref.empty()) o.orderRef = n.ref;
-  if (!n.tif.empty()) o.tif = n.tif;
-  if (!n.goodTill.empty()) o.goodTillDate = n.goodTill;
-  if (n.parentId != 0) o.parentId = n.parentId;
-  if (!n.ocaGroup.empty()) o.ocaGroup = n.ocaGroup, o.ocaType = 1;  // a fill cancels the others (with block)
-  o.transmit = n.transmit, o.outsideRth = n.outside;
+  const ::Order o = orderOf(n);
   const ::Contract k = contractOf(s);
   {
     std::lock_guard<std::mutex> l(m.mapsM);
@@ -986,6 +1003,42 @@ int Ib::place(const Share& s, const NewOrder& n) {
   }
   m.send([&](auto& c) { c.placeOrder(id, k, o); });
   return id;
+}
+
+// The order checked and not placed: the risk limits, as place() asks them, then IBKR's what-if, which checks an order as a
+// real one and answers with its margin (openOrder below) or refuses it (error). Never among the orders placed.
+Fate Ib::wouldTake(const Share& s, const NewOrder& n) {
+  auto& m = *impl_;
+  if (n.action == "BUY") {
+    try {
+      const risk::Lock lock(historyDir());
+      if (const std::string why = risk::refused(*this, s, n, historyDir()); !why.empty()) return {"dead", {risk::kSays + why}};
+    } catch (const std::exception& e) {
+      return {"dead", {risk::kSays + e.what()}};
+    }
+  }
+  int id;
+  {
+    std::lock_guard<std::mutex> l(m.idM);
+    id = m.nextId++;
+  }
+  ::Order o = orderOf(n);
+  o.whatIf = true;
+  const ::Contract k = contractOf(s);
+  const auto l = std::make_shared<Live>();
+  {
+    std::lock_guard<std::mutex> g(m.mapsM);
+    m.orders[id] = l;
+  }
+  m.send([&](auto& c) { c.placeOrder(id, k, o); });
+  for (int i = 0; i < 30; ++i) {
+    sleep(0.5);
+    std::lock_guard<std::mutex> g(l->m);
+    if (l->status == kWhatIf) return {"taken", l->log};
+    if (deadStatus().count(l->status)) return {"dead", l->log};
+  }
+  std::lock_guard<std::mutex> g(l->m);
+  return {l->log.empty() ? "unknown" : "dead", l->log};  // an error and no margin: refused, whatever its code
 }
 
 // IBKR refused an order's id as a duplicate (103: an id an earlier session's order still holds; 24 Nov, APAC): the
