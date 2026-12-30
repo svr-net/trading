@@ -6,6 +6,8 @@
 #   bars      the markets' daily bars (their pools): a month back, a share's whole history (10 years at most) once
 #   spreads   the markets' quoted spreads over the last `days` sessions (their whole pools)
 #   backfill  the markets' 5-minute bars (config/intraday-backfill.json); `repeat` more runs after this one
+#   news      the headlines of `symbols` (none given: the markets' shares in config/intraday-backfill.json) over the last
+#             `days` days, into svr-net/eod news/<MARKET>/<share>.csv; a share the store holds: those since
 #   place     the markets' orders placed now (the day's placing again; buys already working kept)
 #   sell      the named positions sold at the next price (`symbols`)
 #   liquidate the markets' multi-day books' positions from an earlier day sold (their brackets cancelled first); with
@@ -19,15 +21,15 @@ on:
       kind:
         description: "What the bridge is asked for"
         type: choice
-        options: [bars, spreads, backfill, place, sell, liquidate, report, test]
+        options: [bars, spreads, backfill, news, place, sell, liquidate, report, test]
       markets:
         description: "The markets (comma separated; empty: every market)"
         default: ''
       symbols:
-        description: "sell: the positions (symbols, comma separated, e.g. ALK,STZ)"
+        description: "sell: the positions; news: the shares (symbols, comma separated, e.g. ALK,STZ)"
         default: ''
       days:
-        description: "spreads: the sessions measured"
+        description: "spreads: the sessions measured; news: the days back"
         default: '20'
       repeat:
         description: "backfill: this many more runs after this one"
@@ -76,6 +78,6 @@ jobs:
           if [ "${up:-0}" -gt 0 ]; then
             echo "a gateway run is up (or queued): it takes the request within a minute of running" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0
           fi
-          case "$KIND" in backfill) mins=340;; test|sell|place) mins=20;; *) mins=90;; esac
+          case "$KIND" in backfill|news) mins=340;; test|sell|place) mins=20;; *) mins=90;; esac
           gh api -X POST "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/dispatches" -f ref=main -f "inputs[requests]=true" -f "inputs[minutes]=$mins"
           echo "no gateway run up: one started for it ($mins minutes outside the trading windows)" | tee -a "$GITHUB_STEP_SUMMARY"

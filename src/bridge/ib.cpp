@@ -81,6 +81,8 @@ struct Req {
   std::vector<Position> positions;
   std::vector<Holding> holdings;
   std::vector<PriceIncrement> increments;
+  std::vector<Headline> news;
+  bool asksNews = false, more = false;
   void finish() {
     {
       std::lock_guard<std::mutex> l(m);
@@ -141,7 +143,7 @@ struct Ib::Impl : public DefaultEWrapper {
   std::string account;
 
   std::mutex callM;  // one list request at a time (open orders, positions, completed orders, the portfolio, market rules)
-  std::shared_ptr<Req> openReq, positionsReq, completedReq, portfolioReq, ruleReq;
+  std::shared_ptr<Req> openReq, positionsReq, completedReq, portfolioReq, ruleReq, providersReq;
   int ruleId = -1;
 
   std::mutex idM;
@@ -260,6 +262,30 @@ struct Ib::Impl : public DefaultEWrapper {
   }
   void historicalDataEnd(int reqId, const std::string&, const std::string&) override {
     if (auto r = reqOf(reqId)) r->finish();
+  }
+  void newsProviders(const std::vector<NewsProvider>& ps) override {
+    if (auto r = current(providersReq)) {
+      {
+        std::lock_guard<std::mutex> l(r->m);
+        for (const auto& p : ps) r->news.push_back({"", p.providerCode, "", p.providerName});
+      }
+      r->finish();
+    }
+  }
+  void historicalNews(int reqId, const std::string& at, const std::string& provider, const std::string& article, const std::string& headline) override {
+    if (auto r = reqOf(reqId)) {
+      std::lock_guard<std::mutex> l(r->m);
+      r->news.push_back({at, provider, article, headline});
+    }
+  }
+  void historicalNewsEnd(int reqId, bool hasMore) override {
+    if (auto r = reqOf(reqId)) {
+      {
+        std::lock_guard<std::mutex> l(r->m);
+        r->more = hasMore;
+      }
+      r->finish();
+    }
   }
   void marketRule(int id, const std::vector<PriceIncrement>& inc) override {
     auto r = current(ruleReq);
@@ -380,7 +406,7 @@ struct Ib::Impl : public DefaultEWrapper {
       }
       return;
     }
-    if (auto r = reqOf(id); r && code != 2176 && code < 2100) {  // a request failed (162 no data, 200 no such contract): it ends now
+    if (auto r = reqOf(id); r && ((code != 2176 && code < 2100) || (r->asksNews && code >= 10000))) {  // a request failed (162 no data, 200 no such contract): it ends now
       {
         std::lock_guard<std::mutex> g(r->m);
         r->errors.push_back(std::to_string(code) + ": " + msg);
@@ -670,6 +696,34 @@ std::vector<Bar> Ib::intradayBars(const Share& s, const std::string& end, const 
   return history(s, end, duration, "5 mins", seconds, "5-minute bars");
 }
 std::vector<Bar> Ib::quoteBars(const Share& s, const std::string& duration, int seconds) { return history(s, "", duration, "5 mins", seconds, "5-minute quotes", "BID_ASK"); }
+
+std::vector<std::string> Ib::newsProviders() {
+  auto& m = *impl_;
+  auto r = std::make_shared<Req>();
+  std::lock_guard<std::mutex> call(m.callM);
+  m.set(m.providersReq, r);
+  m.send([&](auto& c) { c.reqNewsProviders(); });
+  const bool ok = r->wait(kRequestTimeout);
+  m.set(m.providersReq, nullptr);
+  std::lock_guard<std::mutex> l(r->m);
+  std::vector<std::string> out;
+  for (const auto& p : r->news) out.push_back(p.provider);
+  barsError() = !ok ? "exception: news providers: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s" : out.empty() ? "no news provider for this account" : "";
+  return out;
+}
+
+std::pair<std::vector<Headline>, bool> Ib::news(const Share& s, const std::string& providers, const std::string& since, const std::string& end) {
+  auto& m = *impl_;
+  const int id = ++m.reqIds;
+  auto r = m.req(id);
+  r->asksNews = true;
+  m.send([&](auto& c) { c.reqHistoricalNews(id, s.conId, providers, since, end, 300, TagValueListSPtr()); });
+  const bool ok = r->wait(kRequestTimeout);
+  m.drop(id);
+  std::lock_guard<std::mutex> l(r->m);
+  barsError() = !ok ? "exception: news: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s" : r->errors.empty() ? "" : r->errors.back();
+  return {r->news, ok && r->more};
+}
 
 int Ib::stream(const Share& s, const std::string& generic, int type) {
   auto& m = *impl_;

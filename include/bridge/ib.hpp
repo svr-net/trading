@@ -18,6 +18,11 @@
 
 namespace bridge {
 
+// A headline of IBKR's news, as IBKR gives it: its time (UTC, "yyyy-mm-dd hh:mm:ss.0"), who wrote it, its id, its text.
+struct Headline {
+  std::string time, provider, id, text;
+};
+
 // A bar of IBKR's history: its time as IBKR wrote it, its prices and volume (NaN: none).
 class Ib : public Broker {
  public:
@@ -79,7 +84,11 @@ class Ib : public Broker {
   // The share's 5-minute quotes (BID_ASK, regular hours) over `duration` to now: each bar's open the time-averaged bid,
   // its close the time-averaged ask (its high the highest ask, its low the lowest bid).
   std::vector<Bar> quoteBars(const Share& s, const std::string& duration, int seconds);
-  // The calling thread's last bars request's IBKR error (code: message), "" when it had bars.
+  // The codes of the news providers this account may read by the API, or none (barsError says why).
+  std::vector<std::string> newsProviders();
+  // The share's headlines after `since` and up to `end` ("" now), the newest 300 of them, and whether IBKR has more.
+  std::pair<std::vector<Headline>, bool> news(const Share& s, const std::string& providers, const std::string& since, const std::string& end);
+  // The calling thread's last bars or news request's IBKR error (code: message), "" when it had an answer.
   static std::string& barsError();
   // a bars request IBKR did not answer in its time (not refused: no answer at all)
   static bool unanswered(const std::string& err) { return err.find("no answer from IBKR") != std::string::npos; }

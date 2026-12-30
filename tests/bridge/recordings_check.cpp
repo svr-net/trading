@@ -51,6 +51,28 @@ int main() {
   expect(rec::isoDay("20261201") == "2026-12-01" && rec::isoDay(" 20261201  ") == "2026-12-01" && rec::isoDay("2026-12-01") == "2026-12-01" &&
              rec::csvField("B,B") == "\"B,B\"" && rec::csvField("A\"x") == "\"A\"\"x\"" && rec::csvField("AAA") == "AAA",
          "IBKR's dates as yyyy-mm-dd; a ticker with a comma or a quote quoted");
+  {  // the news: walked back a page at a time, the same headline once, older ones than asked left out, the store's kept
+    const auto h = [](int k) { return Headline{std::format("2026-12-{:02} 10:00:00.0", k), "P", "id" + std::to_string(k), "a, \"b\" " + std::to_string(k)}; };
+    std::vector<std::string> ends;
+    const auto ask = [&](const std::string& end) {  // three a page, newest first, `end` included
+      ends.push_back(end);
+      std::vector<Headline> v;
+      int k = 20;
+      while (k > 0 && !end.empty() && h(k).time > end) --k;
+      for (; k > 0 && v.size() < 3; --k) v.push_back(h(k));
+      return std::pair{v, k > 0};
+    };
+    const auto w = rec::walkNews("2026-12-10 10:00:00.0", 60, ask);
+    expect(w.all.size() == 10 && w.all.begin()->second.id == "id11" && !w.more && w.requests == 5 && ends[0].empty() && ends[1] == h(18).time, "the news: walked back to the day asked, each headline once");
+    const auto two = rec::walkNews("", 2, ask);
+    expect(two.requests == 2 && two.more && two.all.size() == 5, "the news: stopped at the pages allowed, older ones said to be left");
+    int same = 0;
+    const auto stuck = rec::walkNews("", 60, [&](const std::string&) { return ++same, std::pair{std::vector<Headline>{h(5)}, true}; });
+    expect(same == 2 && stuck.all.size() == 1, "the news: an answer with nothing new ends it");
+    const std::string a = rec::mergeNews(std::nullopt, two.all), b = rec::mergeNews(a, w.all);
+    expect(csv::parse(b).size() == 11 && csv::parse(b)[1] == Row{h(11).time, "P", "id11", "a, \"b\" 11"} && rec::newestNews(b) == h(20).time && rec::newestNews(std::nullopt).empty() && rec::mergeNews(b, {}) == b,
+           "the news: merged with the store's by time and id, read back as written");
+  }
   const std::vector<Row> kept{{"date", "ticker", "close"}, {"2026-11-30", "AAA", "1"}, {"2026-11-30", "BBB", "2"}, {"2026-12-01", "AAA", "3"}};
   const std::vector<Row> fresh{{"date", "ticker", "close"}, {"2026-12-01", "AAA", "3.5"}, {"2026-12-02", "AAA", "4"}, {"2026-11-30", "CCC", "9"}};
   const auto mg = rec::mergeDaily(kept, fresh);

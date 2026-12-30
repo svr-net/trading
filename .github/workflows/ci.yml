@@ -57,7 +57,7 @@ jobs:
   week:
     runs-on: ubuntu-24.04
     env:
-      CONFORMA: 8137ae42260db31665ff89acda0ebbc502e0b366
+      CONFORMA: 738c11016434572a6925f3c620cff39ed8767284
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -78,7 +78,7 @@ jobs:
           for f in week/*.conforma fund/*.conforma net/*.conforma; do ~/conforma/conforma check --strict "$f"; ~/conforma/conforma fmt "$f" --check; done
           grep -q "ARG CONFORMA=$CONFORMA\$" docker/ibkr/Dockerfile.ibkr || { echo "the bridge image builds another Conforma"; exit 1; }
           for r in week fund; do for p in check replay; do ~/conforma/conforma build "$r/$p.conforma" --runtime ~/conforma -o "$r.$p"; done; ./$r.check; done
-          ~/conforma/conforma build net/net.conforma --runtime ~/conforma -o net.run && ./net.run check
+          for p in net alike; do ~/conforma/conforma build net/$p.conforma --runtime ~/conforma -o $p.run && ./$p.run check; done
 
   e2e:
     runs-on: ubuntu-24.04

@@ -161,6 +161,7 @@ class Bridge {
   std::set<std::string> barsRunning;            // markets fetching the day's bars (the schedule's bars and intraday)
   std::set<std::string> backfilling;
   std::set<std::string> spreading;  // a market's quoted spreads fetching (one at a time)
+  std::set<std::string> newsing;    // a market's news fetching (one at a time)
   std::map<std::string, ojson> checksLog;  // each market's checks today (the desk's: their count, the last, its outcome)            // a market's 5-minute backfill (one at a time; never holds back the day's)
   std::deque<Action> last;
   std::map<std::string, steady_clock::time_point> beats;
@@ -649,7 +650,7 @@ class Bridge {
   void release(std::set<std::string>& fetching, const std::string& m) {
     std::lock_guard<std::mutex> l(m_);
     fetching.erase(m);
-    rec::pause().fetching(!barsRunning.empty() || !backfilling.empty() || !spreading.empty());
+    rec::pause().fetching(!barsRunning.empty() || !backfilling.empty() || !spreading.empty() || !newsing.empty());
   }
   bool claimBars(const std::string& m) { return claim(barsRunning, m); }
   void releaseBars(const std::string& m) { release(barsRunning, m); }
@@ -797,6 +798,23 @@ class Bridge {
       return {r.code == 0, r.last};
     } catch (const std::exception& e) {
       return {false, "5-minute bars: " + std::string(e.what())};
+    }
+  }
+
+  // the shares' headlines of the last `days` days at IBKR; one fetch a market at a time
+  Done fetchNews(const std::string& m, int days, const std::vector<std::string>& list) {
+    if (!claim(newsing, m)) return {false, "waiting: the market's news fetching already"};
+    struct Release {
+      Bridge* b;
+      std::string m;
+      ~Release() { b->release(b->newsing, m); }
+    } released{this, m};
+    try {
+      rec::pause().clearIfFree();
+      const auto r = rec::news(m, list, days, [](const std::string& x) { err(x); });
+      return {r.code == 0, r.last};
+    } catch (const std::exception& e) {
+      return {false, m + " news: " + e.what()};
     }
   }
 
@@ -1328,9 +1346,9 @@ class Bridge {
     if (r.method == "GET" && r.path == "/status") return reply(200, status());
     if (!key.empty() && (!r.headers.count("x-bridge-key") || r.headers.at("x-bridge-key") != key)) return reply(401, {{"error", "the bridge's key is needed"}});
     {  // each bridge its own endpoints (BRIDGE_ROLE)
-      const bool data = r.path == "/bars" || r.path == "/intraday" || r.path == "/spreads";
-      if (data && !fetches()) return reply(409, {{"error", "bars, 5-minute bars and spreads go to the data bridge (data.sock)"}});
-      if (!data && !trading() && r.path != "/version") return reply(404, {{"error", "the data bridge serves bars, 5-minute bars and spreads only"}});
+      const bool data = r.path == "/bars" || r.path == "/intraday" || r.path == "/spreads" || r.path == "/news";
+      if (data && !fetches()) return reply(409, {{"error", "bars, 5-minute bars, spreads and news go to the data bridge (data.sock)"}});
+      if (!data && !trading() && r.path != "/version") return reply(404, {{"error", "the data bridge serves bars, 5-minute bars, spreads and news only"}});
     }
     if (r.method == "GET") {
       if (r.path == "/version") return reply(200, {{"bridge", "c++"}, {"version", version}, {"api", "IBKR's C++ client"}});
@@ -1506,6 +1524,18 @@ class Bridge {
       }
       rec::pause().release();
       return reply(200, d);
+    }
+    if (r.path == "/news") {  // {"days": calendar days back (3650), "tickers": [...]}
+      const int nDays = body.contains("days") && body["days"].is_number() ? std::max(1, std::min(3650, body["days"].get<int>())) : 3650;
+      std::vector<std::string> given;
+      if (body.contains("tickers") && body["tickers"].is_array())
+        for (const auto& t : body["tickers"])
+          if (t.is_string() && !t.get<std::string>().empty()) given.push_back(t.get<std::string>());
+      std::thread([this, m, nDays, given] {
+        const Done d = fetchNews(m, nDays, given);
+        log(m, "news", d.ok, d.summary, false);
+      }).detach();
+      return reply(202, {{"ok", true}, {"log", m + ": fetching " + std::to_string(nDays) + " days of news from IBKR in the background (" + std::to_string(given.size()) + " shares)"}});
     }
     if (r.path == "/spreads") {
       // the quoted spreads now: {"days": sessions (20), "pool": true for the market's whole pool (else the day's shares),

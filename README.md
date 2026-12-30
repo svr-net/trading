@@ -157,7 +157,7 @@ level (`exitAbove: null`) is held until the strategy drops it. See [docs/ibkr.md
 
 Its parts run apart, so a change or a failure in one leaves the others working:
 - **Two bridges in the container:** the trading bridge (the steps, the 5-minute checks, the desk; `bridge.sock`) and the
-  data bridge (daily and 5-minute bars, spreads, backfills; `data.sock`), each with its own IBKR connections and restart
+  data bridge (daily and 5-minute bars, spreads, backfills, news; `data.sock`), each with its own IBKR connections and restart
   loop; a step's hold on IBKR passes between them through a shared folder.
 - **Updates without a new login:** each round the gateway run swaps a newer bridge image into the running container
   once no step is running; only the bridges restart (seconds), IB Gateway stays logged in.
@@ -165,7 +165,7 @@ Its parts run apart, so a change or a failure in one leaves the others working:
   `include/scan/live.hpp`) and fails when an open market's 5-minute checks stop or search no new share and, once a day,
   when a market's real trades of the last 14 days (5 or more) lost money after their commissions; a trade the paper
   account filled outside its day's range is counted apart. The page shows the search's fault too.
-- **Requests, not runs:** bars, spreads, backfills, a placing, a sale or a test are requests (the IBKR request workflow,
+- **Requests, not runs:** bars, spreads, backfills, news, a placing, a sale or a test are requests (the IBKR request workflow,
   `.github/workflows/ibkr-request.yml`) left in svr-net/eod `bridge/requests/`; the gateway run takes them within a
   minute, or one is started for them, and their answers are kept in `bridge/requests-done/`.
 
@@ -175,9 +175,10 @@ Shares held for a week at most, in [Conforma](https://github.com/svr-net/conform
 stored prices that says in which market they may have money (today: none). Nothing runs them on the account.
 See [docs/week.md](docs/week.md).
 
-## A neural network (`net/`)
+## A neural network, and days like today (`net/`)
 
-A small one in Conforma, tested on the S&P 500's next session since 1990: it does not earn its costs. Nothing uses it.
+Two forecasts of the S&P 500's next session in Conforma, tested since 1990: a small network, and what followed the past days
+nearest to today in a Conforma space. Neither earns its costs. Nothing uses them.
 See [docs/edges.md](docs/edges.md).
 
 ## The trading desk (`web/`)

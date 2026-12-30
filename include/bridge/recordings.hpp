@@ -772,6 +772,121 @@ inline Result spreads(const std::string& market, const std::vector<std::string>&
               (refused > 0 ? "; refused by IBKR for " + std::to_string(refused) : "") + (none + refused > 0 && !w.empty() ? " {" + w + "}" : "")};
 }
 
+// --- IBKR's news: the shares' headlines
+// A share's headlines after `since`, walked back from now: each request ends where the one before it stopped, until IBKR
+// has no more, one brings nothing new, or `pages` were asked. By time, then id; its requests; whether older ones are left.
+//   ask(end): the headlines up to `end` ("" now), and whether IBKR has more
+struct NewsWalk {
+  std::map<std::pair<std::string, std::string>, Headline> all;
+  int requests = 0;
+  bool more = false;
+};
+inline NewsWalk walkNews(const std::string& since, int pages, const std::function<std::pair<std::vector<Headline>, bool>(const std::string&)>& ask) {
+  NewsWalk w;
+  std::string end;
+  while (w.requests < pages) {
+    const auto [got, more] = ask(end);
+    ++w.requests;
+    std::size_t before = w.all.size();
+    std::string oldest = end;
+    for (const auto& h : got) {
+      if (oldest.empty() || h.time < oldest) oldest = h.time;
+      if (h.time > since) w.all.insert({{h.time, h.id}, h});
+    }
+    w.more = more && oldest > since;
+    if (!w.more || w.all.size() == before) break;
+    end = oldest;
+  }
+  return w;
+}
+// A share's headlines (news/<MARKET>/<share>.csv: time,provider,id,headline; the store's, or none) with new ones merged in.
+inline std::string mergeNews(const std::optional<std::string>& old, const std::map<std::pair<std::string, std::string>, Headline>& fresh) {
+  std::map<std::pair<std::string, std::string>, Headline> all = fresh;
+  if (old)
+    for (const auto& r : csv::parse(*old))
+      if (r.size() == 4 && r[0] != "time") all.insert({{r[0], r[2]}, {r[0], r[1], r[2], r[3]}});
+  std::string out = "time,provider,id,headline\n";
+  for (const auto& [k, h] : all) {
+    std::string text = h.text;
+    std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\r'; }, ' ');
+    out += csv::line({h.time, h.provider, h.id, text}) + "\n";
+  }
+  return out;
+}
+// The newest time the store's headlines of a share have ("" none).
+inline std::string newestNews(const std::optional<std::string>& old) {
+  std::string t;
+  if (old)
+    for (const auto& r : csv::parse(*old))
+      if (r.size() == 4 && r[0] != "time") t = std::max(t, r[0]);
+  return t;
+}
+// The shares' headlines of the last `days` days into the store, from every provider this account may read (the free ones:
+// Briefing.com's analyst actions and market columns, Dow Jones' newsletters); a share the store holds: those since.
+inline Result news(const std::string& market, const std::vector<std::string>& tickers, int days, const std::function<void(const std::string&)>& progress = {}) {
+  Pause& p = pause();
+  while (p.on()) p.ack(true), sleepFor(2);
+  p.ack(false);
+  std::atomic<int> got{0}, none{0}, lines{0}, requests{0}, cut{0}, done{0};
+  std::mutex m;
+  std::map<std::string, int> why;
+  std::vector<std::pair<std::string, std::optional<std::string>>> waiting;
+  std::string from, first;
+  const auto keep = [&](bool all) {  // 20 shares a commit; the caller holds m
+    if (waiting.empty() || (!all && waiting.size() < 20)) return;
+    try {
+      store::putAll(waiting, market + " news from IBKR (" + std::to_string(waiting.size()) + " shares)");
+    } catch (const std::exception& e) {
+      why["store: " + std::string(e.what()).substr(0, 60)]++;
+    }
+    waiting.clear();
+  };
+  try {
+    auto ib = Ib::connect(clientId(market) + 8);
+    for (const auto& c : ib->newsProviders()) from += (from.empty() ? "" : "+") + c;
+    if (from.empty()) return {1, market + " news: " + Ib::barsError()};
+    const auto start = std::format("{:%Y-%m-%d %H:%M:%S}.0", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()) - std::chrono::days(days));
+    parallel(tickers.size(), p, [&](std::size_t k) {
+      const Share q = ib->qualify(shareOf(tickers[k], market));
+      std::string name = tickers[k], reason;
+      std::replace(name.begin(), name.end(), ' ', '.');
+      const std::string path = "news/" + market + "/" + name + ".csv";
+      NewsWalk w;
+      const auto old = store::get(path);
+      if (!q.valid()) reason = "not found at IBKR";
+      else {
+        const std::string since = std::max(start, newestNews(old));
+        w = walkNews(since, 60, [&](const std::string& end) {
+          pace();
+          return ib->news(q, from, since, end);
+        });
+        if (w.all.empty()) reason = Ib::barsError().empty() ? "no news" : Ib::barsError().substr(0, 80);
+      }
+      requests += w.requests;
+      std::lock_guard<std::mutex> l(m);
+      if (w.all.empty()) ++none, ++why[reason];
+      else {
+        ++got, lines += int(w.all.size()), cut += w.more;
+        if (first.empty() || w.all.begin()->first.first < first) first = w.all.begin()->first.first;
+        waiting.emplace_back(path, mergeNews(old, w.all));
+        keep(false);
+      }
+      if (progress && ++done % 25 == 0) progress(market + " news: " + std::to_string(done.load()) + " of " + std::to_string(tickers.size()) + " shares");
+    });
+  } catch (const std::exception& e) {
+    std::lock_guard<std::mutex> l(m);
+    keep(true);
+    return {1, market + " news: " + e.what()};
+  }
+  keep(true);
+  std::string w;
+  for (const auto& [k, v] : why) w += (w.empty() ? "" : ", ") + k + "=" + std::to_string(v);
+  return {got > 0 || tickers.empty() ? 0 : 1,
+          market + " news from " + from + ": " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares, " + std::to_string(lines.load()) + " headlines" +
+              (first.empty() ? "" : " from " + first.substr(0, 10)) + ", " + std::to_string(requests.load()) + " requests" +
+              (cut > 0 ? "; older ones left for " + std::to_string(cut) : "") + (none > 0 ? "; none for " + std::to_string(none) : "") + (w.empty() ? "" : " {" + w + "}")};
+}
+
 // --- the IBKR check and the watchdog's ping
 inline const std::map<std::string, std::string>& probes() {
   static const std::map<std::string, std::string> p{{"UK", "VOD"}, {"US", "AAPL"}, {"APAC", "BHP"}, {"EU", "AIR"}, {"INDEX", "EXS1"}};
