@@ -178,20 +178,30 @@ The bridge also collects data for improving the model; it places nothing.
   `ibkr/<MARKET>/daily.csv` in the private store, to check the opens the model learns from. Start it
   by hand with `sudo curl --unix-socket history/bridge.sock -X POST -H "X-Bridge-Key: <key>" -d '{"market":"UK"}' http://bridge/bars` on the runner.
 
-Both need the exchange's real-time data on the account (for the UK: the LSE level 1 subscription,
+- **The index CFDs' 5-minute bars** (`CFD:<symbol>` in `config/intraday-backfill.json`, under INDEX): what the index trade
+  buys and seven others, their whole day, three years, into `svr-net/eod-intraday` (`CFD/<symbol>`): a rule is tested on the
+  prices it would trade at, not on a fund's closes. IBKR's data for them is free, but has to be switched on once (Client
+  Portal, Market Data Subscriptions, Index CFDs); until then its answer may be refused.
+
+The first two need the exchange's real-time data on the account (for the UK: the LSE level 1 subscription,
 a few pounds a month; a paper account shares the live account's subscriptions). Without it the
 auction samples stay empty and the bars are refused.
 
 ## 2h. Before the first live day: settings the model assumes
 
-- **Tiered pricing** (the account's since 18 Dec 2026; fixed before). The backtest charges IBKR's tiered
-  commissions (`--pricing tiered`, set for every market in the scan's workflow, since the pricing is the
-  account's): UK 0.05% an order, at least GBP 1, plus the exchange's (0.0045%, at least GBP 0.10) and
-  clearing (GBP 0.06) fees; the euro area's exchanges 0.05%, at least EUR 1.25, plus about 0.01% of fees;
-  US USD 0.0035 a share, at least USD 0.35, plus USD 0.0005 a share of fees; Oslo, ASX and SGX keep the
-  fixed rates in `tools/venues.txt`. On a GBP 5,000 UK order that is about GBP 2.77 a side, where fixed
-  pricing (the larger of GBP 4 and 0.1%, as the paper account's fills charged it, 8-16 Dec 2026) was
-  GBP 5. The per-trade learning is before costs, so a change of pricing needs no relearning.
+- **The commission plan, as the fills show it.** IBKR has two plans, and the tests count the one it really charges, read
+  from the account's newest fills that tell them apart (`bridge::pricing`, in each market's state as `pricing`; none known:
+  the dearer one). Until 30 December 2026 the tests counted tiered prices, thought to be the account's since 18 December,
+  while every order after it was still charged the fixed ones. A change of plan is counted from its first fill on.
+  | An order | Fixed | Tiered |
+  |---|---|---|
+  | London | 0.1%, at least GBP 4 | 0.05%, at least GBP 1, and about GBP 0.16 of fees |
+  | Amsterdam, Frankfurt | 0.1%, at least EUR 4 | 0.05%, at least EUR 1.25, and about 0.01% of fees |
+  | New York | USD 0.005 a share, at least 1 | USD 0.0035 a share, at least 0.35, and USD 0.0005 a share of fees |
+
+  Oslo, ASX and SGX keep the rates in `tools/venues.txt`. The plan is the account holder's to change, in IBKR's Client Portal.
+- **The index trade's fee** is asked of IBKR with its advance check (a what-if order, nothing placed): twice that and
+  0.02% of spread is a round trip, and the rule is learnt again with it when it is over the 0.04% it counts.
 - **The orders as the backtest trades them:** each buy good only for the bar it goes in, its stop
   a good-till-cancelled stop sell at the Parabolic SAR level, moved each morning; its buy-back coupled
   to the stop (a buy stop over the level the stop sold at); sold at market before the close on its

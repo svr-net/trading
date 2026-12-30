@@ -1899,8 +1899,12 @@ int cmdNear(const std::vector<std::string>& a) {
     const double money = rates.count(CURRENCY.at(market)) ? daily * splitOf(config, market, r, daily, rates, acc.value("paper", false)).share * rates.at(CURRENCY.at(market)) : 0.0;
     return money >= MIN_ORDER ? money : near::kOrder * near::kSlots;
   };
+  // IBKR's commission plan as the account's own fills show it (the bridge's state: bridge::pricing); not known: the dearer, fixed
+  ojson desk = ojson::object();
+  tryOJson(store + "/bridge/cloud/US/state.json", desk);
+  const bool tiered = desk.is_object() && desk.value("pricing", std::string()) == "tiered";
   const auto costs = [&](const std::string& m) {
-    return Costs::read(m, true, m == "UK" ? "tools/eoddata/aim.txt" : "", store + "/spreads/" + m, m == "EU" || m == "APAC" ? "tools/venues.txt" : "");
+    return Costs::read(m, tiered, m == "UK" ? "tools/eoddata/aim.txt" : "", store + "/spreads/" + m, m == "EU" || m == "APAC" ? "tools/venues.txt" : "");
   };
   const ojson setting = config["markets"][market].value("near", ojson());
   const near::Book b = near::evening(market, setting.is_object() ? setting.value("under", std::string()) : "", store, a[3], costs, moneyFor);

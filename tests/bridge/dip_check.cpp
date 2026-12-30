@@ -123,6 +123,20 @@ int main() {
   expect(b.trades.empty() && b.askedOf.size() == 2 && b.askedOf[0].type == "MKT" && b.askedOf[1].type == "STP" && b.askedOf[1].aux == std::floor(b.askedOf[1].aux) && b.askedOf[1].aux > entry * 0.9 &&
              r.second.find("IBKR would take its buy and its stop") != std::string::npos,
          "and whether the buy and its stop would be taken, nothing placed: a stop at " + g(b.askedOf[1].aux));
+  // what IBKR would charge, beside what the rule counts: the rule learnt with it when it is more
+  expect(r.second.find("IBKR did not say what it would charge") != std::string::npos && !kept().contains("costs"), "no fee from IBKR: said, the rule's own costs kept");
+  const double counted = kept()["test"]["after"].get<double>();
+  b.wouldSay["MKT"] = {"taken", {}, 12.5, "USD"};
+  r = trade(b, "2026-12-01", "plan");
+  expect(r.first && r.second.find("a round trip costs 0.12%, 0.12% counted") != std::string::npos && std::abs(kept()["costs"].get<double>() - 0.0012) < 1e-9, "IBKR's fee twice over the price, and the spread: " + r.second);
+  r = trade(b, "2026-12-01", "plan");
+  expect(std::abs(counted - kept()["test"]["after"].get<double>() - 0.0008) < 1e-4, "and the rule learnt again at what IBKR charges, not at the 0.04% it counts");
+  b.wouldSay["MKT"] = {"taken", {}, 1, "USD"};
+  trade(b, "2026-12-01", "plan");
+  r = trade(b, "2026-12-01", "plan");
+  expect(std::abs(kept()["test"]["after"].get<double>() - counted) < 1e-12, "a cheaper fee: the 0.04% counted all the same");
+  b.wouldSay["MKT"] = {"taken", {}, 9, "GBP"};
+  expect(trade(b, "2026-12-01", "plan").second.find("IBKR would charge 9 GBP an order") != std::string::npos, "a fee in another currency: said, not counted");
   b.wouldSay["MKT"] = {"dead", {"the account's risk limits: what it costs in GBP is not known (no price or no exchange rate from IBKR): not bought"}};
   r = trade(b, "2026-12-01", "plan");
   expect(!r.first && b.trades.empty() && r.second.find("would not be taken now") != std::string::npos && kept()["weak"] == 0.1, "a buy that would be refused: said hours before the close, tried again: " + r.second);

@@ -122,6 +122,8 @@ struct NewOrder {
 struct Fate {
   std::string fate;
   std::vector<std::string> messages;
+  double fee = NAN;  // wouldTake's: what IBKR would charge for the order, in feeCurrency (NaN: not said)
+  std::string feeCurrency = {};
 };
 
 class Broker {

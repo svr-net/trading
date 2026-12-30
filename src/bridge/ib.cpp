@@ -102,6 +102,8 @@ struct Live {
   double filled = 0, remaining = 0;
   long long permId = 0;
   std::vector<std::string> log;
+  double fee = NAN;  // a what-if's: what IBKR would charge
+  std::string feeCurrency;
 };
 
 }  // namespace
@@ -302,6 +304,7 @@ struct Ib::Impl : public DefaultEWrapper {
       if (auto l = live(int(orderId), false)) {
         std::lock_guard<std::mutex> g(l->m);
         if (!st.warningText.empty()) l->log.push_back(st.warningText);
+        if (st.commissionAndFees != UNSET_DOUBLE && st.commissionAndFees >= 0) l->fee = st.commissionAndFees, l->feeCurrency = st.commissionAndFeesCurrency;
         if (!deadStatus().count(l->status)) l->status = kWhatIf;
       }
       return;
@@ -648,7 +651,7 @@ std::vector<Bar> Ib::history(const Share& s, const std::string& end, const std::
   auto& m = *impl_;
   const int id = ++m.reqIds;
   auto r = m.req(id);
-  m.send([&](auto& c) { c.reqHistoricalData(id, contractOf(s), end, duration, size, s.secType == "CFD" && show == "TRADES" ? "MIDPOINT" : show, 1, 1, false, TagValueListSPtr()); });
+  m.send([&](auto& c) { c.reqHistoricalData(id, contractOf(s), end, duration, size, s.secType == "CFD" && show == "TRADES" ? "MIDPOINT" : show, s.secType == "CFD" ? 0 : 1, 1, false, TagValueListSPtr()); });  // a CFD: its whole day, it is traded after the close
   const bool ok = r->wait(seconds);
   m.drop(id);
   if (!ok) {
@@ -1034,7 +1037,7 @@ Fate Ib::wouldTake(const Share& s, const NewOrder& n) {
   for (int i = 0; i < 30; ++i) {
     sleep(0.5);
     std::lock_guard<std::mutex> g(l->m);
-    if (l->status == kWhatIf) return {"taken", l->log};
+    if (l->status == kWhatIf) return {"taken", l->log, l->fee, l->feeCurrency};
     if (deadStatus().count(l->status)) return {"dead", l->log};
   }
   std::lock_guard<std::mutex> g(l->m);

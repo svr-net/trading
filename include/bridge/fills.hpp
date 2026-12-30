@@ -106,4 +106,41 @@ inline double lastCharge(const std::string& market, const std::filesystem::path&
   return charge;
 }
 
+// The commission plan IBKR charges the account by, read from the newest filled order whose fee tells its two plans apart:
+// "fixed" (USD 0.005 a share, at least 1; GBP and EUR 0.1%, at least 4) or "tiered" (USD 0.0035 a share, at least 0.35, and
+// its fees; 0.05%, at least GBP 1 or EUR 1.25, and theirs); "" none yet. The evening's tests count what it says, not what
+// the account is thought to be on (18 to 29 December 2026: tiered counted, fixed charged on every order). London's buys
+// carry stamp duty in their fee: only its sales are read.
+inline std::string pricing(const std::filesystem::path& dir = historyDir()) {
+  std::string plan;
+  std::ifstream f(dir / "history.jsonl");
+  for (std::string line; std::getline(f, line);) {
+    const auto r = nlohmann::json::parse(line, nullptr, false);
+    if (!r.is_object() || r.value("kind", "") != "result" || !r.contains("fills") || !r["fills"].is_array()) continue;
+    const std::string market = r.value("market", "");
+    struct Sum {
+      double shares = 0, value = 0, fee = 0;
+    };
+    std::vector<std::pair<std::string, Sum>> orders;  // an order's fills together, in their order
+    for (const auto& x : r["fills"]) {
+      const auto fee = x.value("commission", nlohmann::json()), n = x.value("shares", nlohmann::json()), price = x.value("price", nlohmann::json());
+      const std::string side = x.value("side", "");
+      if (!fee.is_number() || !(fee > 0) || !n.is_number() || !price.is_number() || (market == "UK" && side != "SLD")) continue;
+      const std::string of = x.value("ref", "") + " " + side + " " + x.value("ticker", "");
+      if (orders.empty() || orders.back().first != of) orders.push_back({of, {}});
+      Sum& s = orders.back().second;
+      s.shares += n.get<double>(), s.value += n.get<double>() * price.get<double>() / (market == "UK" ? 100 : 1), s.fee += fee.get<double>();
+    }
+    for (const auto& [of, s] : orders) {
+      double fixed = 0, tiered = 0;
+      if (market == "US") fixed = std::max(1.0, 0.005 * s.shares), tiered = std::max(0.35, 0.0035 * s.shares) + 0.0005 * s.shares;
+      else if (market == "UK") fixed = std::max(4.0, 0.001 * s.value), tiered = std::max(1.0, 0.0005 * s.value) + std::max(0.10, 0.000045 * s.value) + 0.06;
+      else if (market == "EU") fixed = std::max(4.0, 0.001 * s.value), tiered = std::max(1.25, 0.0005 * s.value) + 0.0001 * s.value;
+      else continue;
+      if (fixed > 1.2 * tiered) plan = s.fee * s.fee > fixed * tiered ? "fixed" : "tiered";  // the nearer of the two, as a ratio
+    }
+  }
+  return plan;
+}
+
 }  // namespace bridge

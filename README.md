@@ -89,7 +89,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **The world fund (`fund/`, `include/bridge/fund.hpp`):** a quarter of the account in one fund of the developed world's
   shares, held past Friday: the market's return beside the index trade. Its rules are in Conforma, asked by the bridge and
   by their replay alike ([docs/ibkr.md](docs/ibkr.md), 2e3).
-- **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
+- **Backtest:** walk-forward, after IBKR's costs (the commission plan the account's fills show, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the
   learner's grid sums are one fused, branch-free sweep. In the replay's 5-minute checks the learners are virtual

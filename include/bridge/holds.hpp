@@ -96,6 +96,11 @@ inline std::string tickerOf(const Share& s, const std::string& market) {
 // The share of an order's ticker (EXCHANGE:SYMBOL, or the market's venue); invalid for an exchange not traded.
 inline Share shareOf(const std::string& ticker, const std::string& market) {
   const auto k = ticker.find(':');
+  if (ticker.starts_with("CFD:")) {  // an index CFD, by its symbol alone (IBKR knows its currency)
+    Share s{0, ticker.substr(k + 1), "SMART", "", ""};
+    s.secType = "CFD";
+    return s;
+  }
   if (k != std::string::npos) {
     const auto it = exchangeVenue().find(ticker.substr(0, k));
     if (it == exchangeVenue().end()) return {};
