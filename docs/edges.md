@@ -45,6 +45,20 @@ It is this effect, and the engine's only trade with evidence behind it: +0.45% a
 years before. With one CFD (some 42% of the account) that is +3.9% a year, worst fall 7.4%. Buying only when the VIX is high, which
 helps the plain S&P rule in both halves (+0.13% and +0.17% a trade against nothing when calm), took this one from +3.9% to +1.3%. It is left as it is.
 
+On the contract's own prices (IBKR's 5-minute bars of the Nasdaq-100 CFD, December 2023 to December 2026, nights included, the stop
+checked on every bar), the same 36 trades made what they made on the fund's closes, so the backtest's prices can be had:
+
+| Bought | A trade after costs |
+|---|---|
+| 16:20 New York, as the bridge does | +0.37% (the fund's closes: +0.37%) |
+| the same, 0.02% worse each way | +0.33% |
+| 18:05 | +0.31% |
+| 3:00 the next morning | +0.07% |
+| 9:35 the next morning | +0.01% |
+
+It pays for the first night, so an order missed after the close is not worth making good the next day. By year: +6.3% in all in 2024, -3.5% in 2025,
++9.4% in 2026. Too few trades to prove the edge by themselves (t 1.1).
+
 ## The rest of the money
 
 The index trade holds something on about one session in six, so most of the account is cash most of the time. A plain world fund beside it, since 2019
