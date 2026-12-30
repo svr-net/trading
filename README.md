@@ -163,6 +163,12 @@ Its parts run apart, so a change or a failure in one leaves the others working:
   `.github/workflows/ibkr-request.yml`) left in svr-net/eod `bridge/requests/`; the gateway run takes them within a
   minute, or one is started for them, and their answers are kept in `bridge/requests-done/`.
 
+## The week's rules (`week/`)
+
+Shares held for a week at most, in [Conforma](https://github.com/svr-net/conforma): the rules, and a replay of them over the
+stored prices that says in which market they may have money (today: none). Nothing runs them on the account.
+See [docs/week.md](docs/week.md).
+
 ## The trading desk (`web/`)
 
 The page is the trading desk alone (`web/index.html`): the IBKR account, each market's session and day, the next
