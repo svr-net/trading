@@ -567,7 +567,7 @@ async function refreshTrades(m) {
     if (!changed(`trades-${m}`, s)) { renderConn(); return; }
     const was = state.trades[m]?.checks?.last;
     if (s?.sessions) state.sessions[m] = s.sessions;  // the calendar's, fresh whatever day the read is
-    state.trades[m] = s && s.date === marketDay(m) ? s : { shares: [], error: s ? `Nothing read for today yet (last: ${s.date}).` : 'Nothing read for this market yet.' };
+    state.trades[m] = s && s.date === marketDay(m) ? s : { buys: s?.buys, charge: s?.charge, shares: [], error: s ? `Nothing read for today yet (last: ${s.date}).` : 'Nothing read for this market yet.' };
     const ck = state.trades[m].checks;
     if (was && ck?.last && ck.last > was && (ck.acted || ck.ok === false)) log(`${new Date(ck.last).toLocaleString('en-GB')} · 5-minute check ${m}: ${ck.ok === false ? 'FAILED' : ck.acted || 'OK'} (${ck.count} today)`, ck.ok !== false);
   } catch (e) { state.trades[m] = { error: e.message, shares: [] }; }
