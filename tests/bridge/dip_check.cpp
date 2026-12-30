@@ -177,6 +177,25 @@ int main() {
   r = trade(f, "2026-12-09", "guard", true, "f.json");
   expect(r.first && kept("f.json")["trades"].back()["why"] == "stop" && !kept("f.json").contains("held") && f.positions().empty(), "its stop sold it: kept with its price: " + r.second);
 
+  // a buy that fills as it is being cancelled is held, with its stop; a sale IBKR takes and does not fill gets no stop beside it
+  struct Slow : Market {
+    std::string lazy;  // orders at market on this side wait
+    int place(const Share& s, const NewOrder& o) override { return o.type == "MKT" && o.action == lazy ? FakeBroker::place(s, o) : Market::place(s, o); }
+    void cancel(int id) override {
+      for (auto& t : trades)
+        if (t->id == id && t->order.action == "BUY" && t->status == "Submitted") return fill(t.get(), 1, 25000);
+      FakeBroker::cancel(id);
+    }
+  } w;
+  w.priceOf["IBUST100"] = entry, w.lazy = "BUY";
+  w.daily = history("2026-12-01", 900, 0);
+  r = trade(w, "2026-12-01", "close", true, "w.json");
+  expect(w.positions().size() == 1 && w.live("STP").size() == 1, "a buy filled as it was being cancelled: held, with its stop: " + r.second);
+  w.lazy = "SELL", w.daily.clear();
+  r = trade(w, "2026-12-04", "close", true, "w.json");
+  const auto g4 = trade(w, "2026-12-04", "guard", true, "w.json");
+  expect(!g4.first && g4.second.find("NOT SOLD yet") != std::string::npos && w.live("STP").empty() && w.live("MKT").size() == 1, "its sale waiting: said, no stop beside it: " + g4.second);
+
   // its steps, New York's times
   std::string times;
   auto s = walk("2026-12-08", true, times);

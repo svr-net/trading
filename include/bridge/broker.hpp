@@ -6,6 +6,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -71,10 +72,11 @@ struct Ticks {
   }
 };
 
-// A holding in the account's portfolio: its share, shares, IBKR's price, unrealised profit and average cost.
+// A holding in the account's portfolio: its share, shares, IBKR's price, unrealised profit, average cost and its value
+// in its own currency (0: not given).
 struct Holding {
   Share share;
-  double qty = 0, marketPrice = 0, unrealizedPnl = 0, avgCost = 0;
+  double qty = 0, marketPrice = 0, unrealizedPnl = 0, avgCost = 0, value = 0;
 };
 
 // A new order to place (the fields an order step sets; zero or empty: not set).
@@ -137,6 +139,10 @@ class Broker {
   virtual std::vector<Position> positions() = 0;
   // The account's portfolio (IBKR's prices and unrealised profit).
   virtual std::vector<Holding> portfolio() = 0;
+  // The account's values from the last portfolio() read (IBKR's keys, "NetLiquidation:GBP"), and the accounts the
+  // connection trades (their ids).
+  virtual std::map<std::string, std::string> accountValues() const { return {}; }
+  virtual std::vector<std::string> accounts() const { return {}; }
   // The open orders of every client of the account.
   virtual std::vector<Ord> openOrders() = 0;
   // The completed orders of the day (empty when IBKR does not answer in time).
@@ -170,5 +176,42 @@ class Broker {
   }
   virtual void sleep(double seconds) = 0;
 };
+
+// --- a sale never beyond what is held: IBKR takes a cancel as a request, and the order can still fill until it is gone
+
+// The orders cancelled, and IBKR asked until it lists none of them (10 seconds at most). False: one can still fill.
+inline bool cancelled(Broker& ib, const std::vector<Ord>& orders) {
+  if (orders.empty()) return true;
+  for (const Ord& o : orders) ib.cancel(o.orderId);
+  for (int k = 0; k < 20; ++k) {
+    ib.sleep(0.5);
+    bool gone = true;
+    for (const Ord& now : ib.openOrders())
+      for (const Ord& o : orders)
+        if ((o.permId != 0 ? now.permId == o.permId : now.orderId == o.orderId) && !now.dead() && now.status != "Filled") gone = false;
+    if (gone) return true;
+  }
+  return false;
+}
+// What IBKR holds of the contract now (negative: short).
+inline double heldNow(Broker& ib, int conId) {
+  double n = 0;
+  for (const Position& p : ib.positions())
+    if (p.share.conId == conId) n += p.qty;
+  return n;
+}
+// A position freed of its working orders: what is left of it to sell (0 or less: one of them sold it meanwhile). None:
+// an order is not cancelled yet and can still sell it, so nothing may be sold beside it.
+inline std::optional<double> freed(Broker& ib, const std::vector<Ord>& orders, int conId) {
+  if (!cancelled(ib, orders)) return {};
+  if (!orders.empty()) ib.sleep(1);  // a fill on its way as the order went
+  return heldNow(ib, conId);
+}
+// Where an order ends: filled, dead, or live when neither within the seconds (IBKR says "working" before it fills).
+inline Fate settled(Broker& ib, int orderId, int seconds) {
+  Fate f = ib.fate(orderId, 20);
+  for (int k = 0; k < seconds && f.fate == "live"; ++k) ib.sleep(0.5), f = ib.fate(orderId, 1);
+  return f;
+}
 
 }  // namespace bridge

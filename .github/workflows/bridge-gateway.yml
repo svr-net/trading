@@ -122,8 +122,10 @@ jobs:
           [ -d eodgit/eod-intraday.git ] && [ "$(du -sm eodgit/eod-intraday.git | cut -f1)" -gt 4000 ] && { echo "the 5-minute store's clone grew past 4 GB: cloned afresh"; sudo rm -rf eodgit/eod-intraday.git; }
           sudo chown -R 1000:1000 eodgit  # the bridge's user writes the clone
           echo "the store's clone: $([ -d eodgit/eod.git ] && echo "restored ($(du -sh eodgit | cut -f1)), fetched for what is new" || echo "none kept: cloned at the bridge's first read")"
-          # the buying switch in place before the bridge starts: it buys nothing until it has read it
+          # the buying switch and the risk limits in place before the bridge starts: it buys nothing until it has read the
+          # switch, and holds to its own limits (the same numbers) until it has these
           curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/buys.json -o history/buys.json || true
+          curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/risk.json -o history/risk.json || rm -f history/risk.json
           docker run -d --name ibkr -e TWS_USERID -e TWS_PASSWORD -e TRADING_MODE=paper -e BRIDGE_KEY="$key" -e EOD_TOKEN \
             -e AUTO_MARKETS="$AUTO" -e TZ=Europe/London -e BARS_GAP="${BARS_GAP:-2.5}" -e BARS_PARALLEL="${BARS_PARALLEL:-4}" \
             -v "$PWD/history:/data/history" -v "$PWD/eodgit:/data/eodgit" -e EOD_CLONE=/data/eodgit/eod.git \
@@ -193,8 +195,9 @@ jobs:
             jq -n --arg m "$since" --argjson n "${mins:-0}" --arg at "$(date -u +%FT%TZ)" '{at: $at, since: $m, minutes: $n}' > usage.json && put bridge/cloud/usage.json usage.json
           }
           now() { date -u +%FT%TZ; }
-          # the automatic buying's switch (config/buys.json) beside the history, where the bridge reads it
-          buys() { curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/buys.json -o buys.json 2>/dev/null && sudo install -m 644 -o 1000 -g 1000 buys.json history/buys.json; }
+          # the automatic buying's switch and the account's risk limits (config/buys.json, config/risk.json) beside the
+          # history, where the bridge reads them
+          buys() { for f in buys risk; do curl -fsS --max-time 30 https://raw.githubusercontent.com/${{ github.repository }}/main/config/$f.json -o $f.json 2>/dev/null && sudo install -m 644 -o 1000 -g 1000 $f.json history/$f.json; done; }
           # The bridge's own updates: a newer image (main's latest) has its bridge swapped into the running container once
           # no step is running, and only the bridge restarts (in seconds): IB Gateway stays logged in, the orders at IBKR
           # and the day's steps done are kept (the bridge's history), so a change reaches the day within minutes

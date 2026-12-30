@@ -25,6 +25,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -186,31 +187,45 @@ inline std::string entryEndUtc(const std::string& market, const std::string& tic
 
 inline std::string said(const std::vector<std::string>& msgs) {
   if (msgs.empty()) return "";
-  std::string s = " [IBKR: ";
+  std::string s = msgs[0].starts_with("risk limits") ? " [" : " [IBKR: ";
   for (std::size_t i = 0; i < msgs.size(); ++i) s += (i ? " | " : "") + msgs[i];
   return s + "]";
 }
 
-// The named shares' whole positions sold at the next price, in any market: each share's working orders cancelled,
-// then a day market sell on its primary exchange (an exchange that is shut holds it for its next open). For positions
-// no book manages (1 Dec: APAC and US shares from before the same-day books, held with borrowed AUD and SGD).
-inline std::vector<std::string> flatten(Broker& ib, const std::vector<std::string>& symbols, const std::string& today) {
+// The named shares' whole positions closed at the next price, in any market: each contract's working orders cancelled and
+// gone, then what is left of it sold (one sold short bought back) by a day market order on its primary exchange (an
+// exchange that is shut holds it for its next open). For positions no book manages (1 Dec: APAC and US shares from before
+// the same-day books, held with borrowed AUD and SGD). A symbol held on two exchanges is closed by its contract id alone.
+inline std::vector<std::string> flatten(Broker& ib, const std::vector<std::string>& names, const std::string& today) {
   std::vector<std::string> out;
-  std::map<std::string, Position> held;
-  for (const auto& p : ib.positions())
-    if (p.qty > 0) held[p.share.symbol] = p;
-  for (const auto& sym : symbols) {
-    const auto it = held.find(sym);
-    if (it == held.end()) {
-      out.push_back(sym + ": not held");
+  const auto all = ib.positions();
+  for (const auto& name : names) {
+    std::vector<Position> its;
+    for (const auto& p : all)
+      if (p.qty != 0 && (p.share.symbol == name || std::to_string(p.share.conId) == name)) its.push_back(p);
+    if (its.size() != 1) {
+      std::string ids;
+      for (const auto& p : its) ids += (ids.empty() ? "" : ", ") + std::to_string(p.share.conId) + " (" + p.share.currency + ")";
+      out.push_back(name + (its.empty() ? ": not held" : ": held under more than one contract, " + ids + ": NOT SOLD, name the one to close by its id"));
       continue;
     }
+    const Position& p = its[0];
+    std::vector<Ord> working;
     for (const auto& o : ib.openOrders())
-      if (o.share.symbol == sym && !o.dead()) ib.cancel(o.orderId);
-    const Share c = ib.exitShare(it->second.share);
-    const int id = ib.place(c.valid() ? c : it->second.share, NewOrder::of("SELL", "MKT", it->second.qty, 0, 0, "ofm-FLAT-" + today, "DAY"));
-    const Fate f = ib.fate(id, 15);
-    out.push_back(sym + ": sell " + g(it->second.qty) + " at the next price: " + f.fate + said(f.messages));
+      if (o.share.conId == p.share.conId && !o.dead()) working.push_back(o);
+    const auto left = freed(ib, working, p.share.conId);
+    if (!left) {
+      out.push_back(name + ": its working orders not cancelled in 10 seconds, one can still fill: NOT SOLD, ask again");
+      continue;
+    }
+    if (*left == 0) {
+      out.push_back(name + ": closed by its own order as that was being cancelled");
+      continue;
+    }
+    const Share c = ib.exitShare(p.share);
+    const std::string side = *left > 0 ? "SELL" : "BUY";
+    const Fate f = settled(ib, ib.place(c.valid() ? c : p.share, NewOrder::of(side, "MKT", std::fabs(*left), 0, 0, "ofm-FLAT-" + today, "DAY")), 10);
+    out.push_back(name + (side == "SELL" ? ": sell " : ": buy back ") + g(std::fabs(*left)) + " at the next price: " + f.fate + said(f.messages));
   }
   return out;
 }
@@ -220,19 +235,25 @@ inline std::vector<std::string> flatten(Broker& ib, const std::vector<std::strin
 // refused (IBKR 387: Xetra 11 and 14 Dec, LSE 11 and 15-16 Dec, NYSE 15 Dec), the shares then sold at market; through
 // IBKR's smart routing (#425) they were taken but never filled (LSE: DOCS 17 Dec, DOCS and BYIT 18 Dec), the shares
 // held over the night with no stop.
-inline std::pair<bool, std::string> sellOut(Broker& ib, const Share& share, double qty, const std::string& ref, bool atClose) {
+// `waiting`: taken by IBKR but not filled in 10 seconds: not sold until it fills (Holds::saleOver).
+struct Sale {
+  bool ok = false;
+  std::string said;
+  bool waiting = false;
+};
+inline Sale sellOut(Broker& ib, const Share& share, double qty, const std::string& ref, bool atClose) {
   const Share c = ib.exitShare(share);
   if (!c.valid()) return {false, share.symbol + ": not found at IBKR, NOT SOLD"};
   const std::string kind = atClose ? "at market before the close" : "at market";
-  const Fate f = ib.fate(ib.place(c, NewOrder::of("SELL", "MKT", qty, 0, 0, ref, "DAY")), 20);
+  const Fate f = settled(ib, ib.place(c, NewOrder::of("SELL", "MKT", qty, 0, 0, ref, "DAY")), 10);
   const std::string s1 = said(f.messages);
-  if (f.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " " + kind + ": " + f.fate + s1};
+  if (f.fate != "dead") return {true, c.symbol + ": sell " + g(qty) + " " + kind + ": " + f.fate + s1, f.fate == "live"};
   const double lim = ib.floorPrice(c);
   if (std::isnan(lim)) return {false, c.symbol + ": sell " + kind + " did not survive" + s1 + "; no price for a limit: NOT SOLD"};
-  const Fate f2 = ib.fate(ib.place(c, NewOrder::of("SELL", "LMT", qty, lim, 0, ref, "DAY")), 20);
+  const Fate f2 = settled(ib, ib.place(c, NewOrder::of("SELL", "LMT", qty, lim, 0, ref, "DAY")), 10);
   const std::string s2 = said(f2.messages);
   if (f2.fate == "dead") return {false, c.symbol + ": sell " + kind + " did not survive" + s1 + "; limit at the 20-day low did not survive either" + s2 + ": NOT SOLD"};
-  return {true, c.symbol + ": sell " + kind + " did not survive" + s1 + "; limit at the 20-day low instead: " + f2.fate + s2};
+  return {true, c.symbol + ": sell " + kind + " did not survive" + s1 + "; limit at the 20-day low instead: " + f2.fate + s2, f2.fate == "live"};
 }
 
 // IBKR's yyyymmdd-hh:mm:ss (UTC).
@@ -272,7 +293,7 @@ class Holds {
     adopt(action_ == "record");
     if (action_ == "protect" && book.is_object()) takeMoney(book), refreshTables(book), rankedFrom(book);
     if (action_ == "protect") protect();
-    if (action_ == "record") record();
+    if (action_ == "record") record(), guard(true);
     if (action_ == "near") nearClose(book);
     if (action_ == "liquidate") liquidate();
     // a same-day book (its orders held one day): what the book still holds from an earlier day is sold at the open
@@ -290,6 +311,8 @@ class Holds {
   }
 
   const std::vector<std::string>& lines() const { return lines_; }
+  // A sale refused or still waiting, or a position that could not be given its stop: the step is not done.
+  bool failed() const { return failed_; }
 
   // The engine's 5-minute rescan (the bridge runs ofm_strategy --rescan): each candidate's bars so far today, in the
   // engine's prices, by its ticker in; its orders file out (null: no answer).
@@ -328,16 +351,27 @@ class Holds {
   ojson st_;
   std::vector<std::string> lines_;
   std::map<std::string, Position> held_;  // IBKR's positions, the other books' shares left out
+  bool failed_ = false;
+  std::set<std::string> soldNow_;  // sales sent in this run
   int dataDelay_ = -1;
   Rescan rescan_;
   Universe universe_;
   LeadMoves leadMoves_;
   std::vector<std::string> ranked_;  // the newest scan's candidates by their rank (discovered first)
 
+  // The contract the book has for the symbol: its position's, else its buy's of today, else its plan's (0: none).
+  long long contractOf(const std::string& sym) {
+    for (const char* k : {"positions", "pending", "plans"})
+      if (const ojson x = asMap(map(k).value(sym, ojson())); has(x, "conId") && num(x, "conId") != 0) return (long long)num(x, "conId");
+    return 0;
+  }
+  // The shares IBKR holds, by symbol. Two companies can share one (a listing in New York and one in Sydney): of a symbol
+  // the book knows, its own contract alone.
   void readHeld() {
     held_.clear();
     for (const auto& p : ib_.positions()) {
-      if (p.qty > 0) held_[p.share.symbol] = p;
+      const long long own = contractOf(p.share.symbol);
+      if (p.qty > 0 && p.share.secType != "CFD" && (own == 0 || p.share.conId == 0 || own == p.share.conId)) held_[p.share.symbol] = p;
     }
   }
   ojson& map(const std::string& k) { return st_[k]; }
@@ -355,14 +389,43 @@ class Holds {
     return r;
   }
 
-  std::vector<Ord> stopsOf(const std::string& sym) {
+  // The share's own orders working at IBKR (its contract's, when the book knows it) that `mine` picks.
+  std::vector<Ord> workingOf(const std::string& sym, const std::function<bool(const Ord&)>& mine) {
+    const long long own = contractOf(sym);
     std::vector<Ord> r;
     for (const auto& t : ib_.openOrders())
-      if (t.share.symbol == sym && t.ref.rfind(stopRef_, 0) == 0 && !t.dead()) r.push_back(t);
+      if (t.share.symbol == sym && (own == 0 || t.share.conId == 0 || t.share.conId == own) && !t.dead() && mine(t)) r.push_back(t);
     return r;
   }
-  void cancelStops(const std::string& sym) {
-    for (const auto& t : stopsOf(sym)) ib_.cancel(t.orderId);
+  bool isSale(const Ord& t) const { return t.ref == ref_ + "-exit" || t.ref == ref_ + "-close" || t.ref == stopRef_ + "X-" + today_; }
+  std::vector<Ord> stopsOf(const std::string& sym) {
+    return workingOf(sym, [&](const Ord& t) { return t.ref.rfind(stopRef_, 0) == 0 && !isSale(t); });
+  }
+  // A position sold: its take-profit, stop and any earlier sale cancelled and gone first, then what is left of it. One of
+  // them can fill as it is being cancelled; sold again, the account would be short.
+  Sale sell(const std::string& sym, const Share& share, double qty, const std::string& ref, bool atClose) {
+    const auto left = freed(ib_, workingOf(sym, [&](const Ord& t) { return t.action == "SELL" && (t.ref.rfind(stopRef_, 0) == 0 || isSale(t)); }), share.conId);
+    Sale r;
+    if (!left) r = {false, sym + ": its stop and take-profit not cancelled in 10 seconds, one can still sell it: NOT SOLD"};
+    else if (*left <= 0) return {true, sym + ": sold by its own stop or take-profit as they were being cancelled"};
+    else r = sellOut(ib_, share, std::min(qty, *left), ref, atClose);
+    if (r.ok) soldNow_.insert(sym);
+    failed_ = failed_ || !r.ok || (r.waiting && atClose);
+    return r;
+  }
+  // A position sent to be sold today: whether that is over without selling it all (IBKR cancelled the sale, or the session
+  // ended). Its marks are taken off then: the book's again, its stop placed again (guard).
+  bool saleOver(const std::string& sym, ojson& pos) {
+    if (soldNow_.count(sym)) return false;
+    const auto sales = workingOf(sym, [&](const Ord& t) { return isSale(t) && t.status != "Filled"; });
+    if (heldNow(ib_, held_[sym].share.conId) <= 0) return false;
+    if (!sales.empty()) {
+      if (sales[0].type == "MKT") lines_.push_back(sym + ": NOT SOLD yet, its sale at market still waiting at IBKR"), failed_ = true;
+      return false;
+    }
+    if (str(pos, "exiting") == today_ || str(pos, "selling") == today_) lines_.push_back(sym + ": NOT SOLD, its sale ended without a fill: the book's again"), failed_ = true;
+    pos.erase("exiting"), pos.erase("offered"), pos.erase("selling");
+    return true;
   }
   // A position from its plan (kept at the placing): the price paid, its days, exit level and bracket.
   ojson position(long long conId, double q, double entry, const ojson& plan) const {
@@ -467,10 +530,9 @@ class Holds {
       }
       const Position& h = held_[sym];
       const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : h.qty, h.qty);
-      cancelStops(sym);
-      const auto [ok, msg] = sellOut(ib_, h.share, qty, ref_ + "-exit", false);
-      if (ok) pos["exiting"] = today_;
-      lines_.push_back(sym + ": held since " + str(pos, "since") + " (an earlier strategy's), sold now: " + msg);
+      const Sale sale = sell(sym, h.share, qty, ref_ + "-exit", false);
+      if (sale.ok) pos["exiting"] = today_;
+      lines_.push_back(sym + ": held since " + str(pos, "since") + " (an earlier strategy's), sold now: " + sale.said);
     }
   }
 
@@ -783,6 +845,7 @@ class Holds {
         return;
       }
       map("plans").erase(c.symbol);
+      if (!f.messages.empty() && f.messages[0].starts_with("risk limits")) return;  // the account's, not the share's
     }
     say("none of " + std::to_string(priced) + " shares expected to pay its costs: nothing bought");
   }
@@ -805,7 +868,7 @@ class Holds {
   // Only shares with bars today are asked about, and nothing changes when the rescan does not answer.
   // The market's money left for a new buy (no margin): its budget (the scan's share of the account, never more than
   // the account's own) less what its own book holds (its positions, today's buys once filled; none being sold today:
-  // the sale pays for the day's buys) and its buys working ask. No budget known: no limit here. Another market's
+  // the sale pays for the day's buys) and its buys working ask. No budget known: no limit here (the account's are: risk.hpp). Another market's
   // position takes none of it (21 Dec: every position at IBKR counted, the UK's DOCS left Europe and INDEX no money).
   double moneyLeft() {
     if (!st_.contains("money") || !st_["money"].is_number()) return INFINITY;
@@ -946,11 +1009,10 @@ class Holds {
       ojson& pos = map(cd.where)[cd.sym];
       const auto ch = chosen.find(tk);
       if (ch == chosen.end()) {
-        cancelStops(cd.sym);
         const double qty = cd.where == "positions" && has(pos, "qty") ? std::min(num(pos, "qty"), held_[cd.sym].qty) : held_[cd.sym].qty;
-        const auto [ok, msg] = sellOut(ib_, held_[cd.sym].share, qty, stopRef_ + "X-" + today_, false);
-        if (ok) pos["exiting"] = today_;
-        lines_.push_back(cd.sym + ": the rescan no longer holds it: sold: " + msg);
+        const Sale sale = sell(cd.sym, held_[cd.sym].share, qty, stopRef_ + "X-" + today_, false);
+        if (sale.ok) pos["exiting"] = today_;
+        lines_.push_back(cd.sym + ": the rescan no longer holds it: sold: " + sale.said);
         continue;
       }
       const Share cx = ib_.exitShare(cd.share);
@@ -1027,7 +1089,12 @@ class Holds {
       const auto w = working.find(c.sym);
       if (w != working.end()) {
         if (std::fabs(w->second.limit - lim) < t.at(lim) / 2 || w->second.filled > 0) continue;  // working at it already
-        ib_.cancel(w->second.orderId);  // its limit moved: placed again at the new one (its slot kept)
+        // its limit moved: placed again at the new one (its slot kept), once the old one is gone unfilled
+        const auto oldQty = freed(ib_, {w->second}, c.share.conId);
+        if (!oldQty || *oldQty > 0) {
+          lines_.push_back(c.sym + (oldQty ? ": bought at " : ": its buy not cancelled in 10 seconds, kept at ") + g(w->second.limit) + (oldQty ? " as the rescan was moving its limit" : ""));
+          continue;
+        }
       } else if (free <= 0) {
         continue;
       } else {
@@ -1066,14 +1133,17 @@ class Holds {
   // The 5-minute protection of the positions held over the night under their bracket (days > 1): each keeps its
   // take-profit and its stop working at IBKR, good till cancelled, one cancelling the other. A position whose take-profit
   // or stop is no longer working (cancelled, expired, refused) has what is left cancelled and both placed again at its
-  // levels, for the quantity held. Not on its last session after the close's sale.
-  void guard() {
+  // levels, for the quantity held. One being sold today is left to its sale while that works. `night`: the close is over
+  // or its sale failed: a day's trade still held too, its stop good till cancelled.
+  void guard(bool night = false) {
     for (const auto& sym : keys(map("positions"))) {
       if (!held_.count(sym)) continue;
-      ojson pos = asMap(map("positions").value(sym, ojson()));
+      ojson& kept = map("positions")[sym];
+      if (!kept.is_object()) kept = ojson::object();
+      if ((str(kept, "offered") == today_ || str(kept, "exiting") == today_) && !saleOver(sym, kept)) continue;
+      ojson pos = kept;
       const Position& p = held_[sym];
       const long long days = has(pos, "days") ? (long long)num(pos, "days") : 0;
-      if (str(pos, "offered") == today_ || str(pos, "exiting") == today_) continue;
       double tk = has(pos, "bracketTake") ? num(pos, "bracketTake") : 0, sl = has(pos, "bracketStop") ? num(pos, "bracketStop") : 0;
       std::string added;
       if (!(sl > 0)) {  // no stop: one now, never a position without (8 Dec: MOON, a day's trade without one, -17% in an hour)
@@ -1088,9 +1158,9 @@ class Holds {
         added = " (it had no stop: one " + g(100 * pct) + "% under " + (sl < entry * (1 - pct) - 1e-9 ? "the price now" : "the price paid") + ")";
       }
       if (tk <= 0 && sl <= 0) continue;
-      const bool boughtToday = str(pos, "since") == today_;
-      if (days <= 1 && boughtToday && added.empty()) continue;  // a day's trade on its day: its bracket is the buy's children
-      const double qty = std::min(has(pos, "qty") ? num(pos, "qty") : p.qty, p.qty);
+      const bool dayOnly = days <= 1 && str(pos, "since") == today_ && !night;
+      if (dayOnly && added.empty()) continue;  // a day's trade on its day: its bracket is the buy's children
+      double qty = std::min(has(pos, "qty") ? num(pos, "qty") : p.qty, p.qty);
       if (qty <= 0) continue;
       bool hasTake = tk <= 0, hasStop = sl <= 0;
       for (const auto& o : stopsOf(sym)) {
@@ -1101,16 +1171,20 @@ class Holds {
       if (hasTake && hasStop && added.empty()) continue;
       // still held now (IBKR asked again): a stop that filled since the positions were read leaves nothing to protect,
       // and a new stop on it would sell a second time, short (the replay found it: BAMNB, 21 Nov 2025)
-      bool still = false;
-      for (const auto& q : ib_.positions()) still = still || (q.share.symbol == sym && q.qty > 0);
-      if (!still) continue;
-      cancelStops(sym);
-      const std::string tif = days <= 1 && boughtToday ? "DAY" : "GTC";
+      if (heldNow(ib_, p.share.conId) <= 0) continue;
       const Share c = ib_.exitShare(p.share);
       if (!c.valid()) {
-        lines_.push_back(sym + ": its bracket is not working and IBKR does not find the share: NOT PROTECTED");
+        lines_.push_back(sym + ": its bracket is not working and IBKR does not find the share: NOT PROTECTED"), failed_ = true;
         continue;
       }
+      const auto left = freed(ib_, stopsOf(sym), p.share.conId);
+      if (!left) {
+        lines_.push_back(sym + ": what is left of its bracket not cancelled in 10 seconds: NOT PROTECTED until the next check"), failed_ = true;
+        continue;
+      }
+      if (*left <= 0) continue;
+      qty = std::min(qty, *left);
+      const std::string tif = dayOnly ? "DAY" : "GTC";
       const Ticks t = ib_.ticks(c);
       const std::string group = stopRef_ + "G-" + sym + "-" + today_;
       std::string what;
@@ -1146,7 +1220,7 @@ class Holds {
     const double pct = st_.contains("stopPct") && st_["stopPct"].is_number() ? st_["stopPct"].get<double>() : kStopPct;
     for (const auto& sym : order) {
       const auto& v = got[sym];
-      const double qty = v[0] - v[2];
+      double qty = v[0] - v[2];
       if (v[0] <= 0 || qty <= 1e-9) continue;
       double takeAt = 0;
       bool hasStop = false;
@@ -1155,7 +1229,7 @@ class Holds {
         if (o.type == "STP" || o.type == "TRAIL") hasStop = true;
         if (o.type == "LMT") takeAt = o.limit;
       }
-      if (hasStop) continue;
+      if (hasStop || !workingOf(sym, [&](const Ord& t) { return isSale(t); }).empty()) continue;  // protected, or being sold
       const ojson plan = asMap(map("plans").value(sym, ojson()));
       if (has(plan, "bracketTake") && num(plan, "bracketTake") > 0) takeAt = num(plan, "bracketTake");
       const double entry = v[1] / v[0];
@@ -1169,7 +1243,13 @@ class Holds {
       const Ticks t = ib_.ticks(where);
       const long long days = has(plan, "days") ? (long long)num(plan, "days") : 1;
       const std::string tif = days > 1 ? "GTC" : "DAY", group = stopRef_ + "G-" + sym + "-" + today_;
-      cancelStops(sym);
+      const auto left = freed(ib_, stopsOf(sym), shares[sym].conId);
+      if (!left) {
+        lines_.push_back(sym + ": bought today without a stop, its take-profit not cancelled in 10 seconds: NOT PROTECTED until the next check"), failed_ = true;
+        continue;
+      }
+      if (*left <= 0) continue;
+      qty = std::min(qty, *left);
       std::string what;
       if (takeAt > 0) {
         ib_.place(where, NewOrder::of("SELL", "LMT", qty, roundTo(takeAt, t.at(takeAt), "up"), 0, stopRef_ + "T-" + today_, tif).oca(group));
@@ -1235,8 +1315,8 @@ class Holds {
     const double lk = leadShift(book);
     for (const auto& sym : keys(map("positions"))) {
       if (held_.count(sym)) continue;
-      map("positions").erase(sym);
       const auto left = stopsOf(sym);  // its bracket's (or an earlier strategy's) orders still working: cancelled
+      map("positions").erase(sym);
       for (const auto& t : left) ib_.cancel(t.orderId);
       lines_.push_back(sym + ": sold (no longer held)" + (left.empty() ? "" : "; its " + std::to_string(left.size()) + " working order(s) cancelled"));
     }
@@ -1439,6 +1519,11 @@ class Holds {
     protect();
     const bool weekOver = calendar::weekLast(market_, today_) == today_;
     bool unsold = false;
+    std::vector<Ord> buys;
+    for (const auto& t : ib_.openOrders())
+      if (t.ref == ref_ && t.action == "BUY" && !t.dead()) buys.push_back(t);
+    if (!cancelled(ib_, buys)) lines_.push_back("a buy of today not cancelled in 10 seconds: it can still fill"), failed_ = true;
+    if (!buys.empty()) readHeld();  // one filled as it was being cancelled is held
     std::vector<std::string> order;
     std::map<std::string, std::pair<double, double>> got;
     std::map<std::string, Share> gotShare;
@@ -1450,8 +1535,6 @@ class Holds {
         gotShare.emplace(f.share.symbol, f.share);
       }
     }
-    for (const auto& t : ib_.openOrders())
-      if (t.ref == ref_ && t.action == "BUY" && !t.dead()) ib_.cancel(t.orderId);
     const ojson pend = asMap(st_.value("pending", ojson()));
     for (const auto& sym : order) {
       const double q = got[sym].first, v = got[sym].second;
@@ -1481,21 +1564,22 @@ class Holds {
         lines_.push_back(sym + ": its exchange does not trade through today's close: not offered, the session not counted");
         continue;
       }
-      const long long closes = (has(pos, "closes") ? (long long)num(pos, "closes") : 0) + 1;
-      pos["closes"] = closes;
+      const long long closes = (has(pos, "closes") ? (long long)num(pos, "closes") : 0) + (str(pos, "closedOn") == today_ ? 0 : 1);  // once a day, however often it is tried
+      pos["closes"] = closes, pos["closedOn"] = today_;
       pos["offered"] = today_;
       const Share c = ib_.exitShare(p.share);
       if (!c.valid()) {
-        lines_.push_back(sym + ": not found at IBKR, NOT OFFERED");
+        lines_.push_back(sym + ": not found at IBKR, NOT OFFERED"), failed_ = true;
+        pos.erase("offered");
         continue;
       }
       const Ticks ticks = ib_.ticks(c);
       const long long last = !has(pos, "days") || num(pos, "days") == 0 ? 5 : (long long)num(pos, "days");
       if (closes >= last || weekOver) {  // never held past its week
-        cancelStops(sym);
-        const auto [ok, msg] = sellOut(ib_, c, qty, ref_ + "-close", true);
-        lines_.push_back(sym + (closes >= last ? ": its last day (" + std::to_string(last) + "): " : ": the week's last close: ") + msg);
-        if (!ok) pos.erase("offered"), unsold = true;  // still held: its stop and take-profit go back on below
+        const Sale sale = sell(sym, c, qty, ref_ + "-close", true);
+        lines_.push_back(sym + (closes >= last ? ": its last day (" + std::to_string(last) + "): " : ": the week's last close: ") + sale.said);
+        if (sale.ok) pos["selling"] = today_;
+        else pos.erase("offered"), unsold = true;  // still held: its stop and take-profit go back on below
         continue;
       }
       if (pos.contains("exitAbove") && pos.at("exitAbove").is_null()) {
@@ -1521,7 +1605,7 @@ class Holds {
       }
       lines_.push_back(sym + ": sell " + g(qty) + " " + how + also + ": " + f.fate + said(f.messages));
     }
-    if (unsold) guard();  // never left over the night without a stop
+    if (unsold) guard(true);  // never left over the night without a stop
   }
 };
 

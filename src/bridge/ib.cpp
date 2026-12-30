@@ -1,5 +1,6 @@
 // The C++ bridge's IBKR connection (bridge/ib.hpp) on IBKR's C++ client.
 #include "bridge/ib.hpp"
+#include "bridge/risk.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -11,6 +12,7 @@
 #include <format>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <set>
 #include <thread>
@@ -111,7 +113,14 @@ struct Ib::Impl : public DefaultEWrapper {
   std::unique_ptr<EReader> reader;
   std::thread pump;
   std::atomic<int> reqIds{1000};
-  std::mutex sendM;  // IBKR's client sends from one thread at a time (the backfill's workers share a connection)
+  std::mutex sendM;
+  // Every message to IBKR: its client sends from one thread at a time (a check's and the backfill's workers share a
+  // connection, and two orders written into each other are neither).
+  template <class F>
+  void send(F message) {
+    std::lock_guard<std::mutex> l(sendM);
+    message(client);
+  }
 
   mutable std::mutex mapsM;  // the maps below (never held while waiting)
   std::map<int, std::shared_ptr<Req>> reqs;
@@ -269,11 +278,11 @@ struct Ib::Impl : public DefaultEWrapper {
   void positionEnd() override {
     if (auto r = current(positionsReq)) r->finish();
   }
-  void updatePortfolio(const ::Contract& c, Decimal position, double marketPrice, double, double averageCost, double unrealizedPNL, double,
+  void updatePortfolio(const ::Contract& c, Decimal position, double marketPrice, double marketValue, double averageCost, double unrealizedPNL, double,
                        const std::string&) override {
     if (auto r = current(portfolioReq)) {
       std::lock_guard<std::mutex> l(r->m);
-      r->holdings.push_back({shareOf(c), num(position), marketPrice, unrealizedPNL, averageCost});
+      r->holdings.push_back({shareOf(c), num(position), marketPrice, unrealizedPNL, averageCost, marketValue});
     }
   }
   void updateAccountValue(const std::string& key, const std::string& value, const std::string& currency, const std::string&) override {
@@ -473,10 +482,7 @@ Share Ib::qualifyOne(const Share& s) {
   auto& m = *impl_;
   const int id = ++m.reqIds;
   auto r = m.req(id);
-  {
-    std::lock_guard<std::mutex> g(m.sendM);
-    m.client.reqContractDetails(id, contractOf(s));
-  }
+  m.send([&](auto& c) { c.reqContractDetails(id, contractOf(s)); });
   const bool ok = r->wait(kRequestTimeout);
   m.drop(id);
   if (!ok) return {};
@@ -551,7 +557,7 @@ bool Ib::modify(int orderId, double limit, double aux, double qty) {
     it->second.second.transmit = true;
     x = it->second;
   }
-  m.client.placeOrder(orderId, x.first, x.second);
+  m.send([&](auto& c) { c.placeOrder(orderId, x.first, x.second); });
   return true;
 }
 
@@ -578,7 +584,7 @@ Ticks Ib::ticks(const Share& s) {
   auto& m = *impl_;
   const int id = ++m.reqIds;
   auto r = m.req(id);
-  m.client.reqContractDetails(id, contractOf(s));
+  m.send([&](auto& c) { c.reqContractDetails(id, contractOf(s)); });
   const bool ok = r->wait(kRequestTimeout);
   m.drop(id);
   Ticks t{{}, 0.01, 1};
@@ -609,7 +615,7 @@ Ticks Ib::ticks(const Share& s) {
     auto rr = std::make_shared<Req>();
     m.ruleId = std::atoi(rid.c_str());
     m.set(m.ruleReq, rr);
-    m.client.reqMarketRule(m.ruleId);
+    m.send([&](auto& c) { c.reqMarketRule(m.ruleId); });
     const bool got = rr->wait(10);
     m.set(m.ruleReq, nullptr);
     std::lock_guard<std::mutex> l(rr->m);
@@ -632,10 +638,7 @@ std::vector<Bar> Ib::history(const Share& s, const std::string& end, const std::
   auto& m = *impl_;
   const int id = ++m.reqIds;
   auto r = m.req(id);
-  {
-    std::lock_guard<std::mutex> g(m.sendM);
-    m.client.reqHistoricalData(id, contractOf(s), end, duration, size, s.secType == "CFD" && show == "TRADES" ? "MIDPOINT" : show, 1, 1, false, TagValueListSPtr());
-  }
+  m.send([&](auto& c) { c.reqHistoricalData(id, contractOf(s), end, duration, size, s.secType == "CFD" && show == "TRADES" ? "MIDPOINT" : show, 1, 1, false, TagValueListSPtr()); });
   const bool ok = r->wait(seconds);
   m.drop(id);
   if (!ok) {
@@ -662,12 +665,11 @@ int Ib::stream(const Share& s, const std::string& generic, int type) {
     std::lock_guard<std::mutex> l(m.mapsM);
     m.quotes[id] = {};
   }
-  m.client.reqMarketDataType(type);
-  m.client.reqMktData(id, contractOf(s), generic, false, false, TagValueListSPtr());
+  m.send([&](auto& c) { c.reqMarketDataType(type), c.reqMktData(id, contractOf(s), generic, false, false, TagValueListSPtr()); });
   return id;
 }
 void Ib::unstream(int id) {
-  impl_->client.cancelMktData(id);
+  impl_->send([&](auto& c) { c.cancelMktData(id); });
   std::lock_guard<std::mutex> l(impl_->mapsM);
   impl_->quotes.erase(id);
   impl_->dataTypes.erase(id);
@@ -767,7 +769,7 @@ long long Ib::serverTime(int seconds) {
     std::lock_guard<std::mutex> l(m.timeM);
     m.timeAsked = true;
   }
-  m.client.reqCurrentTime();
+  m.send([](auto& c) { c.reqCurrentTime(); });
   std::unique_lock<std::mutex> l(m.timeM);
   return m.timeCv.wait_for(l, std::chrono::seconds(seconds), [&] { return !m.timeAsked; }) ? m.time : 0;
 }
@@ -811,9 +813,9 @@ std::vector<Position> Ib::positions() {
   std::lock_guard<std::mutex> call(m.callM);
   auto r = std::make_shared<Req>();
   m.set(m.positionsReq, r);
-  m.client.reqPositions();
+  m.send([](auto& c) { c.reqPositions(); });
   const bool ok = r->wait(kRequestTimeout);
-  m.client.cancelPositions();
+  m.send([](auto& c) { c.cancelPositions(); });
   m.set(m.positionsReq, nullptr);
   if (!ok) throw std::runtime_error("positions: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s");
   std::lock_guard<std::mutex> l(r->m);
@@ -826,9 +828,9 @@ std::vector<Holding> Ib::portfolio() {
   auto r = std::make_shared<Req>();
   m.set(m.portfolioReq, r);
   const std::string a = account();
-  m.client.reqAccountUpdates(true, a);
+  m.send([&](auto& c) { c.reqAccountUpdates(true, a); });
   const bool ok = r->wait(kRequestTimeout);
-  m.client.reqAccountUpdates(false, a);
+  m.send([&](auto& c) { c.reqAccountUpdates(false, a); });
   m.set(m.portfolioReq, nullptr);
   if (!ok) throw std::runtime_error("portfolio: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s");
   std::vector<Holding> out;
@@ -846,7 +848,7 @@ std::vector<Ord> Ib::openOrders() {
   std::lock_guard<std::mutex> call(m.callM);
   auto r = std::make_shared<Req>();
   m.set(m.openReq, r);
-  m.client.reqAllOpenOrders();
+  m.send([](auto& c) { c.reqAllOpenOrders(); });
   const bool ok = r->wait(kRequestTimeout);
   m.set(m.openReq, nullptr);
   if (!ok) throw std::runtime_error("open orders: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s");
@@ -871,7 +873,7 @@ std::vector<Ord> Ib::completedOrders() {
   std::lock_guard<std::mutex> call(m.callM);
   auto r = std::make_shared<Req>();
   m.set(m.completedReq, r);
-  m.client.reqCompletedOrders(false);
+  m.send([](auto& c) { c.reqCompletedOrders(false); });
   const bool ok = r->wait(20);
   m.set(m.completedReq, nullptr);
   if (!ok) {
@@ -886,7 +888,7 @@ std::vector<Fill> Ib::fills() {
   auto& m = *impl_;
   const int id = ++m.reqIds;
   auto r = m.req(id);
-  m.client.reqExecutions(id, ExecutionFilter());
+  m.send([&](auto& c) { c.reqExecutions(id, ExecutionFilter()); });
   const bool ok = r->wait(kRequestTimeout);
   m.drop(id);
   if (!ok) throw std::runtime_error("fills: no answer from IBKR in " + std::to_string(kRequestTimeout) + " s");
@@ -932,12 +934,34 @@ std::string Ib::hhmmUtc(const std::string& t) {
   }
 }
 
+// Every order the bridge sends, whichever step or endpoint asks: what the account's risk limits refuse (bridge/risk.hpp)
+// never leaves, its fate dead with the reason; nor does the take-profit or stop of a buy that did not.
 int Ib::place(const Share& s, const NewOrder& n) {
   auto& m = *impl_;
   int id;
   {
     std::lock_guard<std::mutex> l(m.idM);
     id = m.nextId++;
+  }
+  std::string why;
+  if (n.parentId != 0)
+    if (auto parent = m.live(n.parentId, false)) {
+      std::lock_guard<std::mutex> l(parent->m);
+      if (deadStatus().count(parent->status)) why = "its buy was not sent";
+    }
+  std::optional<risk::Lock> lock;  // a buy's until it is sent: the next one checked counts it
+  try {
+    if (n.action == "BUY" && why.empty()) lock.emplace(historyDir());
+    if (why.empty()) why = risk::refused(*this, s, n, historyDir());
+  } catch (const std::exception& e) {
+    if (n.action == "BUY") why = e.what();
+  }
+  if (!why.empty()) {
+    auto l = std::make_shared<Live>();
+    l->status = "Inactive", l->log.push_back(risk::kSays + why);
+    std::lock_guard<std::mutex> g(m.mapsM);
+    m.orders[id] = l;
+    return id;
   }
   ::Order o;
   o.action = n.action;
@@ -961,7 +985,7 @@ int Ib::place(const Share& s, const NewOrder& n) {
     if (n.parentId == 0 && n.transmit) m.sent[id] = {k, o};
     m.placed[id] = {k, o};
   }
-  m.client.placeOrder(id, k, o);
+  m.send([&](auto& c) { c.placeOrder(id, k, o); });
   return id;
 }
 
@@ -994,11 +1018,13 @@ bool Ib::replace(int id) {
     std::lock_guard<std::mutex> g(l->m);
     l->log.push_back("placed again as order " + std::to_string(fresh) + " (IBKR refused id " + std::to_string(id) + " as a duplicate)");
   }
-  m.client.placeOrder(fresh, x.first, x.second);
+  m.send([&](auto& c) { c.placeOrder(fresh, x.first, x.second); });
   return true;
 }
 
-void Ib::cancel(int orderId) { impl_->client.cancelOrder(orderId, OrderCancel()); }
+void Ib::cancel(int orderId) {
+  impl_->send([&](auto& c) { c.cancelOrder(orderId, OrderCancel()); });
+}
 
 // Where an order stands after up to `seconds`: live (Submitted or PreSubmitted), filled, or dead (cancelled, inactive,
 // refused). Without a clear status, whether IBKR lists it among its open orders, else its fills.
@@ -1019,8 +1045,8 @@ Fate Ib::fate(int orderId, int seconds) {
     std::lock_guard<std::mutex> g(l->m);
     static const std::regex numbers("\\d+\\.\\d+");
     for (const auto& m : l->log) {
-      std::string x = std::regex_replace(m, numbers, "#");
-      if (x.size() > 160) x = x.substr(0, 160);
+      std::string x = m.starts_with(risk::kSays) ? m : std::regex_replace(m, numbers, "#");
+      if (x.size() > 160 && !m.starts_with(risk::kSays)) x = x.substr(0, 160);
       if (std::find(msgs.begin(), msgs.end(), x) == msgs.end()) msgs.push_back(x);
     }
     permId = l->permId;

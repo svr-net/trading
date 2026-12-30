@@ -1,0 +1,10 @@
+{
+  "note": "The account's limits, each a part of its value (docs/ibkr.md). stop: no new buys in any market, within a minute; dayLoss: lost since 17:00 in New York, none until the next 17:00; drawdown: under the highest value, none until resumed is set to today's date (set it too after money is taken out); perShare, perIndex: the most in one share, in the index CFD; invested: the most in everything together.",
+  "stop": false,
+  "dayLoss": 0.01,
+  "drawdown": 0.08,
+  "perShare": 0.05,
+  "perIndex": 0.5,
+  "invested": 1,
+  "resumed": ""
+}

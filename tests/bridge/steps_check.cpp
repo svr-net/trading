@@ -116,6 +116,15 @@ static std::string report() {
     if (x->id == st) b.fill(x.get(), 5, 190);
   b.fill(buy(b, "BBB", 4, "ofm-UK-2026-11-20"), 4, 120);  // another day's: not today's report
   b.fill(buy(b, "EEE", 2, "ofm-UKP-" + TODAY), 2, 50);      // another market's whose name starts the same: not its fills
+  {  // the index trade's: its buy, and its stop placed on an earlier day
+    FakeBroker x;
+    x.fill(buy(x, "CCC", 1, "ofm-INDEXD-" + TODAY), 1, 80);
+    const int sold = x.place(share("CCC"), NewOrder::of("SELL", "STP", 1, 0, 78, "ofm-INDEXD-2026-11-20-xL", "GTC"));
+    for (auto& t : x.trades)
+      if (t->id == sold) x.fill(t.get(), 1, 78);
+    const ojson d = bridge::steps::report(x, "INDEX", TODAY)["trades"];
+    check(d.size() == 1 && d[0]["bought"] == 1.0 && d[0]["sold"] == 1.0 && d[0]["soldBy"] == "stop", "the index trade's day: " + d.dump());
+  }
   const ojson r = bridge::steps::report(b, "UK", TODAY);
   std::map<std::string, ojson> fl;  // each fill by share and side
   for (const auto& x : r["fills"]) fl[x["ticker"].get<std::string>() + " " + x["side"].get<std::string>()] = x;

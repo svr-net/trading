@@ -2135,7 +2135,7 @@ int main(int argc, char** argv) {
   if (staleOpen)
     std::printf("strategy:   orders not bought for want of a known price as they went in: %zu\n", nStale);
   std::printf("strategy:   the funnel: %zu share-days of the whole market, %zu viable, %zu candidates whose trades were learnt and simulated\n", funnel[0], funnel[1], funnel[2]);
-  std::printf("strategy:   share-days left out as one share costs more than an order (%.0f): %zu\n", o.capital, nPricey);
+  std::printf("strategy:   share-days left out as one share costs more than an order: %zu\n", nPricey);
   std::printf("strategy:   take-profits not counted for want of volume over them (the value traded over the level under the order's): %zu\n", nTakeThin);
   std::printf("strategy:   each trade's own buy and bracket, learnt from its share's last %zu sessions in its own daily volatility (buy limit, at its entry or all day, take-profit and stop as one choice): buy limit %s vol from the close, %zu bought during the day at it; take-profit %s vol over the close, stop %s vol under (0: none); the stop under the price paid (%%) %s\n",
                 tradeW, tradeEs.empty() ? "none" : bracketSpread(tradeEs).c_str(), tradeDayEntries, tradeAs.empty() ? "none" : bracketSpread(tradeAs).c_str(), tradeBs.empty() ? "none" : bracketSpread(tradeBs).c_str(), tradeStops.empty() ? "none" : bracketSpread(tradeStops).c_str());

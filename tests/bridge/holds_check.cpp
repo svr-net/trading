@@ -102,7 +102,7 @@ static std::string holdBook() {
   ojson& p = s["positions"]["XXX"];
   check(bridge::num(p, "entry") == 100 && bridge::num(p, "exitAbove") == 0.012 && bridge::num(p, "days") == 5 && bridge::num(p, "closes") == 1, p.dump());
   sell->status = "Cancelled";
-  p["closes"] = 4, p["offered"] = "2000-01-01";
+  p["closes"] = 4, p["offered"] = p["closedOn"] = "2000-01-01";
   save(st, s);
   const std::string last = run(b, "UK", "close", st, ojson());
   auto sale = b.where([&](const T& t) { return closing(t) && t.order.type == "MKT"; });
@@ -384,7 +384,7 @@ static std::string closeOrders() {
   check(b.where([](const T& t) { return t.order.type == "MOC" || t.order.type == "LOC" || t.share.exchange == "SMART"; }).empty(), "no closing-auction order: " + closed);
   ojson s = state(st);
   sells[0]->status = "Cancelled";
-  s["positions"]["XXX"]["closes"] = 4, s["positions"]["XXX"]["offered"] = "2000-01-01";
+  s["positions"]["XXX"]["closes"] = 4, s["positions"]["XXX"]["offered"] = s["positions"]["XXX"]["closedOn"] = "2000-01-01";
   save(st, s);
   const std::string last = run(b, "UK", "close", st, ojson());
   auto s2 = b.where(closing);
@@ -396,7 +396,7 @@ static std::string closeOrders() {
   r.fillList.push_back(bot("DDD", 50, 100.0, "ofm-UKH-" + TODAY, "y1"));
   const fs::path st2 = dir / "holds-UK-closing2.json";
   ojson p2 = ojson::object();
-  p2["DDD"] = {{"conId", 7}, {"qty", 50}, {"exitAbove", 0.012}, {"days", 5}};
+  p2["DDD"] = {{"conId", 4}, {"qty", 50}, {"exitAbove", 0.012}, {"days", 5}};
   save(st2, {{"positions", ojson::object()}, {"pending", p2}});
   r.place(r.qualify({0, "DDD", "LSE", "", "GBP"}), bridge::NewOrder::of("SELL", "STP", 50, 0, 95, "ofm-UKSL-" + TODAY, "GTC").oca("grp-DDD"));
   const std::string alone = run(r, "UK", "close", st2, ojson());
@@ -629,6 +629,109 @@ static std::string flattenCheck() {
   check(sold.size() == 1 && sold[0]->order.type == "MKT" && sold[0]->order.qty == 40 && sold[0]->order.action == "SELL", out);
   check(fb.where([&](const T& t) { return t.id == stopId && t.status == "Cancelled"; }).size() == 1 && fl[1].find("not held") != std::string::npos, out);
   return out;
+}
+
+// The review of 30 Dec: a sale at IBKR is a request, and so is a cancel.
+// A position on its last day, 100 bought at 100, its stop working at 95.
+struct LastDay : FakeBroker {
+  bool stopRaces = false;  // the stop fills at the exchange while its cancel is under way
+  bool deaf = false;       // cancels are not carried out
+  LastDay() {
+    shorts = true;
+    fillList.push_back(bot("XXX", 100, 100.0, "ofm-UKH-2026-11-20", "x0"));
+    place(qualify({0, "XXX", "", "", ""}), bridge::NewOrder::of("SELL", "STP", 100, 0, 95, "ofm-UKS-XXX", "GTC"));
+  }
+  void cancel(int id) override {
+    for (auto& t : trades)
+      if (stopRaces && t->id == id && t->order.type == "STP" && t->status == "Submitted") return fill(t.get(), t->order.qty, t->order.aux);
+    if (!deaf) FakeBroker::cancel(id);
+  }
+  bridge::Share exitShare(const bridge::Share& s) override { return s.conId == 99 ? s : FakeBroker::exitShare(s); }
+  double net(int conId) const {
+    double q = 0;
+    for (const auto& f : fillList)
+      if (f.share.conId == conId) q += f.side == "BOT" ? f.shares : -f.shares;
+    return q;
+  }
+  std::vector<T*> sales() {
+    return where([](const T& t) { return t.order.action == "SELL" && t.order.type == "MKT"; });
+  }
+  std::vector<T*> stops() {
+    return where([](const T& t) { return t.order.type == "STP" && t.status == "Submitted"; });
+  }
+  static ojson kept(int conId = 6) {
+    ojson p = {{"qty", 100}, {"entry", 100.0}, {"since", "2026-11-20"}, {"closes", 1}, {"days", 2}, {"stop", 95.0}, {"bracketStop", 95.0}};
+    if (conId != 0) p["conId"] = conId;
+    return {{"positions", {{"XXX", p}}}};
+  }
+};
+// Its stop fills as the close cancels it: nothing is left to sell, the account never short.
+static std::string stopRacesSale() {
+  at("Europe/London", 16, 21);
+  std::string out;
+  for (const std::string how : {"close", "liquidate"}) {
+    LastDay b;
+    b.stopRaces = true;
+    const fs::path st = dir / ("holds-UK-race-" + how + ".json");
+    save(st, LastDay::kept());
+    out += run(b, "UK", how, st, ojson());
+    check(b.sales().empty() && b.net(6) == 0 && contains(out, "sold by its own stop"), out);
+  }
+  LastDay b;  // its cancel not carried out: it may still fill, so nothing is sold beside it, and it stays
+  b.deaf = true;
+  const fs::path st = dir / "holds-UK-deaf.json";
+  save(st, LastDay::kept());
+  bridge::Holds h(b, "UK", "close", st, 5000, TODAY);
+  h.run(ojson());
+  for (const auto& l : h.lines()) out += "  " + l + "\n";
+  check(b.sales().empty() && b.stops().size() == 1 && h.failed() && contains(out, "NOT SOLD"), out);
+  return out;
+}
+// Another company's share with the same symbol, held by another book or by hand: neither sold nor protected by this one.
+static std::string sameSymbol() {
+  at("Europe/London", 16, 21);
+  std::string out;
+  LastDay b;
+  bridge::Fill other = bot("XXX", 40, 30.0, "by hand", "y0");
+  other.share = {99, "XXX", "NYSE", "NYSE", "USD"};
+  b.fillList.push_back(other);
+  const fs::path st = dir / "holds-UK-same.json";
+  save(st, LastDay::kept());
+  out += run(b, "UK", "protect", st, ojson());
+  check(b.stops().size() == 1 && b.stops()[0]->share.conId == 6, out);
+  out += run(b, "UK", "close", st, ojson());
+  check(b.sales().size() == 1 && b.sales()[0]->share.conId == 6 && b.sales()[0]->order.qty == 100, out);
+  const auto both = bridge::flatten(b, {"XXX"}, TODAY);
+  check(both.size() == 1 && contains(both[0], "NOT SOLD") && b.sales().size() == 1, both[0]);
+  const auto one = bridge::flatten(b, {"99"}, TODAY);
+  check(b.sales().size() == 2 && b.sales()[1]->share.conId == 99 && b.sales()[1]->order.qty == 40, one[0]);
+  LastDay s;  // one sold short is bought back, not sold again
+  s.fillList.push_back(s.fillList[0]);
+  s.fillList.back().side = "SLD", s.fillList.back().shares = 130;
+  const auto back = bridge::flatten(s, {"XXX"}, TODAY);
+  check(s.sales().empty() && s.find("XXX", "BUY") && s.find("XXX", "BUY")->order.qty == 30, back[0]);
+  return out + both[0] + "\n" + one[0] + "\n" + back[0] + "\n";
+}
+// A sale IBKR takes but does not fill (a halted share): said, tried as failed; once it is gone the position gets its
+// stop back, never a stop beside a sale that can still fill.
+static std::string saleWaits() {
+  at("Europe/London", 16, 21);
+  LastDay b;
+  const fs::path st = dir / "holds-UK-waits.json";
+  save(st, LastDay::kept());
+  bridge::Holds h(b, "UK", "close", st, 5000, TODAY);
+  h.run(ojson());
+  std::string out;
+  for (const auto& l : h.lines()) out += "  " + l + "\n";
+  check(h.failed() && b.sales().size() == 1 && b.stops().empty(), out);
+  out += run(b, "UK", "protect", st, ojson());
+  check(b.stops().empty() && contains(out, "NOT SOLD yet"), out);
+  b.sales()[0]->status = "Cancelled";  // the session over: IBKR drops it
+  at("Europe/London", 16, 50);
+  const std::string after = run(b, "UK", "record", st, ojson());
+  check(b.stops().size() == 1 && b.stops()[0]->order.aux == 95 && b.stops()[0]->order.tif == "GTC" && contains(after, "NOT SOLD, its sale ended"), after);
+  check(!state(st)["positions"]["XXX"].contains("offered"), state(st).dump());
+  return out + after;
 }
 
 // The 5-minute rescan (the engine run again on the session so far): its book is the book now. A held position it
@@ -1071,6 +1174,9 @@ int main() {
   show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
   show(discoveryCheck(), "the checks discover the market's other shares in turn (priced as the evening's close says), the rescan buys one from the price now: one of today's plans, judged by the later checks; OK");
   show(nearCheck(), "the near-close buy: the best share on the prices now with its stop, following its highest price, kept from the rescan, sold at the week's last close; OK");
+  show(stopRacesSale(), "a stop that fills while it is cancelled is the sale: nothing sold twice, nothing sold beside an order that may still fill; OK");
+  show(sameSymbol(), "another company's share with the same symbol left alone; flatten asks which, and buys back one sold short; OK");
+  show(saleWaits(), "a sale taken but not filled: said, and the position gets its stop back once the sale is gone; OK");
   show(flattenCheck(), "flatten: the named positions sold at the next price, their working orders cancelled first; OK");
   fs::remove_all(dir);
 }
