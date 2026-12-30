@@ -82,7 +82,8 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   in the lowest part of its range, sold after its first close over the last session's high or by the week's last close,
   with a stop at IBKR that rises with the price at every 5-minute check. How weak a close and how far the stop are learnt
   each day on IBKR's 10 years of QQQ's daily bars; its test (on the page) gives each year the settings learnt on the
-  years before. Its state is `dip.json` beside the history.
+  years before. Its state is `dip.json` beside the history. The evidence for it, and the 37 other rules tried beside it:
+  [docs/edges.md](docs/edges.md).
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the
