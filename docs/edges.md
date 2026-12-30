@@ -91,6 +91,36 @@ The whole account as it runs, 2019-2026, with IBKR's fees as charged and its int
 
 Strong years for shares, again: with a quarter in the US market and the rest in bills, 2000-2026 gave +3.8% a year with a worst fall of 16%.
 
+## Inside one day, and the index trade in more places
+
+Written down first, as before. The 5-minute bars of 802 US shares, September 2023 to December 2026, in two halves (July 2025 between them). A round trip in shares
+0.12%, in the index 0.03%. A trade after costs, by day:
+
+| | First half | Second half | |
+|---|---|---|---|
+| the opening range of the 20 shares most in play, a stop at 10% of their usual range | -0.28% | -0.29% | fails; +0.00% twice if the bar of the buy never touches the stop |
+| the same shares simply bought at 9:35 | -0.05% | -0.13% | fails |
+| the day's 20 biggest falls, held over the last half hour | -0.12% | -0.10% | fails: about nothing before costs |
+| the index out of its usual range for the time of day, both ways | +0.07% (t 1.2) | +0.03% (t 0.5) | fails |
+| the index's last half hour, by its first | -0.03% | -0.03% | fails |
+
+The index of these tests is made of the 60 most traded Nasdaq shares: the store holds no 5-minute bars of an index. **Trading more often within the day makes this
+engine lose faster.**
+
+The index trade's own rule, unchanged, where it was not found (2019-2026): 11 US sectors, small and middle companies all together +0.28% a trade after costs
+by week, t 4.2; S&P 500 +0.34% (t 2.1), Dow +0.15% (t 1.1). They are the same market in the same weeks, so this is no new proof, but the effect is not the
+Nasdaq's alone. Buying the S&P 500 or the Dow on days the Nasdaq gives no buy added 47 trades of +0.14% (t 0.8), -0.07% each since 2023: fails, not built.
+
+**48 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
+
+| After | 1 month | 3 months | 6 months | 12 months |
+|---|---|---|---|---|
+| the index trade as tested | 72% | 81% | 84% | 95% |
+| half as good, and world shares 6 points a year weaker | 66% | 74% | 72% | 84% |
+| making nothing, and world shares 6 points weaker | 62% | 67% | 66% | 75% |
+
+The middle month of the second row made +0.6% of the account, and one month in 20 lost 2.8% or more.
+
 ## A neural network
 
 One more try, on the only effect found: a small network in Conforma (`net/net.conforma`: 8 inputs, 12 in the middle, five of them averaged),

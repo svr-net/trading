@@ -151,6 +151,9 @@ class Broker {
   virtual std::vector<Fill> fills() = 0;
   // Places the order (its id set here) and returns its id.
   virtual int place(const Share& s, const NewOrder& o) = 0;
+  // Whether the order would be taken, nothing placed: a buy by the account's risk limits first, then either by IBKR's own
+  // check of it ("what if"). "taken", else "dead" with why, or "unknown": no answer.
+  virtual Fate wouldTake(const Share&, const NewOrder&) { return {"unknown", {}}; }
   virtual void cancel(int orderId) = 0;
   // The share's finished bars of `day` (yyyy-mm-dd, the market's today) of `minutes` (1 or 5: open, high, low, close),
   // oldest first; none by default, and none while IBKR's newest are an earlier day's.

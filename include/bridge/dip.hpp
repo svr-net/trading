@@ -110,6 +110,9 @@ inline Learnt learn(const std::vector<Day>& d) {
 
 inline const std::string kMarket = "INDEX";
 inline constexpr double kLot = 1;  // one CFD: one dollar a point of the index
+// The stop's price in whole points: a multiple of any step IBKR may ask for, and nothing at some 25,000 of them. (Its steps
+// not answered, a price to the cent can be refused: 30 December 2026, the world fund's first order.)
+inline double stopAt(double level, double step) { return roundTo(level, std::max(1.0, step), "down"); }
 inline Share fund() { return shareOf("NASDAQ:QQQ", "US"); }
 inline Share index() {
   Share s{0, "IBUST100", "SMART", "", "USD"};
@@ -118,7 +121,8 @@ inline Share index() {
 }
 
 // The trade at IBKR, in New York's days (its state: dip.json beside the history).
-//   plan   through the day until New York's close: the rule learnt again on the sessions so far
+//   plan   through the day until New York's close: the rule learnt again on the sessions so far, and, holding nothing,
+//          whether the buy and its stop would be taken now (the risk limits, IBKR's own check), nothing placed
 //   guard  every 5 minutes while it holds: the stop raised with the highest price since the buy, never lowered; missing,
 //          placed again (good till cancelled, day and night)
 //   close  just after New York's close (IBKR's prices of the fund are 15 minutes late): what it holds sold when the fund
@@ -209,12 +213,35 @@ class Dip {
 
   std::pair<bool, std::string> plan() {
     if (!look(false)) return {false, "no daily bars of " + fund().symbol + " from IBKR"};
+    const auto [ok, asked] = ready();
     const ojson& t = st_["test"];
-    return {true, std::to_string(days_.size()) + " days of " + fund().symbol + " to " + days_.back().date + (partial_ ? " and today's so far" : "") + "; " +
+    return {ok, asked + std::to_string(days_.size()) + " days of " + fund().symbol + " to " + days_.back().date + (partial_ ? " and today's so far" : "") + "; " +
                       (st_["weak"] == 0.0 ? std::string("no rule has made money: nothing bought")
                                           : "buys a close in the lowest " + g(100 * num(st_, "weak")) + "% of the day's range, stop " + g(num(st_, "stop")) + " daily volatilities") +
                       "; on years it had not seen " + std::to_string(t["bought"].get<int>()) + " bought, " + std::to_string(t["won"].get<int>()) + " won, " + g(100 * num(t, "after")) +
                       "% each after costs"};
+  }
+
+  // Whether today's buy and its stop would be taken, asked before the close and nothing placed: what stands in their way is
+  // known while there is time to mend it. The account's own stop of new buys is no fault.
+  std::pair<bool, std::string> ready() {
+    if (st_["weak"] == 0.0 || held()) return {true, ""};
+    const Share c = ib_.qualify(index());
+    if (!c.valid()) return {false, "NOT READY: " + index().symbol + " not found at IBKR; "};
+    const Fate buy = ib_.wouldTake(c, order("BUY", "MKT", kLot, 0, ref_ + "-try", "DAY"));
+    const std::string why = said(buy.messages);
+    if (buy.fate == "dead") return {why.find("no new buys") != std::string::npos, "its buy would not be taken now" + why + "; "};
+    double price = NAN;
+    if (const auto q = ib_.quotes({c}); !q.empty())
+      for (const char* k : {"bid", "last", "ask", "close"})
+        if (!(price > 0) && q[0].count(k)) price = q[0].at(k);
+    if (!(price > 0)) price = ib_.referenceClose(c);
+    if (!(price > 0)) return {false, "NOT READY: no price of " + index().symbol + " from IBKR; "};
+    const double level = price * (1 - under()), at = stopAt(level, ib_.ticks(c).at(level));
+    const Fate stop = ib_.wouldTake(c, order("SELL", "STP", kLot, at, ref_ + "-tryL", "GTC"));
+    if (stop.fate == "dead") return {false, "NOT READY: its stop would not be taken" + said(stop.messages) + "; "};
+    const bool sure = buy.fate == "taken" && stop.fate == "taken";
+    return {true, sure ? "IBKR would take its buy and its stop; " : "IBKR did not say whether it would take its " + std::string(buy.fate == "taken" ? "stop" : "buy") + why + said(stop.messages) + "; "};
   }
 
   // A position the state does not know (bought, then the state lost): from IBKR's average cost.
@@ -249,7 +276,7 @@ class Dip {
     if (!working("-x", "SELL").empty()) return {false, "NOT SOLD yet: its sale still waiting at IBKR"};  // no stop beside it: both could fill
     const Share c = ib_.qualify(index());
     if (!c.valid()) return {false, index().symbol + " not found at IBKR: its stop not checked"};
-    const double level = num(h, "top") * (1 - num(h, "under")), at = roundTo(level, ib_.ticks(c).at(level), "down");
+    const double level = num(h, "top") * (1 - num(h, "under")), at = stopAt(level, ib_.ticks(c).at(level));
     if (!stops.empty()) {
       if (at <= stops[0].aux + 1e-9) return {true, "held, stop " + g(stops[0].aux)};
       acted_ = ib_.modify(stops[0], 0, at);

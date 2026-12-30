@@ -50,6 +50,7 @@ class Ib : public Broker {
   std::vector<Ord> completedOrders() override;
   std::vector<Fill> fills() override;
   int place(const Share& s, const NewOrder& o) override;
+  Fate wouldTake(const Share& s, const NewOrder& o) override;
   void cancel(int orderId) override;
   Fate fate(int orderId, int seconds) override;
   std::vector<std::array<double, 4>> todayBars(const Share& s, int minutes, const std::string& day) override;

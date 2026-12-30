@@ -120,6 +120,21 @@ int main() {
   r = trade(b, "2026-12-01", "plan");
   expect(r.first && r.second.find("to 2026-11-30 and today's so far") != std::string::npos && kept()["day"]["date"] == "2026-11-30" && kept()["test"]["won"] == kept()["test"]["bought"],
          "the plan before the close, today's bar left out: " + r.second);
+  expect(b.trades.empty() && b.askedOf.size() == 2 && b.askedOf[0].type == "MKT" && b.askedOf[1].type == "STP" && b.askedOf[1].aux == std::floor(b.askedOf[1].aux) && b.askedOf[1].aux > entry * 0.9 &&
+             r.second.find("IBKR would take its buy and its stop") != std::string::npos,
+         "and whether the buy and its stop would be taken, nothing placed: a stop at " + g(b.askedOf[1].aux));
+  b.wouldSay["MKT"] = {"dead", {"the account's risk limits: what it costs in GBP is not known (no price or no exchange rate from IBKR): not bought"}};
+  r = trade(b, "2026-12-01", "plan");
+  expect(!r.first && b.trades.empty() && r.second.find("would not be taken now") != std::string::npos && kept()["weak"] == 0.1, "a buy that would be refused: said hours before the close, tried again: " + r.second);
+  b.wouldSay["MKT"] = {"dead", {"the account's risk limits: no new buys: the account lost 1% since the day's start"}};
+  expect(trade(b, "2026-12-01", "plan").first, "the account's own stop of new buys: said, no fault");
+  b.wouldSay = {{"STP", {"dead", {"110: The price does not conform"}}}};
+  r = trade(b, "2026-12-01", "plan");
+  expect(!r.first && r.second.find("its stop would not be taken") != std::string::npos, "a stop that would be refused: said: " + r.second);
+  b.wouldSay = {{"MKT", {"unknown", {}}}};
+  r = trade(b, "2026-12-01", "plan");
+  expect(r.first && r.second.find("IBKR did not say") != std::string::npos && b.trades.empty(), "no answer: said, no fault: " + r.second);
+  b.wouldSay.clear();
   r = trade(b, "2026-12-01", "close", false);
   expect(r.first && b.trades.empty() && r.second.find("buys are off") != std::string::npos, "the market's buys off: nothing bought");
   b.refused = {"IBUST100"};
@@ -128,7 +143,7 @@ int main() {
   b.refused.clear();
   r = trade(b, "2026-12-01", "close");
   const auto stop = b.live("STP");
-  expect(r.first && b.positions().size() == 1 && b.positions()[0].qty == 1 && b.positions()[0].share.secType == "CFD" && stop.size() == 1 && stop[0].aux < entry && stop[0].aux > entry * 0.9 &&
+  expect(r.first && b.positions().size() == 1 && b.positions()[0].qty == 1 && b.positions()[0].share.secType == "CFD" && stop.size() == 1 && stop[0].aux < entry && stop[0].aux > entry * 0.9 && stop[0].aux == std::floor(stop[0].aux) &&
              stop[0].tif == "GTC" && b.trades[0]->order.outside && b.trades[1]->order.outside,
          "one CFD bought on the weak close, its stop at IBKR at once, day and night: " + r.second);
   trade(b, "2026-12-01", "close");
