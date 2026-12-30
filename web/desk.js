@@ -26,6 +26,7 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 const num = (x, d = 2) => (x == null || Number.isNaN(+x) ? '–' : (+x).toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d }));
 const pct = (x, d = 1) => (x == null ? '–' : `${x >= 0 ? '+' : ''}${(100 * x).toFixed(d)}%`);
 const prob = (x) => (x == null ? '–' : `${Math.round(100 * x)}%`);  // a chance (no sign)
+const chip = (x) => (typeof x === 'number' ? el('span', move(x, 2), `chip ${tone(x)}`) : move(x, 2));  // a gain or a loss, on its tint
 const tone = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
 // A cell of class `under` (a status in words) is no column: a line of its own below its row.
 function table(t, head, rows, empty) {
@@ -59,7 +60,7 @@ function session(m, now = new Date()) {
   if (!s) return { time, isOpen: false, note: 'its sessions not read yet' };
   const opens = new Date(s.opens), closes = new Date(s.closes);
   const span = (ms) => { const x = Math.ceil(ms / 60000); return x >= 60 ? `${Math.floor(x / 60)} h ${x % 60} min` : `${x} min`; };
-  if (now >= opens) return { time, isOpen: true, note: `closes in ${span(closes - now)}` };
+  if (now >= opens) return { time, isOpen: true, note: `closes in ${span(closes - now)}`, gone: (now - opens) / (closes - opens) };
   const day = new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short' }).format(opens);
   return { time, isOpen: false, note: opens - now < 864e5 ? `opens in ${span(opens - now)}` : `opens ${day}` };
 }
@@ -114,8 +115,13 @@ function renderMarkets() {
       Object.assign(el('div', null, 'row'), {}),
       el('div', SESSIONS[m][1], 'clock'),
       Object.assign(el('div', null, 'row'), {}),
-      el('div', `${d.known ? `${d.bought} bought today · ${d.held} held · ` : ''}${d.n} next${d.w ? ` · ${d.w} waiting` : ''}`, 'day'),
+      Object.assign(el('div', null, 'gone'), { ariaHidden: 'true' }),
+      el('div', null, 'day'),
     );
+    const bar = el('i');
+    bar.style.width = `${Math.round(100 * (s.gone || 0))}%`;
+    b.children[3].append(bar);
+    [...(d.known ? [[d.bought, 'bought today'], [d.held, 'held']] : []), [d.n, 'next'], ...(d.w ? [[d.w, 'waiting']] : [])].forEach(([n, says], i) => b.children[4].append(i ? ' · ' : '', el(n ? 'b' : 'span', String(n)), ` ${says}`));
     b.children[0].append(el('span', m, 'name'), el('span', s.time, 'clock'));
     b.children[2].append(el('span', s.isOpen ? 'open' : 'closed', `sess ${s.isOpen ? 'open' : 'closed'}`), el('span', s.note, 'pnl'));
     b.title = s.note;
@@ -134,6 +140,21 @@ function heldOfPosition(r) {
 }
 const move = (x, d = 1) => (x == null ? '–' : pct(x, d));
 // the account's tiles: IBKR's totals (tools/public.mjs: money), under each what it is of the account in per cent (profit)
+// A number that changed since it was last shown counts to its new value, its tint fading (none of it where motion is unwanted).
+const shownAt = {};
+function settle(node, key, to, say) {
+  const from = shownAt[key];
+  shownAt[key] = to;
+  node.textContent = say(to);
+  if (from == null || from === to || document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  node.classList.add(to > from ? 'moved-up' : 'moved-down');
+  const start = performance.now(), step = (now) => {
+    const t = Math.min(1, (now - start) / 700);
+    node.textContent = say(t < 1 ? from + (to - from) * (1 - (1 - t) ** 3) : to);
+    if (t < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
 function renderAccount() {
   const m = state.portfolio?.money, g = state.portfolio?.profit || {}, day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
   const part = (x, says) => (typeof x === 'number' ? `${x ? pct(x, 2) : '0.00%'} ${says}` : ''), of = (x) => part(x, 'of account');
@@ -143,18 +164,43 @@ function renderAccount() {
     ['Realised today', m.sold, true, of(g.sold)], ['Buying power', m.power]];
   $('account').replaceChildren(...tiles.filter((x) => typeof x[1] === 'number').map(([k, v, profit, ...under]) => {
     const t = el('div', null, 'tile');
-    t.append(el('span', k, 'k'), el('span', say(v, profit), `v ${profit && v ? tone(v) : ''}`), ...under.filter(Boolean).map((x) => el('span', x, 's')));
+    const value = el('span', '', `v ${profit && v ? tone(v) : ''}`);
+    settle(value, k, v, (x) => say(x, profit));
+    t.append(el('span', k, 'k'), value, ...under.filter(Boolean).map((x) => el('span', x, 's')));
     return t;
   }));
+}
+// A held share's last 3 sessions as a little line (charts5/<MARKET>.json, moves only), read again every half hour.
+const littles = {};
+function little(m, symbol) {
+  const l = littles[m] ||= {};
+  if (!(Date.now() - l.at < 30 * 60000)) {
+    l.at = Date.now();
+    eodJson(`charts5/${m}.json`).then((all) => { l.all = all || {}; renderPositions(); }).catch(() => {});
+  }
+  const key = Object.keys(l.all || {}).find((k) => code(k) === code(symbol)), all = (l.all?.[key] || []).map((b) => b[4]).filter(Number.isFinite);
+  const every = Math.max(1, Math.round(all.length / 60)), closes = all.filter((_, i) => i === 0 || (all.length - 1 - i) % every === 0);  // some 60 points: a line, not a scribble
+  if (closes.length < 2) return '–';
+  // each point as a move from the first
+  const v = closes.map((c) => (1 + c) / (1 + closes[0]) - 1), lo = Math.min(...v, 0), hi = Math.max(...v, 0), W = 132, H = 30;
+  const x = (i) => (i / (v.length - 1)) * (W - 5), y = (p) => 3 + (H - 6) * (1 - (p - lo) / (hi - lo || 1)), last = v[v.length - 1];
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), line = v.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p).toFixed(1)}`).join('');
+  const put = (tag, at) => { const n = document.createElementNS(svg.namespaceURI, tag); for (const k in at) n.setAttribute(k, at[k]); svg.append(n); };
+  for (const [k, a] of [['viewBox', `0 0 ${W} ${H}`], ['class', 'spark'], ['role', 'img'], ['aria-label', `${symbol}, last 3 sessions: ${pct(last, 1)}`]]) svg.setAttribute(k, a);
+  put('path', { class: 'zero', d: `M0 ${y(0).toFixed(1)}H${W}` });
+  put('path', { class: 'under', d: `${line}L${x(v.length - 1).toFixed(1)} ${y(0).toFixed(1)}L0 ${y(0).toFixed(1)}Z` });
+  put('path', { d: line });
+  put('circle', { cx: x(v.length - 1).toFixed(1), cy: y(last).toFixed(1), r: 3.5 });
+  return svg;
 }
 function renderPositions() {
   const p = state.portfolio;
   const rows = (p?.positions || []).slice().sort((a, b) => (b.ret || 0) - (a.ret || 0));
-  table($('positions'), [['Share'], ['Market'], ['Since'], ['Session', 'num'], ['Stop (from now)', 'num'], ['Take-profit (from now)', 'num'], ['Chance of a net gain', 'num'], ['Since bought', 'num']],
+  table($('positions'), [['Share'], ['Since bought', 'num'], ['Last 3 sessions'], ['Market'], ['Since'], ['Session', 'num'], ['Stop (from now)', 'num'], ['Take-profit (from now)', 'num'], ['Chance of a net gain', 'num']],
     rows.map((r) => {
       const [m, h] = heldOfPosition(r);
-      return [[r.symbol, '', () => openChart([m], r.symbol, h ? { takeRel: h.takeRel, stopRel: h.stopRel } : null)], [m], [h?.since || '–'], [h?.session || '–', 'num'],
-        [move(h?.stopRel), 'num'], [move(h?.takeRel), 'num'], [prob(h?.p), 'num'], [h ? h.status : 'not in a book', `under ${h && !h.protected ? 'neg' : ''}`], [move(r.ret, 2), `num ${tone(r.ret)}`]];
+      return [[r.symbol, '', () => openChart([m], r.symbol, h ? { takeRel: h.takeRel, stopRel: h.stopRel } : null)], [chip(r.ret), 'num'], [little(m, r.symbol), 'little'], [m], [h?.since || '–'], [h?.session || '–', 'num'],
+        [move(h?.stopRel), 'num'], [move(h?.takeRel), 'num'], [prob(h?.p), 'num'], [h ? h.status : 'not in a book', `under ${h && !h.protected ? 'neg' : ''}`]];
     }), p ? 'No positions: everything is in cash.' : 'Reading the account…');
   $('pos-note').textContent = p ? `${rows.length} position${rows.length === 1 ? '' : 's'} in all markets${p.age != null && !Number.isNaN(p.age) ? ` · read ${p.age < 120 ? `${p.age} s` : `${Math.round(p.age / 60)} min`} ago` : ''}` : '';
 }
@@ -226,7 +272,7 @@ function renderToday() {
   const rows = [...by.values()].map(({ s, h }) => {
     const ticker = (s || h).ticker, ret = h?.ret ?? s?.ret;
     return [[ticker, '', () => openChart([m], ticker, h ? { takeRel: h.takeRel, stopRel: h.stopRel, since: h.since } : null)],
-      [s?.state || `held since ${h.since}`, 'under'], [move(h?.takeRel), 'num'], [move(h?.stopRel), 'num'], [prob(h?.p), 'num'], [h?.session || '–', 'num'], [move(ret, 2), `num ${tone(ret)}`]];
+      [s?.state || `held since ${h.since}`, 'under'], [move(h?.takeRel), 'num'], [move(h?.stopRel), 'num'], [prob(h?.p), 'num'], [h?.session || '–', 'num'], [chip(ret), 'num']];
   });
   table($('today-rows'), [['Share'], ['Take-profit (from now)', 'num'], ['Stop (from now)', 'num'], ['Chance of a net gain', 'num'], ['Session', 'num'], ['Since bought', 'num']],
     rows, t ? (t.error || 'Nothing traded or held in this market today.') : 'Reading today…');
@@ -322,7 +368,7 @@ async function openChart(markets, ticker, levels) {
     viewBars(0, bars.length);
     if (!$('chart-period').contains(document.activeElement)) $('chart').focus({ preventScroll: true });
     const bands = state.chart.bars.some((b) => b.tk != null || b.sl != null);
-    $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published); a faint bar rose, a strong one fell${bands ? ' · the bracket as bands (each session\'s learnt one, stepping at every 5-minute check that moved it): buy to take-profit faint, stop to buy stronger, the buy dashed' : ''}${levels ? ` · the bracket working, from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
+    $('chart-note').textContent = `${m} · ${state.chart.bars.length} ${PERIODS[state.period][1]}, as moves from the last close (no prices published)${bands ? ' · the bracket as bands (each session\'s learnt one, stepping at every 5-minute check that moved it): buy to take-profit green, stop to buy red, the buy dashed' : ''}${levels ? ` · the bracket working, from ${levels.since ? `the buy (${levels.since})` : 'the next session'}` : ''}`;
     $('chart-card').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     return;
   }
@@ -348,9 +394,9 @@ function drawChart() {
   const bought = lv.since ? ch.bars.findIndex((b) => day(b.d) >= day(lv.since)) : -1;
   const from = Math.max(0, (bought < 0 ? ch.bars.length : bought) - ch.from), slot = from === bars.length && bought < 0;
   const shown = from < bars.length || slot, levels = [];
-  if (shown && lv.limit != null) levels.push(['buy', lv.limit, col('--ink', '#171717')]);
-  if (shown && lv.takeRel != null) levels.push(['take-profit', lv.takeRel, col('--ink', '#171717')]);
-  if (shown && lv.stopRel != null) levels.push(['stop', lv.stopRel, col('--ink', '#171717')]);
+  if (shown && lv.limit != null) levels.push(['buy', lv.limit, col('--accent', '#2f5bea')]);
+  if (shown && lv.takeRel != null) levels.push(['take-profit', lv.takeRel, col('--good', '#0b7a54')]);
+  if (shown && lv.stopRel != null) levels.push(['stop', lv.stopRel, col('--bad', '#c2342b')]);
   const fin = (v) => v != null && Number.isFinite(v);
   const bandVals = bars.flatMap((b) => [b.tk, b.sl, b.by].filter(fin));
   let lo = Math.min(...bars.map((b) => b.l), ...levels.map((x) => x[1]), ...bandVals), hi = Math.max(...bars.map((b) => b.h), ...levels.map((x) => x[1]), ...bandVals);
@@ -359,18 +405,18 @@ function drawChart() {
   const y = (p) => T + (H - T - B) * (1 - (p - lo) / (hi - lo));
   ch.barAt = (x) => ch.from + (x - L) / w;
   g.font = '12px "Geist", system-ui, sans-serif';
-  g.fillStyle = col('--muted', '#6b6b6b');
-  g.strokeStyle = col('--rule', '#ebebeb');
+  g.fillStyle = col('--muted', '#5d6678');
+  g.strokeStyle = col('--rule', '#e6e9ef');
   for (let k = 0; k <= 4; k++) {
     const p = lo + (hi - lo) * k / 4, yy = y(p);
     g.beginPath(); g.moveTo(L, yy); g.lineTo(W - R, yy); g.stroke();
     g.fillText(pct(p, 1), W - R + 6, yy + 4);
   }
   // each bar's bracket (the one learnt for its session), like Bollinger bands under the bars, the same on the daily and
-  // the 5-minute chart: from the buy up to the take-profit in light grey, from the stop up to the buy in darker grey (no buy
-  // that session: stop to take-profit in light grey), each edge a faint line, the buy dashed; a bar without a level breaks
+  // the 5-minute chart: from the buy up to the take-profit dimmed green, from the stop up to the buy dimmed red (no buy
+  // that session: stop to take-profit dimmed blue), each edge a faint line, the buy dashed; a bar without a level breaks
   // its band. Each level holds over its bar, so the bands step from one session's bracket to the next.
-  const ink = col('--ink', '#171717'), grey = col('--line', '#a8a8a8');
+  const good = col('--good', '#0b7a54'), bad = col('--bad', '#c2342b'), accent = col('--accent', '#2f5bea'), ink = col('--ink', '#131824');
   const xl = (k) => L + k * w, xr = (k) => L + (k + 1) * w;
   const runsOf = (ok) => {
     const rs = [];
@@ -394,24 +440,24 @@ function drawChart() {
     }
     g.setLineDash([]); g.globalAlpha = 1;
   };
-  area('tk', 'by', grey, () => true), area('by', 'sl', ink, () => true), area('tk', 'sl', grey, (b) => !fin(b.by));
-  edge('tk', grey, []), edge('sl', grey, []), edge('by', grey, [3, 3]);
+  area('tk', 'by', good, () => true), area('by', 'sl', bad, () => true), area('tk', 'sl', accent, (b) => !fin(b.by));
+  edge('tk', good, []), edge('sl', bad, []), edge('by', accent, [3, 3]);
   bars.forEach((b, k) => {
     const x = L + k * w + w / 2, up = b.c >= b.o;
-    g.strokeStyle = g.fillStyle = up ? grey : ink;
+    g.strokeStyle = g.fillStyle = up ? good : bad;
     g.beginPath(); g.moveTo(x, y(b.h)); g.lineTo(x, y(b.l)); g.stroke();
     const top = y(Math.max(b.o, b.c)), bot = y(Math.min(b.o, b.c));
     g.fillRect(x - Math.min(10, Math.max(1, w * 0.35)), top, Math.min(20, Math.max(2, w * 0.7)), Math.max(1, bot - top));
   });
-  g.fillStyle = col('--muted', '#6b6b6b');
+  g.fillStyle = col('--muted', '#5d6678');
   g.fillText(bars[0]?.d || '', L, H - 6);
   g.fillText(bars[bars.length - 1]?.d || '', W - R - 70, H - 6);
-  // the bracket working, from the buy to now, in the same bands: buy to take-profit in light grey, stop to buy in darker
-  // grey (no buy level: stop to take-profit in light grey), each level a line over it
+  // the bracket working, from the buy to now, in the same bands: buy to take-profit dimmed green, stop to buy dimmed
+  // red (no buy level: stop to take-profit dimmed blue), each level a line over it
   const x0 = L + from * w, x1 = W - R;
   const slab = (a, b, color) => { if (shown && a != null && b != null) { g.globalAlpha = 0.12; g.fillStyle = color; g.fillRect(x0, y(a), x1 - x0, y(b) - y(a)); g.globalAlpha = 1; } };
-  if (lv.limit != null) slab(lv.takeRel, lv.limit, grey), slab(lv.limit, lv.stopRel, ink);
-  else slab(lv.takeRel, lv.stopRel, grey);
+  if (lv.limit != null) slab(lv.takeRel, lv.limit, good), slab(lv.limit, lv.stopRel, bad);
+  else slab(lv.takeRel, lv.stopRel, accent);
   for (const [name, p, c2] of levels) {
     g.strokeStyle = g.fillStyle = c2; g.setLineDash([5, 4]);
     g.beginPath(); g.moveTo(x0, y(p)); g.lineTo(x1, y(p)); g.stroke(); g.setLineDash([]);
