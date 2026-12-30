@@ -96,6 +96,15 @@ Every order, whichever step or request asks for it, passes one check before it l
   After money is taken out of the account, set `resumed` to the day's date: the values are counted afresh.
 - The page says why the buys are stopped; the account's watch lists it with a position sold short.
 
+**The share books' loss budget** (`fund/books.conforma`, read by `include/bridge/books.hpp`). A market keeps buying shares until
+what it sold in the last 90 days lost 0.5% of the account after fees; then that market alone pauses, and buys again by itself
+when the loss is 90 days old. All the markets' shares together pause at 1%. The results are IBKR's own, from the history's
+reports, counted from 31 December 2026 (or from `resumed`, when it is later). What is held is sold as planned; the index trade
+and the world fund go on. The page says which market pauses and why.
+
+It is there because the share books are the account's largest known cost. Replayed on their real trades of December 2026, it
+would have paused the UK on the 8th and taken off over a third of the month's loss.
+
 What the public page shows of the account is in `tools/public.mjs`: the account's totals, the shares and how far each
 moved, never the account number, a price paid or a quantity.
 

@@ -62,6 +62,35 @@ fall 8.8%.
 
 The two moved together 0.17. These were strong years: the S&P 500 fell 57% in 2007-2009, and a fund for half the account would have taken some 28% with it.
 
+## Four more ideas on the index, and two that forecast nothing
+
+Written down first, each with one definition from the paper that named it, on the US market's daily returns since 1926. To pass: better than the
+other sessions with t 2 in 1997-2016, and more than its costs in both 1997-2016 and 2017-2026.
+
+| Held only | 1927-1974 | 1975-1996 | 1997-2016 | 2017-2026 | |
+|---|---|---|---|---|---|
+| over the turn of the month (4 sessions), a trade after costs | +0.56% | +0.51% | +0.20% (t over the others 1.0) | +0.22% (0.4) | fails |
+| the session before a holiday | +0.30% | +0.12% | +0.09% (1.2) | +0.11% (1.3) | fails |
+| the day the Fed announces | | | +0.29% (3.2) | -0.07% (-0.5) | fails |
+
+- **Only while the market is over its average of 10 month ends:** a worst fall of 45% instead of 84% in 1927-1974 and 26% instead of 55% since 2000, but
+  in 1975-1999 the same fall (32%, 33%) for 13.1% a year instead of 17.4%. Fails the bar it was given (no worse in any of the three).
+- **A cash fund for the idle money:** not worth it on this account. IBKR already pays interest on the paper account's pounds, at the overnight rate less half
+  a per cent over the first 8,000; a fund at the overnight rate would add about 0.15% of the account a year. On a real account under 100,000 dollars IBKR
+  pays less, so ask again then.
+- **What the share books cost:** their real trades of December 2026 lost over 1% of the account in the month, nearly all in two weeks and most of it in the UK,
+  where a round trip cost 0.78% in fees and stamp duty. At that pace they would take all that the rest makes. So they have a loss budget now (docs/ibkr.md, 2e1).
+
+The whole account as it runs, 2019-2026, with IBKR's fees as charged and its interest on the cash, the share books left out:
+
+| | A year | Worst fall |
+|---|---|---|
+| the fund at a quarter, the index trade as tested | +8.9% | -8.7% |
+| the index trade half as good as tested | +7.0% | -10.5% |
+| the index trade making nothing | +4.9% | -11.9% |
+
+Strong years for shares, again: with a quarter in the US market and the rest in bills, 2000-2026 gave +3.8% a year with a worst fall of 16%.
+
 ## A neural network
 
 One more try, on the only effect found: a small network in Conforma (`net/net.conforma`: 8 inputs, 12 in the middle, five of them averaged),

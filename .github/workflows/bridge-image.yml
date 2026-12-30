@@ -24,6 +24,7 @@ on:
       - 'include/scan/near.hpp'
       - 'src/bridge/**'
       - 'fund/bridge.conforma'
+      - 'fund/books.conforma'
       - 'fund/rules.conforma'
       - 'docker/ibkr/Dockerfile.ibkr'
       - 'third_party/**'

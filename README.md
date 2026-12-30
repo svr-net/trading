@@ -77,6 +77,8 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **The account's risk limits (`config/risk.json`, `include/bridge/risk.hpp`):** one check before any order leaves for IBKR:
   a kill switch, the day's loss, the fall from the highest value, the most in one share, no margin, never sold short, a
   paper account only ([docs/ibkr.md](docs/ibkr.md), 2e1).
+- **The share books' loss budget (`fund/books.conforma`, `include/bridge/books.hpp`):** a market whose shares lost 0.5% of the
+  account after fees in 90 days buys no new ones until the loss is that old; all of them together pause at 1%.
 - **The index trade (`include/bridge/dip.hpp`, INDEX's):** IBKR gives this account no 5-minute prices of Xetra's funds, so
   INDEX trades the Nasdaq-100 through one index CFD (IBUST100): bought just after New York's close when QQQ ended the day
   in the lowest part of its range, sold after its first close over the last session's high or by the week's last close,

@@ -1,5 +1,6 @@
 // The world fund's rules and its replay on made-up numbers: `conforma run fund/check.conforma`; it stops at the first mistake.
 import "rules.conforma";
+import "books.conforma";
 import "days.conforma";
 
 const NAN: Float = 0.0 / 0.0;
@@ -145,6 +146,26 @@ def the_replay() {
   assert(cleaned([Day(0, 100.0, 10000.0), Day(1, 101.0, 102.0), Day(2, 10300.0, 10250.0), Day(3, 20000.0, 20000.0)]) == [Day(0, 10000.0, 10000.0), Day(1, 10100.0, 10200.0), Day(2, 10300.0, 10250.0)], "pounds among pence, and a price that cannot be");
 }
 
+// The share books' loss budget, on an account of 50,000 pounds.
+def paused(market: Float, together: Float, worth: Float) -> String {
+  return match (verdict(Sold(market, together, worth))) {
+    Buying => "",
+    Paused(why) => why,
+  };
+}
+
+def the_books() {
+  assert(paused(0.0, 0.0, 50000.0) == "" && paused(900.0, 1200.0, 50000.0) == "", "nothing lost: buying");
+  assert(paused(-249.0, -249.0, 50000.0) == "", "under half a per cent lost: buying");
+  assert(paused(-250.0, -250.0, 50000.0) == "its shares lost 0.5% of the account in 90 days (0.5% at most)", "half a per cent lost: paused");
+  assert(paused(-120.0, -499.0, 50000.0) == "" && paused(20.0, -500.0, 50000.0) == "the markets' shares together lost 1.0% of the account in 90 days (1.0% at most)", "every market pauses at one per cent together");
+  assert(paused(-250.0, -250.0, 60000.0) == "", "of the account's value now");
+  for bad in [NAN, 0.0, -1.0] {
+    assert(paused(0.0, 0.0, bad) != "", "the account's value not known: paused");
+  }
+  assert(paused(NAN, 0.0, 50000.0) != "" && paused(0.0, NAN, 50000.0) != "", "a result not known: paused");
+}
+
 def main() {
   the_part();
   the_limits();
@@ -152,5 +173,6 @@ def main() {
   the_unknown();
   every_account();
   the_replay();
+  the_books();
   print("the world fund's rules: OK");
 }
