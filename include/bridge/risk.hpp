@@ -35,14 +35,19 @@ struct Limits {
   double drawdown = 0.08;  // under the account's highest value: no new buys until `resumed` is set again
   double perShare = 0.05;  // the most in one share
   double perIndex = 0.5;   // the most in the index CFD, at its full exposure
+  double perFund = 0.3;    // the most in the world fund (bridge/fund.hpp)
   double invested = 1;     // the most in everything together, the CFD at its full exposure: nothing bought on margin
   std::string resumed;     // set by hand to a new date: the day's start and the highest value counted afresh from now
   std::string wrong;       // the file cannot be used: no new buys
 };
+// The world fund: iShares Core MSCI World, in London, in pence. Its own limit is this one listing's alone.
+inline const std::string kFund = "SWDA";
+inline bool isFund(const Share& s) { return s.symbol == kFund && s.currency == "GBP" && s.secType == "STK"; }
+
 inline Limits limits(const std::filesystem::path& file) {
   Limits l;
   if (!std::filesystem::exists(file)) return l;
-  const std::map<std::string, double*> parts{{"dayLoss", &l.dayLoss}, {"drawdown", &l.drawdown}, {"perShare", &l.perShare}, {"perIndex", &l.perIndex}, {"invested", &l.invested}};
+  const std::map<std::string, double*> parts{{"dayLoss", &l.dayLoss}, {"drawdown", &l.drawdown}, {"perShare", &l.perShare}, {"perIndex", &l.perIndex}, {"perFund", &l.perFund}, {"invested", &l.invested}};
   try {
     const ojson j = ojson::parse(std::ifstream(file));
     for (const auto& [k, v] : j.items()) {
@@ -164,6 +169,21 @@ inline double cost(Broker& ib, const Account& a, const Share& s, double qty, dou
   return qty * price * a.rate(s.currency) / (s.currency == "GBP" && s.secType != "CFD" ? 100 : 1);  // London's prices are in pence
 }
 
+// What the account holds and waits to buy, in its currency: of the one contract, and of everything together (a CFD at its
+// full exposure; NaN: not known).
+struct Exposure {
+  double one = 0, all = 0;
+};
+inline Exposure exposure(Broker& ib, const Account& a, const std::vector<Holding>& held, int conId) {
+  Exposure e;
+  const auto add = [&](int id, double v) { e.all += v, e.one += id == conId ? v : 0; };
+  for (const Holding& h : held)
+    add(h.share.conId, std::fabs(h.share.secType != "CFD" && h.value != 0 ? h.value : h.qty * h.marketPrice) * a.rate(h.share.currency));
+  for (const Ord& w : ib.openOrders())
+    if (w.action == "BUY" && !w.dead() && w.status != "Filled" && w.qty > w.filled) add(w.share.conId, cost(ib, a, w.share, w.qty - w.filled, w.limit));
+  return e;
+}
+
 // Why this buy may not go to IBKR ("": it may).
 inline std::string refusedBuy(Broker& ib, const Share& s, const NewOrder& o, const Limits& l, const std::filesystem::path& dir) {
   const auto held = ib.portfolio();
@@ -178,23 +198,13 @@ inline std::string refusedBuy(Broker& ib, const Share& s, const NewOrder& o, con
   if (std::isnan(a.value)) return "IBKR did not give the account's value: not bought";
   if (const std::string why = keep(dir, l, a.value); !why.empty()) return "no new buys: " + why;
   if (!shorts.empty()) return "no new buys while IBKR lists " + shorts + " as sold short (/flatten buys it back)";
-  double one = cost(ib, a, s, o.qty, o.limit), all = one;
-  for (const Holding& h : held) {
-    const double v = std::fabs(h.share.secType != "CFD" && h.value != 0 ? h.value : h.qty * h.marketPrice) * a.rate(h.share.currency);
-    all += v;
-    if (h.share.conId == s.conId) one += v;
-  }
-  for (const Ord& w : ib.openOrders()) {
-    if (w.action != "BUY" || w.dead() || w.status == "Filled" || !(w.qty > w.filled)) continue;
-    const double v = cost(ib, a, w.share, w.qty - w.filled, w.limit);
-    all += v;
-    if (w.share.conId == s.conId) one += v;
-  }
+  const Exposure now = exposure(ib, a, held, s.conId);
+  const double more = cost(ib, a, s, o.qty, o.limit), one = now.one + more, all = now.all + more;
   if (std::isnan(all)) return "what it costs in " + a.currency + " is not known (no price or no exchange rate from IBKR): not bought";
   const auto over = [&](double x, double most, const std::string& in) {
     return x <= most * a.value * (1 + 1e-9) ? std::string() : std::format("it would put {:.1f}% of the account in {}, over the {}% allowed", 100 * x / a.value, in, g(100 * most));
   };
-  const std::string why = over(one, s.secType == "CFD" ? l.perIndex : l.perShare, s.symbol);
+  const std::string why = over(one, s.secType == "CFD" ? l.perIndex : isFund(s) ? l.perFund : l.perShare, s.symbol);
   return why.empty() ? over(all, l.invested, "all positions together") : why;
 }
 

@@ -102,6 +102,15 @@ int main() {
     limits(R"({"invested": 0.4})");
     expect(!a.buy(uk, 1000, 249) && says(a.why, "all positions together"), "everything together over its part", a.why);
   }
+  {  // the world fund's own part: this one listing's alone
+    fresh();
+    Account a;
+    const Share swda{14, "SWDA", "LSEETF", "", "GBP"};
+    expect(a.buy(swda, 125, 10000, false), "a quarter of the account in the world fund");
+    a.trades.clear();
+    expect(!a.buy(swda, 151, 10000) && says(a.why, "over the 30% allowed"), "over its own part", a.why);
+    expect(!a.buy({14, "SWDA", "SMART", "", "USD"}, 100, 100) && says(a.why, "over the 5% allowed"), "the same name in another currency: a share like any other", a.why);
+  }
   {  // the day's loss
     fresh();
     Account a;

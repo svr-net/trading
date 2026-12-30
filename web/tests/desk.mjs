@@ -297,6 +297,21 @@ await step('positions first, before the market tiles, each with its market, sess
     return !heads.includes('Status') && under?.textContent === 'stop and take-profit working' && under.colSpan === heads.length && heads.includes('Market') && heads.includes('Session') && (pos.compareDocumentPosition(mk) & Node.DOCUMENT_POSITION_FOLLOWING);
   }, null, { timeout: 10000 });
 });
+await step('the world fund among the positions: its book, why it has no stop, no session', async () => {
+  const saved = [files['bridge/cloud/account.json'], files['bridge/cloud/UK/state.json']], acct = JSON.parse(saved[0]), uk = JSON.parse(saved[1]);
+  acct.positions.push({ symbol: 'SWDA', exchange: 'LSEETF', currency: 'GBP', qty: 124, avgCost: 100, price: 101, value: 12524, unrealized: 124 });
+  uk.held.push({ ticker: 'SWDA', qty: 124, since: '2026-12-02', entry: 100, price: 101, take: null, stop: null, takeRel: null, stopRel: null, session: null, open: 124, ret: 0.01, status: 'the world fund: kept at a quarter of the account, past Friday', protected: true });
+  files['bridge/cloud/account.json'] = JSON.stringify(acct), files['bridge/cloud/UK/state.json'] = JSON.stringify(uk);
+  const p6 = await ctx.newPage();
+  p6.on('pageerror', (e) => errors.push(e.message));
+  await p6.goto(base);
+  await p6.waitForFunction(() => {
+    const t = document.getElementById('positions'), row = [...t.querySelectorAll('tbody tr')].find((r) => /SWDA/.test(r.textContent)), under = row?.nextElementSibling?.querySelector('td.under');
+    return /\+1\.0/.test(row?.textContent) && /UK/.test(row.textContent) && /^the world fund: kept at a quarter/.test(under?.textContent) && !under.classList.contains('neg') && !/124|12524/.test(t.textContent);
+  }, null, { timeout: 10000 });
+  await p6.close();
+  [files['bridge/cloud/account.json'], files['bridge/cloud/UK/state.json']] = saved;
+});
 await step('the market section as wide as the tiles above it', async () => {
   const w = await page.evaluate(() => [document.getElementById('mkt-title').closest('section').getBoundingClientRect().width, document.getElementById('markets').getBoundingClientRect().width]);
   if (Math.abs(w[0] - w[1]) > 2) throw new Error(`market ${w[0]} vs tiles ${w[1]}`);

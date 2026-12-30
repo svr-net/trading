@@ -5,7 +5,8 @@
     "EU": true,
     "US": "near",
     "APAC": true,
-    "INDEX": "near"
+    "INDEX": "near",
+    "FUND": true
   },
-  "note": "The bridge's automatic buying (the day's orders placed by the multi-day book). \"buys\": false places no new buys anywhere; a market set to false places none there, one set to \"near\" only its near-close buys. Selling, the brackets' 5-minute checks and the closes keep running either way. The gateway workflow puts this file beside the bridge's history every round."
+  "note": "The bridge's automatic buying (the day's orders placed by the multi-day book). \"buys\": false places no new buys anywhere; a market set to false places none there, one set to \"near\" only its near-close buys. FUND is the world fund (docs/ibkr.md): true keeps it at a quarter of the account, anything else buys none of it. Selling, the brackets' 5-minute checks and the closes keep running either way. The gateway workflow puts this file beside the bridge's history every round."
 }

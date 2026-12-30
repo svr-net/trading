@@ -24,6 +24,8 @@
 //               an early-closing day: the CFD stops with the market); the week's last session: from C-5, what it holds sold
 //   mom-after   C+5 to C+270: the week's result; anything still held noted for the next open
 //   mom-left    from a session's open to 30 minutes before its close: what an earlier week left, sold at market
+// The world fund (bridge/fund.hpp; the UK's, on London's sessions):
+//   fund        10:00 to 20 minutes before the close step, every 10 minutes until done, 6 times at most: kept at its part
 #pragma once
 
 #include <chrono>
@@ -99,6 +101,7 @@ struct World {
   bool dip = false;                           // the index trade is the market's, and New York holds a session today
   bool dipHeld = false, dipLast = false;      // it holds a position; the week's last session in New York
   std::string dipCloses;                      // New York's close when early (hh:mm); "" the usual
+  bool fund = false;                          // the world fund is the market's
 };
 // The market's usual close (hh:mm): its open and its regular session (the US 16:00, the UK 16:30).
 inline std::string usualClose(const std::string& m) {
@@ -178,6 +181,7 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
     else if (between(from, shut(-10)) && mayTry(w, "dip-plan", 180, 0)) out.push_back("dip-plan");
   }
   if (!w.session) return out;
+  if (w.fund && up && between(at(m, "10:00", w.now), close(-20)) && !isDone("fund") && !running("fund") && mayTry(w, "fund", 10, 6)) out.push_back("fund");
   const bool session = between(at(m, t.place, w.now, -30), close(-15));
   if (up && session && !isDone("leftovers") && mayTry(w, "leftovers", 5, 3)) out.push_back("leftovers");
   const auto lt = w.attempts.find("leftovers");

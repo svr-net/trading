@@ -51,8 +51,9 @@ jobs:
           cache-to: type=registry,ref=ghcr.io/svr-net/trading-ibkr:buildcache,mode=max,ignore-error=true
           push: false
 
-  # The week's rules in Conforma (week/, docs/week.md): Conforma built from the commit named here, then the rules and the
-  # replay checked, in their usual form, and their checks run compiled.
+  # The rules in Conforma, the week's (week/, docs/week.md) and the world fund's (fund/, docs/ibkr.md): Conforma built from
+  # the commit named here (the bridge image's too: docker/ibkr/Dockerfile.ibkr), then the rules and the replays checked, in
+  # their usual form, and their checks run compiled.
   week:
     runs-on: ubuntu-24.04
     env:
@@ -74,9 +75,10 @@ jobs:
           mkdir -p ~/conforma && cp -r include build/conforma build/libconforma.a ~/conforma/
       - name: The rules and the replay
         run: |
-          for f in week/*.conforma; do ~/conforma/conforma check --strict "$f"; ~/conforma/conforma fmt "$f" --check; done
-          for p in check replay; do ~/conforma/conforma build "week/$p.conforma" --runtime ~/conforma -o "$p"; done
-          ./check
+          for f in week/*.conforma fund/*.conforma net/*.conforma; do ~/conforma/conforma check --strict "$f"; ~/conforma/conforma fmt "$f" --check; done
+          grep -q "ARG CONFORMA=$CONFORMA\$" docker/ibkr/Dockerfile.ibkr || { echo "the bridge image builds another Conforma"; exit 1; }
+          for r in week fund; do for p in check replay; do ~/conforma/conforma build "$r/$p.conforma" --runtime ~/conforma -o "$r.$p"; done; ./$r.check; done
+          ~/conforma/conforma build net/net.conforma --runtime ~/conforma -o net.run && ./net.run check
 
   e2e:
     runs-on: ubuntu-24.04

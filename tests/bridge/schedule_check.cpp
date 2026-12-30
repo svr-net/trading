@@ -51,7 +51,7 @@ static Day walk(const std::string& m, const std::string& day, sch::World w0, con
   sch::World w = w0;
   const auto* z = sch::zoneOf(m);
   const auto start = z->to_sys(local_days{bridge::parseDay(day).time_since_epoch()}, choose::earliest);
-  const std::set<std::string> markOnOk{"bars", "intraday", "leftovers", "close", "hold-place", "hold-close", "hold-near", "report"};
+  const std::set<std::string> markOnOk{"bars", "intraday", "leftovers", "close", "hold-place", "hold-close", "hold-near", "report", "fund"};
   for (auto t = floor<seconds>(start); t < start + hours(24); t += seconds(30)) {
     w.now = t;
     for (const auto& s : sch::due(m, w)) {
@@ -159,6 +159,16 @@ int main() {
   expect(half.closesAt == "12:30" && hf.first("close", "UK") == "12:20" && hf.last("hold-protect", "UK") == "12:16" && hf.first("report", "UK") == "12:45",
          "London's half day: the close at 12:20, the book protected until 12:16, the report at 12:45 (" + hf.first("close", "UK") + ", " +
              hf.last("hold-protect", "UK") + ", " + hf.first("report", "UK") + ")");
+  // the world fund's look: once on London's day, 6 times at most when it fails, by the market's own switch alone
+  sch::World world = auto0;
+  world.fund = true;
+  const Day fd = walk("UK", "2026-12-02", world), ff = walk("UK", "2026-12-02", world, {"fund"});
+  world.closesAt = "12:30";
+  const Day fh = walk("UK", "2026-12-31", world);
+  world.session = false;
+  expect(uk.count("fund") == 0 && fd.count("fund") == 1 && fd.first("fund", "UK") == "10:00" && ff.count("fund") == 6 && ff.last("fund", "UK") == "10:50" &&
+             fh.first("fund", "UK") == "10:00" && walk("UK", "2026-12-28", world).count("fund") == 0,
+         "the world fund: looked at once, at 10:00; failing, every 10 minutes to " + ff.last("fund", "UK") + "; on a half day too, never on a holiday");
   {  // the exchanges' calendars, as each published them
     const auto days = [](const std::string& m, std::initializer_list<const char*> ds) {
       std::string s;

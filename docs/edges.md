@@ -57,7 +57,24 @@ The index trade holds something on about one session in six, so most of the acco
 | with a world fund for half of it | +10.6% | -12.9% | 1.14 |
 | the world fund alone, all of it | +13.0% | -25.6% | 0.88 |
 
+With the rule the bridge trades (bought under 20%, sold over 30%, its fees in; `fund/`) the quarter gives the same: +7.3% a year, worst
+fall 8.8%.
+
 The two moved together 0.17. These were strong years: the S&P 500 fell 57% in 2007-2009, and a fund for half the account would have taken some 28% with it.
+
+## A neural network
+
+One more try, on the only effect found: a small network in Conforma (`net/net.conforma`: 8 inputs, 12 in the middle, five of them averaged),
+taught each year on the years before it, forecast the S&P 500's next session from its closes since 1975. Bought when the forecast was over the costs (0.04%):
+
+| After costs, a session | 1990-2008 | 2009-2026 |
+|---|---|---|
+| when the network says so | -0.027% (t -1.1) | +0.030% (t 0.9) |
+| after a weak day, no network | +0.028% (t 0.6) | +0.057% (t 1.0) |
+| after a weak day the network would skip | +0.017% (t 0.4) | +0.065% (t 1.2) |
+
+It can learn (`./net-run check`: a pattern planted in noise is found again), but it finds nothing here that pays: as a filter it would skip most of the weak days, the better ones since 2009. (The plain rule here buys after any fall of a
+usual day; the index trade is choosier.) The share model has one too (`neural.hpp`: how wide a share's next days may spread).
 
 ## What the numbers leave out
 
