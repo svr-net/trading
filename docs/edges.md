@@ -152,7 +152,7 @@ mid-2025); the six together +0.05% by week (t 0.4). The S&P 500 +0.20%, the Nasd
 **One more night.** As the index trade earns in its first night, the Nasdaq-100 held for a night after any weak day (under -0.5 usual ones, nothing held, no weekend): +0.09% a night
 to November 2023 (166, t 1.2), then -0.10% on the contract (88, t -1.2). Fails; the account does worse with it.
 
-**53 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
+**55 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
 
 | After | 1 month | 3 months | 6 months | 12 months |
 |---|---|---|---|---|
@@ -189,6 +189,20 @@ session asks for the 100 most like it among those of earlier years (`nearest`). 
 
 It fails: no better than every session. It can find a pattern (`./alike-run check`, one planted in noise). Prices alone have now been asked
 in enough ways; the next question needs something new to ask it of, which is what companies and analysts say (IBKR's news, `docs/ibkr.md` 2g).
+
+## Prices read as text
+
+What a language model does with words, done with prices (`net/text.conforma`): a session is one of 10 words (how far the share moved, in its own usual moves, and whether much more of it traded than usual), the last
+five are a sentence, and the forecast is what followed the same sentence before, the longer sentences leaning on the shorter. Learnt on the sessions before each year only.
+
+| After costs | First half | Second half |
+|---|---|---|
+| 618 US shares, 1.3 million sentences: the 20 best forecasts a week, over like shares | +0.02% a week (t 0.3), from 2018 | +0.00% (t 0.0), from June 2022 |
+| the S&P 500's next session, when the text says to buy | -0.011% (t -0.5), 1990-2008 | -0.020% (t -0.8), 2009-2026 |
+| every session, beside it | -0.014% | +0.012% |
+
+It fails. In shares it reads something, about +0.13% a week in both halves, which is what a round trip costs. It can learn (`./text-run check`: a planted pattern of two words is found, none where none is): turning
+the numbers into words adds nothing to them, and throws some away. Words help where something new is said, which is the next section.
 
 ## The news, ready to be asked
 

@@ -79,7 +79,7 @@ jobs:
           for f in week/*.conforma fund/*.conforma net/*.conforma; do ~/conforma/conforma check --strict "$f"; ~/conforma/conforma fmt "$f" --check; done
           grep -q "ARG CONFORMA=$CONFORMA\$" docker/ibkr/Dockerfile.ibkr || { echo "the bridge image builds another Conforma"; exit 1; }
           for r in week fund; do for p in check replay; do ~/conforma/conforma build "$r/$p.conforma" --runtime ~/conforma -o "$r.$p"; done; ./$r.check; done
-          for p in net alike; do ~/conforma/conforma build net/$p.conforma --runtime ~/conforma -o $p.run && ./$p.run check; done
+          for p in net alike text; do ~/conforma/conforma build net/$p.conforma --runtime ~/conforma -o $p.run && ./$p.run check; done
       - name: The news, read by svr-net/meaning
         run: |
           git init -q .meaning && cd .meaning && git fetch -q --depth 1 https://github.com/svr-net/meaning "$MEANING" && git checkout -q FETCH_HEAD && cd ..

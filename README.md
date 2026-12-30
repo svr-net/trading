@@ -175,10 +175,10 @@ Shares held for a week at most, in [Conforma](https://github.com/svr-net/conform
 stored prices that says in which market they may have money (today: none). Nothing runs them on the account.
 See [docs/week.md](docs/week.md).
 
-## A neural network, and days like today (`net/`)
+## A neural network, days like today, and prices as text (`net/`)
 
-Two forecasts of the S&P 500's next session in Conforma, tested since 1990: a small network, and what followed the past days
-nearest to today in a Conforma space. Neither earns its costs. Nothing uses them.
+Three forecasts in Conforma: a small network and what followed the past days nearest to today in a Conforma space, for the S&P 500's
+next session since 1990; and a text model that reads each session's move as a word, for US shares too. None earns its costs. Nothing uses them.
 See [docs/edges.md](docs/edges.md).
 
 ## The news (`news/`)
