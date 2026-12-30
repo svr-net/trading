@@ -174,10 +174,10 @@ class Bridge {
     int fails = 0, closed = 0, restarts = 0;
     std::string checked, restarted, note;
   } gateway;
-  bool buys = true;
-  enum class Buys { none, near, all };  // config/buys.json: false; "near" (its near-close buys alone); else all
-  std::map<std::string, Buys> buysIn;   // the markets that do not make them all
-  std::string buysNote = "on (config/buys.json not read yet)";
+  bool buys = false;                     // automatic buying: nothing until config/buys.json is read
+  enum class Buys { none, near, all };  // its markets: false; "near" (its near-close buys alone); else all
+  std::optional<std::map<std::string, Buys>> buysIn;  // the markets that do not make them all (none: not read yet)
+  std::string buysNote = "off until config/buys.json is read";
 
   // The bridge's last actions, kept in its history folder (actions-<role>.json): a restart or an update keeps them,
   // and the trading bridge's status shows the data bridge's with its own.
@@ -329,8 +329,9 @@ class Bridge {
   }
   Buys marketBuys(const std::string& m) {
     std::lock_guard<std::mutex> l(m_);
-    const auto i = buysIn.find(m);
-    return i == buysIn.end() ? Buys::all : i->second;
+    if (!buysIn) return Buys::none;
+    const auto i = buysIn->find(m);
+    return i == buysIn->end() ? Buys::all : i->second;
   }
 
   // --- a step: the bars fetches paused while it runs (they slow the gateway's other answers)
@@ -852,8 +853,6 @@ class Bridge {
     });
     const bool over = !live(m);
     if (d.ok && !got.is_null()) {
-      const Buys on = marketBuys(m);
-      got["buys"] = on == Buys::near ? ojson("near") : ojson(on == Buys::all);
       const auto next = bridge::calendar::upcoming(m, today(m), 1);
       chance::add(got, !next.empty() && clockNow() >= next[0].opens && clockNow() < next[0].closes, [&](const std::string& code) { return sessionsOf(m, code); });
     }
@@ -1315,6 +1314,8 @@ class Bridge {
         if (!hit) return reply(202, {{"error", note.empty() ? "being read from IBKR: ask again in a minute" : note}, {"shares", ojson::array()}});
         ojson out = hit->second;
         out["age"] = ago(hit->first), out["note"] = note;
+        const Buys on = marketBuys(m);
+        out["buys"] = on == Buys::near ? ojson("near") : ojson(on == Buys::all);
         {
           std::lock_guard<std::mutex> l(m_);
           out["checks"] = checksLog.count(m) ? checksLog[m] : ojson();  // the market's checks today (count, last, interval)

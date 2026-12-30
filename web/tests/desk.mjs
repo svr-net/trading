@@ -34,8 +34,9 @@ const files = {
       { label: 'Position profit', value: 15.25, currency: 'GBP', profit: true }],
     positions: [{ symbol: 'AAA', exchange: 'LSE', currency: 'GBP', qty: 10, avgCost: 349.5, price: 351, value: 3510, unrealized: 15 }] }),
   'bridge/cloud/INDEX/state.json': JSON.stringify({ market: 'INDEX', date: today, shares: [], held: [], buys: false }),
-  'bridge/cloud/US/state.json': JSON.stringify({ market: 'US', date: today, shares: [], held: [], buys: 'near' }),
-  'bridge/cloud/EU/state.json': JSON.stringify({ market: 'EU', date: today, shares: [], held: [], charge: 4 }),
+  // an earlier day's states: the switch and what IBKR charges still hold
+  'bridge/cloud/US/state.json': JSON.stringify({ market: 'US', date: '2026-12-10', shares: [], held: [], buys: 'near' }),
+  'bridge/cloud/EU/state.json': JSON.stringify({ market: 'EU', date: '2026-12-10', shares: [], held: [], charge: 4 }),
   'bridge/cloud/UK/state.json': JSON.stringify({ market: 'UK', date: today, checks: { day: today, count: 42, last: now, ok: true, every: 5, searched: 412, fault: '' },
     sessions: [{ day: today, opens: new Date(Date.now() - 3600e3).toISOString(), closes: new Date(Date.now() + 7200e3).toISOString() }],
     shares: [{ ticker: 'AAA', currency: 'GBP', state: 'bought, held', bought: 10, buy: 349.5, sold: 0, held: 10, pnl: 0, open: 15 }],
