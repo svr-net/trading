@@ -1,6 +1,6 @@
 # Daily Trades
 
-One model, no strategy, for the UK, Europe, the US, Asia-Pacific and Xetra index ETFs (INDEX),
+One model, no strategy, for the UK, Europe, the US, Asia-Pacific and Xetra index ETFs (INDEX, which trades the Nasdaq-100 instead: below),
 run every evening by a C++ engine. A page shows the next session's orders and the model's
 backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at Interactive Brokers.
 
@@ -74,6 +74,12 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   A market with `"near": {"under": FUND}` buys only while that index fund ended the session before under its average of
   the last 200 (`underAverage`): on daily bars from 2020 the US buys made 0.5 to 0.9% each then and nothing on the other
   days (29 December 2026). `config/buys.json` set to `"near"` keeps a market's other buys off.
+- **The index trade (`include/bridge/dip.hpp`, INDEX's):** IBKR gives this account no 5-minute prices of Xetra's funds, so
+  INDEX trades the Nasdaq-100 through one index CFD (IBUST100): bought just after New York's close when QQQ ended the day
+  in the lowest part of its range, sold after its first close over the last session's high or by the week's last close,
+  with a stop at IBKR that rises with the price at every 5-minute check. How weak a close and how far the stop are learnt
+  each day on IBKR's 10 years of QQQ's daily bars; its test (on the page) gives each year the settings learnt on the
+  years before. Its state is `dip.json` beside the history.
 - **Backtest:** walk-forward, after IBKR's costs (tiered commission, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the

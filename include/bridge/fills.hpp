@@ -24,12 +24,12 @@
 namespace bridge {
 
 // An order reference of one of the market's books: the day's (ofm-<M>-), the hold book's (H-) and its stops (S), and
-// weekly momentum's (M-, MM-); never another market's whose name starts the same (UKP).
+// the index trade's (D-); never another market's whose name starts the same (UKP).
 // Whatever day it names (a held position's stop placed days before fills today): IBKR's executions are today's.
 inline bool marketRef(const std::string& ref, const std::string& market) {
   const std::string p = "ofm-" + market;
   if (ref.rfind(p, 0) != 0) return false;
-  for (const std::string k : {"-", "H-", "S", "M-", "MM-"})
+  for (const std::string k : {"-", "H-", "S", "D-"})
     if (ref.compare(p.size(), k.size(), k) == 0) return true;
   return false;
 }

@@ -89,7 +89,7 @@ static std::string noted() {
     for (const auto& f : bridge::withNoted(listed, file, now)) s += f.execId + " " + f.share.symbol + " " + f.time + ";";
     return s;
   };
-  const auto uk = fill("1", "AAA", "ofm-UKH-2026-12-28", "15:00"), us = fill("2", "BBB", "ofm-USM-2026-12-28", "20:35"), au = fill("3", "CCC", "ofm-APACH-2026-12-29", "23:15"),
+  const auto uk = fill("1", "AAA", "ofm-UKH-2026-12-28", "15:00"), us = fill("2", "BBB", "ofm-USH-2026-12-28", "20:35"), au = fill("3", "CCC", "ofm-APACH-2026-12-29", "23:15"),
              sg = fill("4", "DDD", "ofm-APACH-2026-12-29", "01:10");
   check(ids({uk, us, au}, at(0, 23, 20)) == "1 AAA 15:00;2 BBB 20:35;3 CCC 23:15;", "before midnight: what the gateway lists, each once");
   check(ids({}, at(1, 0, 5)) == "2 BBB 20:35;3 CCC 23:15;", "after midnight London: New York's and Sydney's days go on, London's ended");
@@ -193,53 +193,53 @@ static std::string state() {
     check(ht.size() == 1 && ht[0]["ticker"] == "EEE" && ht[0]["qty"] == 4 && ht[0]["since"] == TODAY && ht[0]["session"] == "1 of 1" && ht[0]["stop"] == 46 &&
               ht[0]["take"] == 55 && ht[0]["entry"] == 49,
           "today's buy held from its fill: " + ht.dump());
-    // the other books' shares (weekly momentum's, one an earlier week left): held rows beside the hold book's, said how
+    // the other books' shares (the index trade's): held rows beside the hold book's, said how
     // each leaves, protected by it (no bracket); the sessions only of the week's
-    bt.fill(buy(bt, "CCC", 10, "ofm-UKM-" + TODAY), 10, 79);
+    bt.fill(buy(bt, "CCC", 10, "ofm-UKD-" + TODAY), 10, 79);
     bt.place(share("CCC"), NewOrder::of("SELL", "MKT", 4, 0, 0, "ofm-UKSL-" + TODAY, "DAY"));  // 4 sold by another step
     bt.fill(bt.trades.back().get(), 4, 80);
-    bt.fill(buy(bt, "DDD", 5, "ofm-UKM-2026-11-09"), 5, 98);
+    bt.fill(buy(bt, "DDD", 5, "ofm-UKD-2026-11-09"), 5, 98);
     bt.shorts = true;
     bt.place(share("BBB"), NewOrder::of("SELL", "MKT", 3, 0, 0, "ofm-UKSL-" + TODAY, "DAY"));  // sold though none is held: short, at 121 (120 now: a gain)
     bt.fill(bt.trades.back().get(), 3, 121);
-    const ojson others = {{"CCC", {{"since", TODAY}, {"days", 4}, {"closes", 1}, {"qty", 10}, {"entry", 79}, {"exit", "weekly momentum: sold at the close of 2026-12-24"}}},
-                          {"DDD", {{"since", "2026-11-09"}, {"qty", 5}, {"exit", "weekly momentum, left from 2026-11-09: sold at market"}}},
+    const ojson others = {{"CCC", {{"since", TODAY}, {"days", 4}, {"closes", 1}, {"qty", 10}, {"entry", 79}, {"exit", "the index trade: sold by the close of 2026-12-24"}}},
+                          {"DDD", {{"since", "2026-11-09"}, {"qty", 5}, {"exit", "the index trade: sold after a close over the last high"}}},
                           {"BBB", {{"since", TODAY}, {"days", 1}, {"closes", 0}, {"exit", "short: bought back today"}}}};
     const ojson so = bridge::steps::state(bt, "UK", "EEE", TODAY, today, others);
     ojson ho = ojson::object();
     for (const auto& r : so["held"]) ho[r["ticker"].get<std::string>()] = r;
-    check(ho.size() == 4 && ho["EEE"]["stop"] == 46 && ho["BBB"]["qty"] == -3 && ho["BBB"]["ret"].get<double>() > 0 && ho["BBB"]["status"] == "short: bought back today" && ho["CCC"]["status"] == "weekly momentum: sold at the close of 2026-12-24" && ho["CCC"]["protected"] == true &&
+    check(ho.size() == 4 && ho["EEE"]["stop"] == 46 && ho["BBB"]["qty"] == -3 && ho["BBB"]["ret"].get<double>() > 0 && ho["BBB"]["status"] == "short: bought back today" && ho["CCC"]["status"] == "the index trade: sold by the close of 2026-12-24" && ho["CCC"]["protected"] == true &&
               ho["CCC"]["session"] == "2 of 4" && ho["CCC"]["entry"] == 79 && ho["CCC"]["qty"] == 6 && ho["CCC"]["stop"].is_null() && ho["DDD"]["session"].is_null() &&
-              ho["DDD"]["status"] == "weekly momentum, left from 2026-11-09: sold at market" && ho["DDD"]["since"] == "2026-11-09",
+              ho["DDD"]["status"] == "the index trade: sold after a close over the last high" && ho["DDD"]["since"] == "2026-11-09",
           "the other books' shares held beside the hold book's (no more than IBKR holds, a short sale too), each said how it leaves: " + ho.dump());
-    // the card's day counts every book's shares (28 Dec: three weekly positions held, the card said none)
+    // the card's day counts every book's shares (28 Dec: three positions of another book held, the card said none)
     std::map<std::string, ojson> sh;
     for (const auto& r : so["shares"]) sh[r["ticker"]] = r;
     check(so["day"]["bought"] == 3 && so["day"]["held"] == 4 && so["day"]["pnl"] == 4 && sh["BBB"]["state"] == "sold short, held" && sh["CCC"]["pnl"] == 4,
           "the day of every book: three bought, a short sale, four held, what the sale made: " + so["day"].dump());
     // a share bought on an earlier day and sold today: its profit is IBKR's (SYRE, 24 Dec: shown as 0)
     FakeBroker be;
-    be.fill(buy(be, "AAA", 3, "ofm-UKM-2026-11-16"), 3, 350);
+    be.fill(buy(be, "AAA", 3, "ofm-UKD-2026-11-16"), 3, 350);
     be.fillsFrom = 1;
-    be.place(share("AAA"), NewOrder::of("SELL", "LMT", 3, 380, 0, "ofm-UKM-2026-11-16-xT", "GTC"));
+    be.place(share("AAA"), NewOrder::of("SELL", "LMT", 3, 380, 0, "ofm-UKD-2026-11-16-xT", "GTC"));
     be.fill(be.trades.back().get(), 3, 380);
     const ojson se = bridge::steps::state(be, "UK", "", TODAY);
     check(se["day"]["pnl"] == 90 && se["day"]["held"] == 0 && se["shares"][0]["state"] == "sold (take-profit)", "sold today, bought before: " + se.dump());
-    // weekly momentum's positions keep their learnt take-profit and stop (guarded): protected only while a stop works
+    // another book's positions keep their take-profit and stop (guarded): protected only while a stop works
     ojson g = others;
     g["CCC"]["guarded"] = true, g["CCC"]["bracketStop"] = 74, g["CCC"]["bracketTake"] = 88;
     const ojson bare = bridge::steps::state(bt, "UK", "EEE", TODAY, today, g);
     ojson hb = ojson::object();
     for (const auto& r : bare["held"]) hb[r["ticker"].get<std::string>()] = r;
-    check(hb["CCC"]["status"] == "NO STOP WORKING; weekly momentum: sold at the close of 2026-12-24" && hb["CCC"]["protected"] == false && hb["CCC"]["stop"] == 74 &&
+    check(hb["CCC"]["status"] == "NO STOP WORKING; the index trade: sold by the close of 2026-12-24" && hb["CCC"]["protected"] == false && hb["CCC"]["stop"] == 74 &&
               hb["CCC"]["take"] == 88,
-          "weekly momentum's position without its stop working: not protected, said so: " + hb["CCC"].dump());
-    bt.place(share("CCC"), NewOrder::of("SELL", "STP", 6, 0, 74, "ofm-UKM-" + TODAY + "-xL", "GTC").oca("g"));
-    bt.place(share("CCC"), NewOrder::of("SELL", "LMT", 6, 88, 0, "ofm-UKM-" + TODAY + "-xT", "GTC").oca("g"));
+          "another book's position without its stop working: not protected, said so: " + hb["CCC"].dump());
+    bt.place(share("CCC"), NewOrder::of("SELL", "STP", 6, 0, 74, "ofm-UKD-" + TODAY + "-xL", "GTC").oca("g"));
+    bt.place(share("CCC"), NewOrder::of("SELL", "LMT", 6, 88, 0, "ofm-UKD-" + TODAY + "-xT", "GTC").oca("g"));
     const ojson guarded = bridge::steps::state(bt, "UK", "EEE", TODAY, today, g);
     ojson hg = ojson::object();
     for (const auto& r : guarded["held"]) hg[r["ticker"].get<std::string>()] = r;
-    check(hg["CCC"]["status"] == "stop and take-profit working; weekly momentum: sold at the close of 2026-12-24" && hg["CCC"]["protected"] == true,
+    check(hg["CCC"]["status"] == "stop and take-profit working; the index trade: sold by the close of 2026-12-24" && hg["CCC"]["protected"] == true,
           "with its stop and take-profit working at IBKR: protected, both said, then how it leaves: " + hg["CCC"].dump());
   }
   b.cancel(b.where([](const T& x) { return x.order.ref == "ofm-UKSL-2026-11-19" && x.status != "Cancelled"; })[0]->id);

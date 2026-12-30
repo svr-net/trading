@@ -15,12 +15,12 @@ namespace bridge::test {
 
 inline const std::map<std::string, int>& conIds() {
   static const std::map<std::string, int> m{{"AAA", 1}, {"BBB", 2}, {"CCC", 3}, {"DDD", 4}, {"EEE", 5}, {"XXX", 6},
-                                            {"MC", 7},  {"BRK B", 8}, {"BHP", 9}, {"D05", 10}, {"SPY", 11}};
+                                            {"MC", 7},  {"BRK B", 8}, {"BHP", 9}, {"D05", 10}, {"SPY", 11}, {"QQQ", 12}, {"IBUST100", 13}};
   return m;
 }
 inline const std::map<std::string, double>& closes() {
   static const std::map<std::string, double> m{{"AAA", 350.0}, {"BBB", 120.0}, {"CCC", 80.0}, {"DDD", 100.0}, {"EEE", 50.0}, {"XXX", 100.0},
-                                               {"MC", 500.0},  {"BRK B", 480.0}, {"BHP", 45.0}, {"D05", 50.0}, {"SPY", 600.0}};
+                                               {"MC", 500.0},  {"BRK B", 480.0}, {"BHP", 45.0}, {"D05", 50.0}, {"SPY", 600.0}, {"QQQ", 600.0}, {"IBUST100", 25000.0}};
   return m;
 }
 
@@ -54,12 +54,19 @@ class FakeBroker : public Broker {
     const std::string sym = !s.symbol.empty() ? s.symbol : symOf(s.conId);
     if (!conIds().count(sym)) return {};
     const std::string ex = s.exchange.empty() ? "LSE" : s.exchange;
-    return {conIds().at(sym), sym, ex, "LSE", "GBP"};
+    if (refused.count(sym)) return {};
+    Share q{conIds().at(sym), sym, ex, "LSE", "GBP"};
+    q.secType = s.secType;
+    return q;
   }
   Share exitShare(const Share& s) override {
     const Share q = qualify({s.conId, s.conId != 0 ? "" : s.symbol, "", "", ""});
     return q.valid() ? q.routed(q.primaryExchange) : Share{};
   }
+  std::set<std::string> refused;  // shares IBKR does not know
+  std::map<std::string, double> priceOf;  // a share's price now (else its last close)
+  std::vector<Bar> daily;  // the daily bars of any share asked for
+  std::vector<Bar> bars(const Share&, const std::string&, int) override { return daily; }
   Ticks ticks(const Share&) override { return {{}, 0.5, 1.0}; }
   double referenceClose(const Share& s) override { return closes().at(s.symbol); }
   double floorPrice(const Share& s) override { if (noSales.count(s.symbol)) return std::nan(""); return roundTo(closes().at(s.symbol) * 0.97, 0.5, "down"); }
@@ -91,7 +98,7 @@ class FakeBroker : public Broker {
   }
   std::vector<Holding> portfolio() override {
     std::vector<Holding> r;
-    for (const auto& p : positions()) r.push_back({p.share, p.qty, closes().at(p.share.symbol), 0, p.avgCost});
+    for (const auto& p : positions()) r.push_back({p.share, p.qty, priceOf.count(p.share.symbol) ? priceOf[p.share.symbol] : closes().at(p.share.symbol), 0, p.avgCost});
     return r;
   }
   static Ord ord(const T& t) {

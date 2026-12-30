@@ -51,13 +51,13 @@ double fin(double x) { return std::isfinite(x) && std::fabs(x) < 1e300 ? x : 0; 
   ::Contract c;
   if (s.conId != 0) c.conId = s.conId;
   if (!s.symbol.empty() && s.conId == 0) c.symbol = s.symbol;
-  c.secType = "STK";
+  c.secType = s.secType;
   if (!s.exchange.empty()) c.exchange = s.exchange;
   if (!s.currency.empty() && s.conId == 0) c.currency = s.currency;
   if (!s.primaryExchange.empty() && s.conId == 0) c.primaryExchange = s.primaryExchange;
   return c;
 }
-Share shareOf(const ::Contract& c) { return {int(c.conId), c.symbol, c.exchange, c.primaryExchange, c.currency}; }
+Share shareOf(const ::Contract& c) { return {int(c.conId), c.symbol, c.exchange, c.primaryExchange, c.currency, c.secType}; }
 
 Ord ordOf(const ::Contract& c, const ::Order& o, const ::OrderState* st) {
   Ord r;
@@ -634,7 +634,7 @@ std::vector<Bar> Ib::history(const Share& s, const std::string& end, const std::
   auto r = m.req(id);
   {
     std::lock_guard<std::mutex> g(m.sendM);
-    m.client.reqHistoricalData(id, contractOf(s), end, duration, size, show, 1, 1, false, TagValueListSPtr());
+    m.client.reqHistoricalData(id, contractOf(s), end, duration, size, s.secType == "CFD" && show == "TRADES" ? "MIDPOINT" : show, 1, 1, false, TagValueListSPtr());
   }
   const bool ok = r->wait(seconds);
   m.drop(id);
@@ -953,7 +953,7 @@ int Ib::place(const Share& s, const NewOrder& n) {
   if (!n.goodTill.empty()) o.goodTillDate = n.goodTill;
   if (n.parentId != 0) o.parentId = n.parentId;
   if (!n.ocaGroup.empty()) o.ocaGroup = n.ocaGroup, o.ocaType = 1;  // a fill cancels the others (with block)
-  o.transmit = n.transmit;
+  o.transmit = n.transmit, o.outsideRth = n.outside;
   const ::Contract k = contractOf(s);
   {
     std::lock_guard<std::mutex> l(m.mapsM);

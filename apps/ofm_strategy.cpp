@@ -1806,7 +1806,7 @@ int main(int argc, char** argv) {
     }
     f << "]";
     // The rescan's levels: every position's take-profit and stop learnt from the price now over the sessions it has left,
-    // held on or not (the bridge's other books keep their positions' limits at them: weekly momentum's): the one
+    // held on or not: the one
     // expected to gain most, else the one that costs it least. A position with too few days to learn from gets the
     // median learnt stop distance of the others (in its own sigmas), or with none the widest a position may have
     // (kHeldStopMax): every position has a stop.

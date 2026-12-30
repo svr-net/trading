@@ -14,8 +14,7 @@
 //   SGX    no list: sgx.com does not serve its calendar to the bridge's tools (every weekday a full session)
 // A market's desk keeps its exchange's days (US NYSE, UK LSE, EU Euronext, APAC ASX, INDEX Xetra); a share listed on
 // another exchange than its market's (EU's Frankfurt shares, APAC's Singapore ones) trades on a day only when its own
-// exchange is open through the market's close (shareOpen). Weekly momentum (bridge/momentum.hpp) buys on a week's
-// first session and sells at its last session's close.
+// exchange is open through the market's close (shareOpen).
 #pragma once
 
 #include <chrono>
@@ -151,14 +150,7 @@ inline bool shareOpen(const std::string& market, const std::string& ticker, cons
 // A full session: held and not closing early.
 inline bool fullSession(const std::string& market, const std::string& day) { return session(market, day) && earlyClose(market, day).empty(); }
 
-// The first and the last session of the day's week (Monday to Friday); "" none (a week without a session).
-inline std::string weekFirst(const std::string& market, const std::string& day) {
-  const auto d = parseDay(day);
-  const auto monday = d - std::chrono::days(std::chrono::weekday{d}.iso_encoding() - 1);
-  for (int i = 0; i < 5; ++i)
-    if (const std::string s = std::format("{:%F}", monday + std::chrono::days(i)); session(market, s)) return s;
-  return "";
-}
+// The last session of the day's week (Monday to Friday); "" none (a week without a session).
 inline std::string weekLast(const std::string& market, const std::string& day) {
   const auto d = parseDay(day);
   const auto monday = d - std::chrono::days(std::chrono::weekday{d}.iso_encoding() - 1);

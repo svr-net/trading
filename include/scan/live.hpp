@@ -88,9 +88,12 @@ struct Real {
 inline std::map<std::string, Real> real(const std::vector<ojson>& records, const std::string& since, const Ranges& ranges = {}) {
   std::map<std::string, Real> out;
   std::set<std::string> bad;  // the shares held from a buy outside its day's range
+  std::map<std::string, const ojson*> last;  // a day reported again (the index trade's, after New York's close): its last report
+  for (const auto& r : records)
+    if (r.value("kind", "") == "result") last[r.value("market", "") + r.value("date", "")] = &r;
   for (const auto& r : records) {
-    if (r.value("kind", "") != "result") continue;
     const std::string market = r.value("market", ""), day = r.value("date", "");
+    if (r.value("kind", "") != "result" || last[market + day] != &r) continue;
     const auto off = [&](const std::string& share, const ojson& price) {
       const auto g = ranges.find(market + " " + day + " " + share);
       return g != ranges.end() && price.is_number() && (price.get<double>() < g->second.first * 0.9999 || price.get<double>() > g->second.second * 1.0001);

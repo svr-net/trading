@@ -13,13 +13,14 @@
 #include <regex>
 #include <string>
 
+#include "bridge/dip.hpp"
 #include "bridge/holds.hpp"
 #include "bridge/ib.hpp"
 #include "bridge/recordings.hpp"
 
 namespace bridge {
 
-// The test order: the market's probe share (VOD, AAPL, BHP, AIR, EXS1) bought 1 at half its last close (on its price
+// The test order: the market's probe share (VOD, AAPL, BHP, AIR; INDEX: its index CFD) bought 1 at half its last close (on its price
 // ticks), a day limit; live or filled: accepted (then cancelled); refused: IBKR's reason (2139: paper trading not
 // acknowledged). Numbers in IBKR's messages masked (#).
 inline ojson testOrder(const std::string& market) {
@@ -32,9 +33,10 @@ inline ojson testOrder(const std::string& market) {
     return out;
   }
   out["api"] = true;
-  const std::string probe = rec::probes().at(market);
+  const Share ask = market == dip::kMarket ? dip::index() : shareOf(rec::probes().at(market), market);  // INDEX trades the index CFD
+  const std::string probe = ask.symbol;
   out["probe"] = probe;
-  const Share q = ib->qualify(shareOf(probe, market));
+  const Share q = ib->qualify(ask);
   const auto masked = [&] {
     ojson m = ojson::array();
     static const std::regex num("\\d+\\.\\d+");

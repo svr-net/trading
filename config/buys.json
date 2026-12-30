@@ -5,7 +5,7 @@
     "EU": true,
     "US": "near",
     "APAC": true,
-    "INDEX": true
+    "INDEX": "near"
   },
   "note": "The bridge's automatic buying (the day's orders placed by the multi-day book). \"buys\": false places no new buys anywhere; a market set to false places none there, one set to \"near\" only its near-close buys. Selling, the brackets' 5-minute checks and the closes keep running either way. The gateway workflow puts this file beside the bridge's history every round."
 }

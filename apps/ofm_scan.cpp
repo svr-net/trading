@@ -2009,9 +2009,7 @@ int cmdCharts(const std::vector<std::string>& a) {
     };
     // the bridge's record (svr-net/eod: its state's holds-<MARKET>.json): today's bars as its 5-minute checks read
     // them, and each share's working buy limit, take-profit and stop at every check that changed one, by session
-    // (a weekly pick's: its own orders', never the evening's learnt bracket, which nothing works at)
     ojson rec = ojson::object();
-    std::set<std::string> weekly;
     if (ojson bs; tryOJson(store + "/bridge/state.json", bs) && bs.contains("files") && bs["files"].is_object()) {
       const auto file = [&](const std::string& name) {
         const auto x = bs["files"].find(name + "-" + M + ".json");
@@ -2019,8 +2017,6 @@ int cmdCharts(const std::vector<std::string>& a) {
         return was.is_object() ? was : ojson::object();
       };
       if (const ojson h = file("holds"); h.contains("intraday") && h["intraday"].is_object()) rec = h["intraday"];
-      if (const ojson h = file("momentum"); h.contains("picks") && h["picks"].is_object())
-        for (const auto& [sym, p] : h["picks"].items()) weekly.insert(code(sym));
     }
     const auto recOf = [&](const char* k, const std::string& sym) -> const ojson* {  // by the desk's name of the share
       if (!rec.contains(k) || !rec[k].is_object()) return nullptr;
@@ -2096,7 +2092,7 @@ int cmdCharts(const std::vector<std::string>& a) {
                 if (x.is_array() && x.size() >= 4 && x[0].is_string() && x[0].get<std::string>() <= t.substr(6)) at = &x;
             if (at) {
               for (std::size_t k = 1; k <= 3; ++k) row.push_back((*at)[k].is_number() && (*at)[k].get<double>() > 0 ? ojson(r5((*at)[k].get<double>() / last - 1)) : ojson());
-            } else if (!weekly.count(sym))
+            } else
               withBracket(row, sym, sessionOf[q], last);  // the bracket working that session
             rows.push_back(row);
           }
@@ -2512,7 +2508,8 @@ int cmdTest() {
       records.push_back(ojson::parse(R"({"kind":"result","market":"US","date":"2026-12-)" + std::to_string(d) +
                                   R"(","fills":[{"side":"BOT","ticker":"A","pnl":null},{"side":"SLD","ticker":"A","pnl":-3,"currency":"USD"},{"side":"SLD","ticker":"A","pnl":1,"currency":"USD"}]})"));
     records.push_back(ojson::parse(R"({"kind":"result","market":"UK","date":"2026-12-21","trades":[{"ticker":"B","sold":4,"pnl":2.5,"currency":"GBP"},{"ticker":"C","sold":0,"pnl":-1,"currency":"GBP"}],"fills":[]})"));
-    check(live::real(records, "2026-12-20").at("UK").text() == "1 trades closed, 1 won, +2.50 GBP after costs", "live: a record without each sale's profit: its trades'");
+    records.push_back(records.back());  // the day reported again
+    check(live::real(records, "2026-12-20").at("UK").text() == "1 trades closed, 1 won, +2.50 GBP after costs", "live: a record without each sale's profit: its trades', a day reported twice counted once");
     const auto lost = live::real(records, "2026-12-22"), few = live::real(records, "2026-12-23");
     std::istringstream bars("date,ticker,open,high,low,close,volume\n2026-12-24,NYSE:S,105,107.7,104.2,105.7,1\n2026-12-28,S,105,106.6,102,102.6,1\n2026-12-28,T,10,11,9,10,1\n");
     live::Ranges ranges;
@@ -2664,11 +2661,6 @@ int cmdTest() {
             "charts: the bridge's levels stepping at each check");
       check(near(a5[2][5], 4.8 / 6 - 1) && near(a5[2][6], 6.5 / 6 - 1) && near(a5[1][5], 1.0 * 185 / 6 - 1),
             "charts: an earlier session's levels from its checks, its learnt bracket before the first");
-      const ojson weeklyUK = {{"picks", {{"AAA", {{"qty", 2}}}}}};
-      writeFile((cd / "eod/bridge/state.json").string(), ojson{{"files", {{"holds-UK.json", holdsUK.dump()}, {"momentum-UK.json", weeklyUK.dump()}}}}.dump());
-      cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string(), (cd / "ix").string()});
-      tryOJson((cd / "site/store/charts5/UK.json").string(), r5);
-      check(r5["LSE:AAA"][1].size() == 5 && near(r5["LSE:AAA"][2][5], 4.8 / 6 - 1), "charts: a weekly pick's bracket only as its own orders worked it");
     }
     fs::remove_all(cd);
     std::cout << "charts: the desk's shares' last 90 bars and last 3 sessions of 5-minute bars as moves from the last close (today's from the bridge's checks), the brackets stepping at each check, no prices; OK\n";
