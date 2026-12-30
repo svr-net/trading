@@ -144,6 +144,18 @@ function renderProfit() {
     return t;
   }));
 }
+// the account's totals in money, small in the header (tools/public.mjs: money)
+function renderMoney() {
+  const m = state.portfolio?.money, box = $('money');
+  const say = (x, d) => new Intl.NumberFormat('en-GB', { style: 'currency', currency: m.currency, minimumFractionDigits: d, maximumFractionDigits: d }).format(x || 0);
+  const rows = !m ? [] : [['Account', m.worth, 0], ['Cash', m.cash, 0], ['In shares', m.invested, 0], ['Open profit', m.unsold, 2, true], ['Realised today', m.sold, 2, true], ['Buying power', m.power, 0]];
+  box.replaceChildren(...rows.filter((x) => typeof x[1] === 'number').map(([k, v, d, profit]) => {
+    const pair = el('div');
+    pair.append(el('dt', k), el('dd', say(v, d), profit && v ? tone(v) : ''));
+    return pair;
+  }));
+  box.hidden = !box.children.length;
+}
 function renderPositions() {
   const p = state.portfolio;
   const rows = (p?.positions || []).slice().sort((a, b) => (b.ret || 0) - (a.ret || 0));
@@ -175,6 +187,7 @@ function renderConn() {
   const ck = lastCheck();
   const list = state.runs && ck && (!state.runs[0] || ck.at > state.runs[0].at) ? [ck, ...state.runs] : state.runs;
   pill($('conn'), list, state.runsWhy, state.portfolio?.at || '');
+  $('conn').hidden = !$('money').hidden && $('conn').dataset.state !== 'bad';  // the money in its place, unless the bridge failed
   if (state.usage) $('conn').title = `GitHub Actions: ${state.usage.minutes} minutes since ${state.usage.since} (the IBKR gateway's runs; free for a public repository)`;
 }
 
@@ -565,9 +578,9 @@ async function refreshAccount() {
       if (state.portfolio?.at) { state.portfolio.age = Math.round((Date.now() - Date.parse(state.portfolio.at)) / 1000); renderPositions(); }
       renderConn(); return;
     }
-    state.portfolio = a ? { profit: a.profit, positions: a.positions || [], at: a.at, age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { positions: [] };
+    state.portfolio = a ? { money: a.money, profit: a.profit, positions: a.positions || [], at: a.at, age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { positions: [] };
   } catch (e) { $('pos-note').textContent = `Account not read: ${e.message}`; }
-  renderProfit(); renderPositions(); renderAlerts(); renderConn();
+  renderMoney(); renderProfit(); renderPositions(); renderAlerts(); renderConn();
 }
 async function refreshTrades(m) {
   try {

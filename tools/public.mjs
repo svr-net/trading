@@ -1,6 +1,6 @@
-// What this public repository and its page may show of the account: which shares, how far each moved, in per cent. Never
-// how much: no account number, no value, no price paid, no quantity, no profit in money (its
-// profit in per cent only). The whole records stay in the
+// What this public repository and its page may show of the account: which shares, how far each moved, in per cent, and the
+// account's own totals in money for the page's header (`money`). Never how much of a share: no account number, no price
+// paid, no quantity, no share's value or profit in money. The whole records stay in the
 // private store (svr-net/eod, bridge/cloud/). Every file is made of the fields named here: one the bridge writes anew
 // is not shown until it is named.
 //   node tools/public.mjs site SITE           the page's folder, before it is published: its store/bridge/, its
@@ -19,8 +19,7 @@ const masked = (s) => (typeof s === 'string' ? s.replace(/(?<![A-Za-z0-9.,])\d+(
 
 // The account's profit as parts of its value, to a hundredth of a per cent: today (`risk`: the bridge's risk-state.json, the
 // day's start at 17:00 in New York and the highest value), on what is held, on what was sold today, under the highest, since
-// the first day recorded (`start`: svr-net/eod's desk/start.json), and how much of it is in shares. The values themselves
-// are not published.
+// the first day recorded (`start`: svr-net/eod's desk/start.json), and how much of it is in shares.
 export function profit(a, risk, start) {
   const of = (label) => (a.tiles || []).find((t) => t.label === label)?.value, worth = of('Net liquidation');
   if (!(worth > 0)) return null;
@@ -29,8 +28,22 @@ export function profit(a, risk, start) {
   return { today: over(risk?.start), unsold: part(of('Position profit')), sold: part(of('Realised today')), under: over(risk?.peak), invested: part(of('In positions')),
     ...(start?.value > 0 ? { since: { day: start.day, ret: over(start.value) } } : {}) };
 }
+// The account's totals in its own currency, for the page's header: whole pounds, its profits to the penny. IBKR's other
+// values, the day's start and the highest one are not published.
+const TOTALS = { worth: ['Net liquidation', 0], cash: ['Cash', 0], invested: ['In positions', 0], unsold: ['Position profit', 2], sold: ['Realised today', 2], power: ['Buying power', 0] };
+export function money(a) {
+  const of = (label) => (a.tiles || []).find((t) => t.label === label), worth = of('Net liquidation');
+  if (!(worth?.value > 0) || !worth.currency) return null;
+  const out = { currency: worth.currency };
+  for (const [k, [label, d]] of Object.entries(TOTALS)) {
+    const t = of(label);
+    if (typeof t?.value === 'number' && t.currency === worth.currency) out[k] = Number(t.value.toFixed(d));
+  }
+  return out;
+}
 export const account = (a, risk, start) => ({
   at: a.at,
+  money: money(a),
   profit: profit(a, risk, start),
   positions: (a.positions || []).map((p) => {
     const paid = Math.abs((p.avgCost || 0) * (p.qty || 0));

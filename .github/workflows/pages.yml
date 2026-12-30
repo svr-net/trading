@@ -4,8 +4,8 @@ name: Pages
 # test), and after each round of the IBKR gateway that wrote the desk's files (its dispatch: the data only).
 # The data is the bridge's records in the private store svr-net/eod, read with the EOD_TOKEN secret and published
 # under store/ for the page to read without a key. Only what the page shows, and no price series (the data licence):
-#   bridge/cloud/            the account's shares and each one's move, its profit in per cent, each market's day the
-#                            same way, the runs, the Actions minutes: no money, price or quantity (tools/public.mjs)
+#   bridge/cloud/            the account's totals, its shares and each one's move, its profit in per cent, each market's
+#                            day the same way, the runs, the Actions minutes: no price or quantity (tools/public.mjs)
 #   desk/history.json        each market's history by day, ready to show (the C++ tools' ofm_scan desk, from the
 #                            bridge's records)
 #   charts/<MARKET>.json     the shares on the desk (positions, held, today's, the next session's

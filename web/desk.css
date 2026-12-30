@@ -10,6 +10,20 @@ body.desk { background: var(--bg); }
 .pill { font: 500 12px var(--mono); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--rule); background: var(--surface); color: var(--muted); }
 .pill[data-state="ok"] { color: var(--good); border-color: var(--good); background: var(--good-bg); }
 .pill[data-state="bad"] { color: var(--bad); border-color: var(--bad); background: var(--bad-bg); }
+.pill[hidden] { display: none; }
+
+/* The account's totals, small beside the title: under it on a narrow screen. */
+.money { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; flex: 1 1 0; min-width: 0; }
+.money[hidden] { display: none; }
+.money div { display: grid; }
+.money dt { font: 11px var(--mono); color: var(--muted); white-space: nowrap; }
+.money dd { margin: 0; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.money .pos { color: var(--good); }
+.money .neg { color: var(--bad); }
+@media (max-width: 960px) {
+  .desk-top .desk-brand { flex: 1 1 0; }
+  .desk-top .money { order: 3; flex: 1 1 100%; }
+}
 
 
 /* the markets: one card each, its clock, session and day */
@@ -80,7 +94,8 @@ body.desk { background: var(--bg); }
 
 }
 @media (max-width: 520px) {
-  .desk-top { flex-wrap: nowrap; align-items: flex-start; }
+  .desk-top { align-items: flex-start; }
+  .money { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; }
   .desk-top .menu { flex: none; }
 }
 
