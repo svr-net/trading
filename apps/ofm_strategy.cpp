@@ -24,7 +24,7 @@
 //   book      `slots` positions (--slots, or X_NPICK), each 1/slots of the capital, bought and sold the same day
 //             (intraday) under their bracket; a buy under its limit at the open, else (all day) at the limit.
 //   backtest  walk-forward, day by day, on the days known then only, AFTER THE BROKER'S COSTS (netrec, default on):
-//             each filled trade pays its round trip (IBKR's tiered commission both ways, scaled to the order with its
+//             each filled trade pays its round trip (IBKR's commission both ways, by --pricing, scaled to the order with its
 //             minimum, the US sale fees, stamp duty or the exchange's tax), so the record, the scan's choice of the
 //             number of trades and its split of the money are after costs; the simulation charges each order's
 //             round trip too (mccost: the part of it, default all; each market learns its own). The scan replays

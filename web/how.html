@@ -89,7 +89,7 @@
     <div>
       <div class="card-head"><h2 id="scan-title">Each evening, the scan picks the next session's trades</h2></div>
       <p>The scan runs after each market closes. Its engine is C++ code that looks at every share in the market and keeps only the trades it expects to make money after IBKR's costs.</p>
-      <p class="muted small">Costs at IBKR's tiered prices: London 0.05% an order (at least £1), plus 0.5% stamp duty on a non-AIM buy; euro exchanges 0.05% (at least €1.25); US $0.0035 a share (at least $0.35). Exchange and clearing fees come on top.</p>
+      <p class="muted small">Costs are what IBKR charges the account, read from its own fills. On its fixed plan: London 0.1% an order (at least £4), plus 0.5% stamp duty on a non-AIM buy; euro exchanges 0.1% (at least €4); US $0.005 a share (at least $1). On its tiered plan a large order pays about half that, a small one about a third.</p>
     </div>
     <ol class="how-steps">
       <li><div><b>Candidates</b>Every share with a year of real bars that trades at least 100,000 a day, so an order can fill. A share whose round trip costs more than it usually moves in the days a trade is held drops out here: no trade in it can pay.</div></li>

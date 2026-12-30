@@ -172,7 +172,7 @@ static std::string state() {
   const ojson& d = s["day"];
   check(d["bought"] == 1 && d["held"] == 1 && d["currency"] == "GBP" && std::fabs(d["pnl"].get<double>() - (rows["CCC"]["pnl"].get<double>() + rows["AAA"]["open"].get<double>())) < 1e-9,
         "the day: " + d.dump());
-  check(s.contains("charge"), "what IBKR charged the last order");
+  check(s.contains("charge") && s.contains("pricing"), "what IBKR charged the last order, and its commission plan for the evening's tests");
   const ojson& h = s["held"];
   const double px = rows["AAA"]["price"].get<double>();
   check(h.size() == 1 && h[0]["ticker"] == "AAA" && h[0]["session"] == "2 of 2" && std::fabs(h[0]["takeRel"].get<double>() - (380 / px - 1)) < 1e-12 &&

@@ -32,8 +32,8 @@ struct Trade {
   std::string bought, sold;
   double made = 0;  // after costs
 };
-// a round trip's commission and spread; a year's financing of the CFD (its benchmark and 1.5%, before dividends)
-inline constexpr double kCosts = 0.0004, kFinancing = 0.055;
+// a round trip's commission and spread, at least (more when IBKR would charge more: Dip::ready); a year's financing of the CFD (its benchmark and 1.5%, before dividends)
+inline constexpr double kCosts = 0.0004, kSpread = 0.0002, kFinancing = 0.055;  // kSpread: the spread's part of kCosts
 inline constexpr std::size_t kVol = 20, kEnough = 25;  // the volatility's sessions; the fewest trades a rule is learnt on
 
 inline std::chrono::sys_days dayOf(const std::string& d) {
@@ -53,7 +53,7 @@ inline bool recovered(const Day& before, const Day& x) { return x.close > before
 
 // The rule's trades on past sessions, bought at the close. The stop's worst case inside a session: its high first, the
 // stop raised to it, then its low.
-inline std::vector<Trade> trades(const std::vector<Day>& d, const Rule& r) {
+inline std::vector<Trade> trades(const std::vector<Day>& d, const Rule& r, double costs = kCosts) {
   std::vector<Trade> out;
   const auto weekEnds = [&](std::size_t i) { return weekOf(d[i + 1].date) != weekOf(d[i].date); };
   for (std::size_t i = kVol; i + 2 < d.size(); ++i) {
@@ -70,7 +70,7 @@ inline std::vector<Trade> trades(const std::vector<Day>& d, const Rule& r) {
       top = std::max(top, x.high);
     }
     if (!(sold > 0)) break;  // not over yet
-    out.push_back({d[i].date, d[j].date, sold / d[i].close - 1 - kCosts - kFinancing * double((dayOf(d[j].date) - dayOf(d[i].date)).count()) / 365});
+    out.push_back({d[i].date, d[j].date, sold / d[i].close - 1 - costs - kFinancing * double((dayOf(d[j].date) - dayOf(d[i].date)).count()) / 365});
     i = sold == d[j].close ? j - 1 : j;
   }
   return out;
@@ -81,10 +81,10 @@ struct Learnt {
   std::vector<Trade> test;  // each year's trades of the rule learnt on the years before it
 };
 // The rule for the next session: the surest on every trade closed so far (its average against its spread).
-inline Learnt learn(const std::vector<Day>& d) {
+inline Learnt learn(const std::vector<Day>& d, double costs = kCosts) {
   std::vector<std::pair<Rule, std::vector<Trade>>> all;
   for (const double w : {0.10, 0.15, 0.20, 0.25, 0.30})
-    for (const double s : {2.0, 3.0, 4.0, 5.0}) all.push_back({{w, s}, trades(d, {w, s})});
+    for (const double s : {2.0, 3.0, 4.0, 5.0}) all.push_back({{w, s}, trades(d, {w, s}, costs)});
   const auto best = [&](const std::string& before) -> const std::pair<Rule, std::vector<Trade>>* {
     const std::pair<Rule, std::vector<Trade>>* b = nullptr;
     double most = 0;
@@ -176,7 +176,7 @@ class Dip {
         if (b.time.size() >= 8 && b.close > 0) days_.push_back({b.time.substr(0, 4) + "-" + b.time.substr(4, 2) + "-" + b.time.substr(6, 2), b.open, b.high, b.low, b.close});
     if (!closed && !days_.empty() && days_.back().date == today_) days_.pop_back(), partial_ = true;
     if (days_.size() <= kVol) return false;
-    const Learnt l = learn(days_);
+    const Learnt l = learn(days_, std::max(kCosts, st_.value("costs", 0.0)));
     double made = 0;
     int won = 0;
     for (const Trade& t : l.test) made += t.made, won += t.made > 0;
@@ -222,6 +222,18 @@ class Dip {
                       "% each after costs"};
   }
 
+  // What a round trip costs by IBKR's own answer, its commission twice, and the spread the rule counts: the rule is learnt
+  // again with it when it is over kCosts (`costs` in its state, from the next look on). The spread quoted now is only said:
+  // a wide one at a quiet hour is not what the buy just after New York's close pays.
+  std::string costs(const Fate& buy, double price, double spread) {
+    if (std::isnan(buy.fee) || buy.feeCurrency != index().currency)
+      return std::isnan(buy.fee) ? "IBKR did not say what it would charge; " : "IBKR would charge " + g(buy.fee) + " " + buy.feeCurrency + " an order; ";
+    const double round = 2 * buy.fee / (price * kLot) + kSpread;
+    st_["costs"] = round;
+    return "IBKR would charge " + g(buy.fee) + " " + buy.feeCurrency + " an order" + (std::isnan(spread) ? "" : ", the spread now " + g(100 * spread) + "%") + ": a round trip costs " + g(100 * round) + "%, " +
+           g(100 * std::max(kCosts, round)) + "% counted; ";
+  }
+
   // Whether today's buy and its stop would be taken, asked before the close and nothing placed: what stands in their way is
   // known while there is time to mend it. The account's own stop of new buys is no fault.
   std::pair<bool, std::string> ready() {
@@ -231,17 +243,19 @@ class Dip {
     const Fate buy = ib_.wouldTake(c, order("BUY", "MKT", kLot, 0, ref_ + "-try", "DAY"));
     const std::string why = said(buy.messages);
     if (buy.fate == "dead") return {why.find("no new buys") != std::string::npos, "its buy would not be taken now" + why + "; "};
-    double price = NAN;
-    if (const auto q = ib_.quotes({c}); !q.empty())
+    double price = NAN, spread = NAN;
+    if (const auto q = ib_.quotes({c}); !q.empty()) {
       for (const char* k : {"bid", "last", "ask", "close"})
         if (!(price > 0) && q[0].count(k)) price = q[0].at(k);
+      if (q[0].count("bid") && q[0].count("ask") && q[0].at("bid") > 0 && q[0].at("ask") >= q[0].at("bid")) spread = q[0].at("ask") / q[0].at("bid") - 1;
+    }
     if (!(price > 0)) price = ib_.referenceClose(c);
     if (!(price > 0)) return {false, "NOT READY: no price of " + index().symbol + " from IBKR; "};
     const double level = price * (1 - under()), at = stopAt(level, ib_.ticks(c).at(level));
     const Fate stop = ib_.wouldTake(c, order("SELL", "STP", kLot, at, ref_ + "-tryL", "GTC"));
     if (stop.fate == "dead") return {false, "NOT READY: its stop would not be taken" + said(stop.messages) + "; "};
     const bool sure = buy.fate == "taken" && stop.fate == "taken";
-    return {true, sure ? "IBKR would take its buy and its stop; " : "IBKR did not say whether it would take its " + std::string(buy.fate == "taken" ? "stop" : "buy") + why + said(stop.messages) + "; "};
+    return {true, sure ? "IBKR would take its buy and its stop; " + costs(buy, price, spread) : "IBKR did not say whether it would take its " + std::string(buy.fate == "taken" ? "stop" : "buy") + why + said(stop.messages) + "; "};
   }
 
   // A position the state does not know (bought, then the state lost): from IBKR's average cost.

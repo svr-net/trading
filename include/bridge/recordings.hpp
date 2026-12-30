@@ -392,7 +392,7 @@ inline Result bars(const std::string& market, const ojson& book, const std::stri
 using DayRows = std::map<std::string, ojson>;  // day (yyyy-mm-dd) -> its rows [time, high, low, close, open, volume]
 
 // A month file (the store's, or none) with the fetch's days merged in: a day IBKR answered again replaces the kept one.
-inline std::string mergeMonth(const std::optional<std::string>& old, const DayRows& days) {
+inline std::string mergeMonth(const std::optional<std::string>& old, const DayRows& days, const std::string& what = "TRADES bars, regular hours") {
   ojson doc = old && !old->empty() ? ojson::parse(*old) : ojson::object();
   std::map<std::string, ojson> d;
   if (doc.contains("days") && doc["days"].is_object())
@@ -402,8 +402,19 @@ inline std::string mergeMonth(const std::optional<std::string>& old, const DayRo
   for (const auto& [k, v] : d) out[k] = v;
   doc["complete"] = doc.value("complete", false);
   doc["days"] = out;
-  doc["source"] = "IBKR 5-minute TRADES bars, regular hours: [time, high, low, close, open, volume]";
+  doc["source"] = "IBKR 5-minute " + what + ": [time, high, low, close, open, volume]";
   return doc.dump();
+}
+
+// An index CFD's day begins the evening before, so the oldest day of an answer is cut short: left to the next request,
+// which ends at the day after it. The time zone its times are in is said beside them (a share's are its exchange's).
+inline std::string wholeDays(std::vector<Bar>& b) {
+  if (b.empty()) return "";
+  std::istringstream in(b.front().time);
+  std::string oldest, t, zone;
+  in >> oldest >> t >> zone;
+  if (!b.back().time.starts_with(oldest)) std::erase_if(b, [&](const Bar& x) { return x.time.starts_with(oldest); });
+  return zone;
 }
 
 // IBKR's 5-minute bars (a bar's time "yyyyMMdd hh:mm:ss [zone]") by day, as the store keeps them.
@@ -602,10 +613,14 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
       const std::string newest = newestDay(dir, now);
       // the running month held by a backfill once it has the last weekday before today (today's bars the day's fetch's)
       const auto held = [&](const std::string& mo) { return mo < thisMonth ? haveMonth(dir, mo) : backfill && newest.size() >= 10 && weekdaysSince(newest, now) <= 1; };
+      std::string what = "TRADES bars, regular hours";
       Walk wk = walkBack(days, now, held, intradaySpan(),
                          [&](const std::string& end, int span) {
                            // a longer span, a longer wait (90 s for 20 sessions)
-                           return pacedBars([&] { return ib->intradayBars(q, end, std::to_string(span) + " D", 90 * span / 20); });
+                           auto b = pacedBars([&] { return ib->intradayBars(q, end, std::to_string(span) + " D", 90 * span / 20); });
+                           if (q.secType == "CFD")
+                             if (const std::string zone = wholeDays(b); !zone.empty()) what = "MIDPOINT bars, the whole day, " + zone + " time";
+                           return b;
                          },
                          [] { return Ib::barsError(); }, newest);
       requests += wk.requests;
@@ -626,7 +641,7 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
       std::vector<std::pair<std::string, std::optional<std::string>>> out;
       for (const auto& [mo, ds] : months) {
         const std::string path = dir + mo + ".json";
-        out.emplace_back(path, mergeMonth(store::getBars(path), ds));
+        out.emplace_back(path, mergeMonth(store::getBars(path), ds, what));
       }
       try {
         store::putBars(out, market + " 5-minute bars " + sym + " (" + std::to_string(out.size()) + " months)");

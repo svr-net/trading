@@ -95,6 +95,34 @@ int main() {
   const auto bd = rec::byDay(ib);
   expect(bd.size() == 2 && bd.at("2026-12-01").size() == 2 && bd.at("2026-12-01")[1][0] == "09:35" && bd.at("2026-12-01")[1][5] == 0.0 && bd.at("2026-12-01")[0][4] == 1.0,
          "IBKR's 5-minute bars by day: [time, high, low, close, open, volume], a zone or a double space read, no volume as 0");
+  {  // an index CFD's answer: its oldest day, begun the evening before, left to the next request; its times' zone kept
+    std::vector<Bar> c{{"20261201 23:55:00 US/Central", 1, 2, 1, 1, 0}, {"20261202 00:00:00 US/Central", 1, 2, 1, 1, 0}, {"20261202 15:10:00 US/Central", 1, 2, 1, 1, 0}};
+    expect(rec::wholeDays(c) == "US/Central" && c.size() == 2 && rec::byDay(c).begin()->first == "2026-12-02", "an index CFD's 5-minute bars: whole days only, their time zone read");
+    std::vector<Bar> one{{"20261202 00:00:00 US/Central", 1, 2, 1, 1, 0}}, no;
+    expect(rec::wholeDays(one) == "US/Central" && one.size() == 1 && rec::wholeDays(no).empty(), "a single day, or none: as it came");
+    const Share s = shareOf("CFD:IBUST100", "INDEX");
+    expect(s.secType == "CFD" && s.symbol == "IBUST100" && s.exchange == "SMART", "CFD:IBUST100: IBKR's index CFD, found by its symbol");
+    expect(ojson::parse(rec::mergeMonth(std::nullopt, days, "MIDPOINT bars, the whole day, US/Central time"))["source"].get<std::string>().find("US/Central") != std::string::npos, "and what its months hold is said in them");
+  }
+  {  // the commission plan, from the account's own fills
+    const fs::path dir = fs::temp_directory_path() / "ofm-pricing-check";
+    fs::create_directories(dir);
+    const auto plan = [&](const std::vector<std::string>& lines) {
+      std::ofstream f(dir / "history.jsonl", std::ios::trunc);
+      for (const auto& l : lines) f << l << "\n";
+      f.close();
+      return pricing(dir);
+    };
+    const auto day = [](const std::string& market, const std::string& side, double n, double price, double fee) {
+      return ojson{{"kind", "result"}, {"market", market}, {"fills", {{{"ref", "r"}, {"side", side}, {"ticker", "T"}, {"shares", n}, {"price", price}, {"commission", fee}}}}}.dump();
+    };
+    expect(plan({}).empty() && plan({day("APAC", "BOT", 100, 10, 6)}).empty() && plan({day("UK", "BOT", 100, 1000, 9)}).empty(), "no fill that tells the plans apart (none, Asia's, a London buy with its stamp duty): not known");
+    expect(plan({day("US", "SLD", 2, 229, 1.01)}) == "fixed" && plan({day("US", "BOT", 2, 229, 0.35)}) == "tiered", "New York: a dollar an order is the fixed plan, 35 cents the tiered");
+    expect(plan({day("EU", "BOT", 1, 600, 4)}) == "fixed" && plan({day("EU", "BOT", 1, 600, 1.3)}) == "tiered", "Amsterdam: EUR 4 the fixed plan, 1.25 the tiered");
+    expect(plan({day("UK", "SLD", 1000, 300, 4)}) == "fixed" && plan({day("UK", "SLD", 1000, 300, 1.7)}) == "tiered", "London's sales, their prices in pence");
+    expect(plan({day("US", "BOT", 2, 229, 1), day("EU", "BOT", 1, 600, 1.3)}) == "tiered" && plan({day("EU", "BOT", 1, 600, 1.3), day("US", "BOT", 2, 229, 1), day("APAC", "BOT", 9, 9, 6)}) == "fixed", "the newest order that tells: a change of plan is seen with its first fill");
+    fs::remove_all(dir);
+  }
   {  // the quoted spreads: each bar's open the time-averaged bid, its close the time-averaged ask
     const std::vector<Bar> q{{"20261204 08:00:00", 99, 102, 98, 101, 0},  {"20261204 08:05:00", 99.5, 101, 99, 100.5, 0}, {"20261204 08:10:00", 99.9, 100.5, 99.5, 100.1, 0},
                              {"20261204 08:15:00", 99.95, 100.2, 99.9, 100.05, 0}, {"20261204 12:00:00", 99.95, 100.1, 99.9, 100.05, 0}, {"20261203 12:00:00", 0, 1, 0, 1, 0}};

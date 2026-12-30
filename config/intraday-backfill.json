@@ -1,5 +1,5 @@
 {
- "about": "5-minute bars backfilled from IBKR into their own store svr-net/eod-intraday (<EXCHANGE>/<SYMBOL>/<yyyy-mm>.json; a scan fetches only its exchanges): the real bars the scans replay the trades on and the intraday learning reads. The IBKR gateway workflow sends each market's list to the bridge (POST /intraday) at each session's start; months already held are skipped. UK: the shares trading at least 100,000 a day (the model's candidates: minvalue), most traded first (3 Dec 2026, from IBKR's daily bars). EU: Amsterdam and Xetra, three years. INDEX left out: IBKR gives this account no 5-minute data for its Xetra ETFs (no market data permission, 162; 7-8 Dec 2026).",
+ "about": "5-minute bars backfilled from IBKR into their own store svr-net/eod-intraday (<EXCHANGE>/<SYMBOL>/<yyyy-mm>.json; a scan fetches only its exchanges): the real bars the scans replay the trades on and the intraday learning reads. The IBKR gateway workflow sends each market's list to the bridge (POST /intraday) at each session's start; months already held are skipped. UK: the shares trading at least 100,000 a day (the model's candidates: minvalue), most traded first (3 Dec 2026, from IBKR's daily bars). EU: Amsterdam and Xetra, three years. INDEX left out: IBKR gives this account no 5-minute data for its Xetra ETFs (no market data permission, 162; 7-8 Dec 2026). CFD:<symbol>: IBKR's index CFDs, what the index trade buys, their whole day (30 Dec 2026): to test a rule on the prices it would trade at.",
  "markets": {
   "UK": {
    "days": 756,
@@ -347,6 +347,14 @@
   "INDEX": {
    "days": 756,
    "tickers": [
+    "CFD:IBUST100",
+    "CFD:IBUS500",
+    "CFD:IBGB100",
+    "CFD:IBEU50",
+    "CFD:IBDE40",
+    "CFD:IBJP225",
+    "CFD:IBAU200",
+    "CFD:IBHK50",
     "FRA:EXH1",
     "FRA:EXH3",
     "FRA:EXH4",
