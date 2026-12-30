@@ -117,7 +117,7 @@ class Fund {
     const bool buy = m.what == "buy";
     if ((!buy && m.what != "sell") || !(m.shares > 0)) throw std::runtime_error("the fund's rules answered \"" + m.what + "\"");
 
-    const double most = buy ? answered(fund_dearest(ask)) : answered(fund_cheapest(bid)), at = roundTo(most, ib_.ticks(c).at(most), buy ? "down" : "up");
+    const double most = buy ? answered(fund_dearest(ask)) : answered(fund_cheapest(bid)), step = ib_.ticks(c).at(most), at = roundTo(most, step, buy ? "down" : "up");
     const Fate f = settled(ib_, ib_.place(c, NewOrder::of(buy ? "BUY" : "SELL", "LMT", m.shares, at, 0, ref_, "DAY")), 40);
     // what does not fill at once is not left to fill later, at an older price; filled as it is being cancelled: counted
     const bool gone = f.fate != "live" || cancelled(ib_, working());
@@ -130,7 +130,7 @@ class Fund {
       return {true, std::string(buy ? "bought " : "sold ") + g(n) + (n < m.shares ? " of " + g(m.shares) : "") + " at " + g(price) + " (it was " + m.why + ")" +
                         (gone ? "" : "; the rest of its order is not cancelled yet")};
     }
-    return {false, std::string(buy ? "NOT BOUGHT" : "NOT SOLD") + ": " + (f.fate == "live" ? "no fill at " + g(at) + " in 20 seconds" + (gone ? "" : ", its order not cancelled yet") : f.fate) + said(f.messages)};
+    return {false, std::string(buy ? "NOT BOUGHT" : "NOT SOLD") + ": " + (f.fate == "live" ? "no fill at " + g(at) + " in 20 seconds" + (gone ? "" : ", its order not cancelled yet") : f.fate + " at " + g(at) + ", in steps of " + g(step)) + said(f.messages)};
   }
 };
 

@@ -121,7 +121,8 @@ markets fall. It is held past Friday and has no stop, unlike every share.
   account's own money. When something cannot be read (the account's value, a price in pence, what is held) nothing is done.
   A case left out does not compile.
 - **The bridge** (`include/bridge/fund.hpp`) links them as a C library, asks them once on each of London's sessions from
-  10:00 (`fund`, every 10 minutes until done, 6 times at most) and places what they say. The order then passes the account's
+  10:00 (`fund`, every 10 minutes until done, 6 times at most) and places what they say. Its limit is in round tens of pence,
+  which London always takes. The order then passes the account's
   limits like any other. An order that does not fill in 20 seconds is taken back.
 - **The switch** is `"FUND": true` in `config/buys.json`. Anything else buys none of it; a fund over 30% is still sold back.
   To sell all of it, take the switch out first, then `/flatten` with `SWDA`.
