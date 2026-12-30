@@ -1593,17 +1593,37 @@ class Holds {
       // a day limit at its exit level (no closing-auction order: see sellOut), in its bracket's group: one fill
       // cancels the others, never sold twice
       const std::string how = "at or above its exit level for the rest of the day (a day limit, close " + std::to_string(closes) + " of " + std::to_string(last) + ")";
-      std::string group;
-      for (const auto& w : stopsOf(sym))
+      const std::vector<Ord> bracket = stopsOf(sym);
+      std::string group, also;
+      for (const auto& w : bracket)
         if (w.action == "SELL" && !w.ocaGroup.empty()) group = w.ocaGroup;
-      const NewOrder o = NewOrder::of("SELL", "LMT", qty, lim, 0, ref_ + "-close", "DAY");
-      Fate f = ib_.fate(ib_.place(c, group.empty() ? o : o.oca(group)), 20);
-      std::string also;
-      if (f.fate == "dead" && !group.empty()) {  // its bracket's group refused it: on its own
-        also = " (its bracket's group refused it" + said(f.messages) + "; on its own)";
-        f = ib_.fate(ib_.place(c, o), 20);
+      double n = qty;
+      Fate f{"dead", {}};
+      if (bracket.empty() || !group.empty()) {
+        const NewOrder o = NewOrder::of("SELL", "LMT", n, lim, 0, ref_ + "-close", "DAY");
+        f = ib_.fate(ib_.place(c, group.empty() ? o : o.oca(group)), 20);
       }
-      lines_.push_back(sym + ": sell " + g(qty) + " " + how + also + ": " + f.fate + said(f.messages));
+      if (f.fate == "dead" && !bracket.empty()) {
+        // no group to join, or it refused: beside a bracket it cannot cancel, both would sell, the second one short (the
+        // replay: GNRC, 17 Nov 2026, sold at its exit level, its take-profit filled at the next open). Its bracket goes
+        // first, and it is offered again in a new group with its stop; the take-profit is back after the close (guard)
+        const auto left = freed(ib_, bracket, p.share.conId);
+        if (!left || *left <= 0) {
+          lines_.push_back(sym + (left ? ": sold by its own stop or take-profit as they were being cancelled" : ": its bracket not cancelled in 10 seconds: NOT OFFERED"));
+          if (!left) pos.erase("offered"), unsold = failed_ = true;
+          continue;
+        }
+        n = std::min(qty, *left);
+        also = group.empty() ? " (in a new group with its stop)" : " (its bracket's group refused it" + said(f.messages) + "; in a new one with its stop)";
+        group = stopRef_ + "C-" + sym + "-" + today_;
+        double sl = has(pos, "bracketStop") ? num(pos, "bracketStop") : 0;
+        for (const auto& w : bracket)
+          if (w.action == "SELL" && w.type == "STP" && w.aux > 0) sl = w.aux;  // as it was working
+        if (sl > 0) ib_.place(c, NewOrder::of("SELL", "STP", n, 0, roundTo(sl, ticks.at(sl), "down"), stopRef_ + "L-" + str(pos, "since"), "GTC").oca(group));
+        f = ib_.fate(ib_.place(c, NewOrder::of("SELL", "LMT", n, lim, 0, ref_ + "-close", "DAY").oca(group)), 20);
+        if (f.fate == "dead") pos.erase("offered"), unsold = true;  // its whole bracket back on below
+      }
+      lines_.push_back(sym + ": sell " + g(n) + " " + how + also + ": " + f.fate + said(f.messages));
     }
     if (unsold) guard(true);  // never left over the night without a stop
   }

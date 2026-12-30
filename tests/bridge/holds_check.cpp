@@ -361,7 +361,7 @@ static std::string legacyPositions() {
 }
 
 // The close's orders: an offer at the exit level is a day limit in its bracket's group (one fill cancels the others:
-// the take-profit and the offer never both sold), on its own when the group refuses it; its last day sold at market
+// the take-profit and the offer never both sold), in a new group when that one refuses it; its last day sold at market
 // before the close. No closing-auction order: sent to the exchange, every one was refused (IBKR 387, 11-16 Dec);
 // through smart routing they were taken but never filled (LSE 17-18 Dec: DOCS and BYIT held over the night, no stop).
 static std::string closeOrders() {
@@ -390,21 +390,41 @@ static std::string closeOrders() {
   auto s2 = b.where(closing);
   check(s2.size() == 2 && s2[1]->order.type == "MKT" && s2[1]->share.exchange != "SMART" && contains(last, "its last day (5): XXX: sell 990 at market before the close: live"), last);
   check(b.where([](const T& t) { return t.order.ref.rfind("ofm-UKS", 0) == 0 && t.status != "Cancelled"; }).empty(), "its bracket cancelled for the sale: " + last);
-  // the group refusing the offer (IBKR may not take a new order into a bracket's group): offered on its own
-  FakeBroker r;
-  r.noOcaJoin = {"DDD"};
-  r.fillList.push_back(bot("DDD", 50, 100.0, "ofm-UKH-" + TODAY, "y1"));
-  const fs::path st2 = dir / "holds-UK-closing2.json";
-  ojson p2 = ojson::object();
-  p2["DDD"] = {{"conId", 4}, {"qty", 50}, {"exitAbove", 0.012}, {"days", 5}};
-  save(st2, {{"positions", ojson::object()}, {"pending", p2}});
-  r.place(r.qualify({0, "DDD", "LSE", "", "GBP"}), bridge::NewOrder::of("SELL", "STP", 50, 0, 95, "ofm-UKSL-" + TODAY, "GTC").oca("grp-DDD"));
-  const std::string alone = run(r, "UK", "close", st2, ojson());
-  auto s3 = r.where([](const T& t) { return t.order.action == "SELL" && t.order.ref.ends_with("-close"); });
-  check(s3.size() == 2 && s3[0]->status == "Cancelled" && s3[1]->order.ocaGroup.empty() && s3[1]->status == "Submitted" && contains(alone, "its bracket's group refused it") &&
-            contains(alone, "on its own): live"),
-        alone);
-  return closed + last + alone;
+  // the group refusing the offer (IBKR may not take a new order into a bracket's group), or a bracket with none: never
+  // offered beside a bracket it cannot cancel (both would sell, the second one short), but in a new group with its stop;
+  // that refused too, its bracket back and nothing offered
+  const auto offer = [](FakeBroker& r, const std::string& name, const std::string& group) {
+    r.fillList.push_back(bot("DDD", 50, 100.0, "ofm-UKH-" + TODAY, "y1"));
+    const fs::path at2 = dir / ("holds-UK-closing-" + name + ".json");
+    ojson p2 = ojson::object();
+    p2["DDD"] = {{"conId", 4}, {"qty", 50}, {"exitAbove", 0.012}, {"days", 5}, {"bracketStopAt", 95.0}, {"bracketTake", 104.0}};
+    save(at2, {{"positions", ojson::object()}, {"pending", p2}});
+    for (const auto& leg : {bridge::NewOrder::of("SELL", "STP", 50, 0, 95, "ofm-UKSL-" + TODAY, "GTC"), bridge::NewOrder::of("SELL", "LMT", 50, 104, 0, "ofm-UKST-" + TODAY, "GTC")})
+      r.place(r.qualify({0, "DDD", "LSE", "", "GBP"}), group.empty() ? leg : leg.oca(group));
+    return run(r, "UK", "close", at2, ojson());
+  };
+  const auto works = [](FakeBroker& r) { return r.where([](const T& t) { return t.order.action == "SELL" && t.status != "Cancelled" && t.status != "Inactive"; }); };
+  const auto all = [](const std::vector<T*>& w) {
+    std::string r;
+    for (const T* t : w) r += "; " + t->order.type + " " + bridge::g(t->order.limit) + "/" + bridge::g(t->order.aux) + " in " + t->order.ocaGroup;
+    return r;
+  };
+  std::string regrouped;
+  for (const std::string group : {"", "grp-DDD"}) {
+    FakeBroker r;
+    if (!group.empty()) r.refusedGroup = group;
+    const std::string said = offer(r, group.empty() ? "none" : "refused", group);
+    const auto w = works(r);
+    const bool one = w.size() == 2 && !w[0]->order.ocaGroup.empty() && w[0]->order.ocaGroup == w[1]->order.ocaGroup && w[0]->order.type == "STP" && w[0]->order.aux == 95 && w[1]->order.limit == 101.5;
+    check(one && contains(said, group.empty() ? "in a new group with its stop): live" : "its bracket's group refused it"), "the offer and the stop in one new group: " + said + all(w));
+    regrouped += said;
+  }
+  FakeBroker none;
+  none.refusedGroup = "*";
+  const std::string alone = offer(none, "never", "grp-DDD");
+  const auto kept = works(none);
+  check(kept.size() == 2 && kept[0]->order.limit == 104 && kept[1]->order.aux == 95 && kept[0]->order.ocaGroup == kept[1]->order.ocaGroup, "no offer beside a bracket that cannot cancel it, its bracket working: " + alone + all(kept));
+  return closed + last + regrouped + alone;
 }
 
 // 11 Dec, SXR8: a day's trade on its last day whose sale IBKR refused (no closing auction, no price for a limit) was
@@ -1170,7 +1190,7 @@ int main() {
   show(indexBook(), "INDEX: a Xetra ETF on IBIS, good only for the bar it goes in; OK");
   show(legacyPositions(), "hold book: an earlier book's positions do not take the live book's slots; OK");
   show(unsoldProtected(), "hold book: a last-day sale IBKR refuses leaves the position under its stop and take-profit (good till cancelled), kept by the next checks; OK");
-  show(closeOrders(), "hold book: no closing-auction order: the exit level offered by a day limit in its bracket's group (on its own when refused), the last day sold at market before the close; OK");
+  show(closeOrders(), "hold book: no closing-auction order: the exit level offered by a day limit in its bracket's group (in a new one with its stop when refused, never beside it), the last day sold at market before the close; OK");
   show(goneCancelled(), "a position no longer held: dropped, its leftover orders cancelled; OK");
   show(discoveryCheck(), "the checks discover the market's other shares in turn (priced as the evening's close says), the rescan buys one from the price now: one of today's plans, judged by the later checks; OK");
   show(nearCheck(), "the near-close buy: the best share on the prices now with its stop, following its highest price, kept from the rescan, sold at the week's last close; OK");
