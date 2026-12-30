@@ -1,0 +1,134 @@
+// The week's rules and the replay on made-up prices: `conforma run week/check.conforma`; it stops at the first mistake.
+import "weeks.conforma";
+
+const DIR: String = "week-check";
+
+def check_of(first: Bool, last: Bool, since: Int, left: Int, held: Int, move: Float) -> Check {
+  return Check(first, last, since, left, held, move, 0.02);
+}
+
+def near(a: Float, b: Float) -> Bool {
+  return abs(a - b) < 0.000000001;
+}
+
+// The week: bought on its first day alone, sold at its last close whatever else is true.
+def the_week() {
+  assert(enter(check_of(true, false, 5, 385, 0, 0.0)) == Buy, "bought five minutes after the week's first open");
+  assert(enter(check_of(true, false, 0, 390, 0, 0.0)) == Wait, "not at the open itself");
+  assert(enter(check_of(true, false, 365, 25, 0, 0.0)) == Wait, "not in the last half hour");
+  assert(enter(check_of(false, false, 60, 330, 0, 0.0)) == Wait, "not later in the week");
+  assert(enter(check_of(true, true, 60, 330, 0, 0.0)) == Wait, "not in a week of one session");
+  assert(leave(check_of(false, true, 385, 5, 5, 0.03), 0.0) == Sell("the week's last close"), "all sold at the week's last close");
+  assert(leave(check_of(false, true, 385, 5, 2, -0.2), 2.0) == Sell("the week's last close"), "the week's end comes before the stop");
+  assert(leave(check_of(false, true, 380, 10, 5, 0.0), 0.0) == Hold, "not before it");
+  assert(leave(check_of(false, false, 385, 5, 5, 0.0), 0.0) == Sell("held five sessions"), "five sessions at most");
+  assert(leave(check_of(false, false, 5, 385, 6, 0.0), 0.0) == Sell("held five sessions"), "a sixth is sold at once");
+  assert(leave(check_of(false, false, 60, 330, 2, -0.05), 2.0) == Sell("the stop"), "two usual days down");
+  assert(leave(check_of(false, false, 60, 330, 2, -0.05), 0.0) == Hold, "no stop asked for");
+  assert(leave(check_of(false, false, 60, 330, 2, -0.03), 2.0) == Hold, "over the stop");
+}
+
+def the_choice() {
+  assert(placed([3.0, 1.0, 2.0]) == [1.0, 0.0, 0.5], "places");
+  let looks = [Look(0.5, -0.1, 0.02, 1.0), Look(0.5, 0.1, 0.02, 1.0), Look(-0.5, -0.05, 0.02, 1.0)];
+  let s = scores(looks);
+  assert(s[0] > s[1] && s[0] > s[2], "a year's winner that fell this week first");
+  assert(best(s, 1) == [0] && len(best(s, 9)) == 3, "at most the places there are");
+  let uk = Market("UK", 480, 990, 200.0, 0.001, 0.002, 0.005, 0.004);
+  assert(near(round_trip(uk), 0.013), "both sides' commission at its least, the tax and the spread");
+  assert(!tradeable(Look(0.0, 0.0, 0.02, 199.0), uk) && tradeable(Look(0.0, 0.0, 0.02, 201.0), uk), "enough of it trades");
+}
+
+def the_money() {
+  let good = Record(400, 0.004, 3.0, 0.002, 2.5);
+  let kept = Record(26, 0.001, 0.4, 0.001, 0.3);
+  assert(refused(good, kept) == "", "it may");
+  assert(refused(Record(100, 0.004, 3.0, 0.002, 2.5), kept) != "", "too few weeks");
+  assert(refused(Record(400, 0.005, 2.7, 0.0006, 0.6), kept) == "what its picks add is small enough to be luck", "a rising market is not the rule's own gain");
+  assert(refused(Record(400, 0.005, 2.7, -0.0006, -0.6), kept) == "its picks do not earn their costs", "nor when they cost more than they add");
+  assert(refused(good, Record(5, 0.01, 2.0, 0.01, 2.0)) != "", "too few weeks kept aside");
+  assert(refused(good, Record(25, -0.009, -0.7, 0.001, 0.2)) != "", "it lost in the weeks kept aside");
+  assert(refused(good, Record(25, 0.009, 0.7, -0.001, -0.2)) != "", "it did worse than its like in them");
+  assert(near(t_of([1.0, 3.0]), 2.0 * sqrt(2.0)) && t_of([1.0, 1.0]) == 0.0 && mean([]) == 0.0, "the mean in its errors");
+}
+
+def bar(day: Int, minute: Int, price: Float) -> Bar {
+  return Bar(day, minute, price);
+}
+
+// One share's checks, a bar each: Monday 2026-06-01 to Friday the 5th.
+def the_checks() {
+  let us = markets()[0];
+  let mon = day_of("2026-06-01");
+  let week = range(mon, mon + 5);
+  assert((mon + 3) % 7 == 0 && week_of(mon) == week_of(mon + 6) && week_of(mon) != week_of(mon - 1), "a week starts on Monday");
+  let full = [bar(mon, 570, 100.0), bar(mon, 575, 101.0), bar(mon + 1, 570, 95.0), bar(mon + 1, 575, 94.0), bar(mon + 4, 950, 109.0), bar(mon + 4, 955, 110.0)];
+  let t = unwrap(checked(us, full, week, 0.02, 0.0));
+  assert(near(t.made, 0.09) && t.why == "the week's last close", "from Monday's first bar to five minutes before Friday's close");
+  let s = unwrap(checked(us, full, week, 0.02, 2.0));
+  assert(near(s.made, -0.06) && s.why == "the stop", "the stop sells at the check after");
+  let early = [bar(mon, 570, 100.0), bar(mon + 4, 770, 104.0), bar(mon + 4, 775, 105.0)];
+  assert(near(unwrap(checked(us, early, week, 0.02, 0.0)).made, 0.04), "an early close is the week's last");
+  assert(is_none(checked(us, slice(full, 0, 4), week, 0.02, 0.0)), "no bars on the last day: not judged on them");
+  assert(is_none(checked(us, [], week, 0.02, 0.0)), "no bars at all");
+  let split = [bar(mon, 570, 100.0), bar(mon + 1, 570, 25.0), bar(mon + 4, 955, 26.0)];
+  assert(is_none(checked(us, split, week, 0.02, 0.0)), "a split among them");
+  let file = "{\"complete\":true,\"days\":{\"2026-06-01\":[[\"09:30\",3.0,1.0,2.5,2.0,9.0],[\"09:35\",3.0,1.0,2.75]],\"2026-06-02\":[[\"09:30\",4.0,3.0,3.5]]}}";
+  assert(bars_of(file, mon) == [bar(mon, 570, 2.5), bar(mon, 575, 2.75)] && bars_of(file, mon + 1) == [bar(mon + 1, 570, 3.5)], "a file's day");
+  assert(len(bars_of(file, mon + 2)) == 0, "a day it does not have");
+}
+
+def put_file(path: String, body: String) -> Result<Unit, String> with io {
+  return write_file(path, bytes(body));
+}
+
+// Forty shares over two years of weekdays; the first splits four for one on the way.
+def the_store() -> Result<Unit, String> with io {
+  try make_dir(DIR);
+  let from = day_of("2024-06-03");
+  var body = "date,ticker,open,high,low,close,volume\n";
+  var seed = 7;
+  var price = collect(range(0, 40), fn(i) => 50.0 + float(i));
+  for d in from .. from + 730 {
+    if ((d + 3) % 7 > 4) {
+      continue;
+    }
+    if (d == from + 700) {
+      price[0] = price[0] / 4.0;
+    }
+    for i in 0 .. 40 {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      let open = price[i];
+      price[i] = open * (1.0 + (float(seed % 1000) / 1000.0 - 0.5) * 0.04);
+      body = body + iso_day(d) + ",S" + str(i) + "," + str(open, 10) + ",0,0," + str(price[i], 10) + ",9000000\n";
+    }
+  }
+  try put_file(DIR + "/2024-06.csv", body);
+  let shares = try read_days(DIR);
+  assert(len(shares) == 40 && shares[0].name == "S0", "every share is read");
+  let n = len(shares[0].level);
+  assert(abs(shares[0].level[n - 1] - shares[0].level[0]) < 1.0, "the split is no fall");
+  assert(is_none(look(shares[1], shares[1].day[200])) && is_some(look(shares[1], shares[1].day[300])), "a year is needed");
+  let day = shares[1].day[300];
+  var later = shares[1];
+  for i in 300 .. len(later.level) {
+    later.level[i] = 99.0;
+    later.traded[i] = 0.0;
+  }
+  assert(look(later, day) == look(shares[1], day), "nothing after the choice is known at it");
+  let ws = weeks_of(markets()[0], shares, DIR, 0.0, 5);
+  assert(len(ws) > 40 && all(ws, fn(w) => len(w.trades) == 5 && (w.day + 3) % 7 == 0), "five shares every week, on its Monday");
+  assert(all(ws, fn(w) => all(w.trades, fn(t) => abs(t.made) < 0.12 && !t.checked)), "no trade is a split's");
+  try remove_file(DIR + "/2024-06.csv");
+  return remove_dir(DIR);
+}
+
+def main() -> Result<Unit, String> with io {
+  the_week();
+  the_choice();
+  the_money();
+  the_checks();
+  try the_store();
+  print("the week's rules: OK");
+  return Ok();
+}

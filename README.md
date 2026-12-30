@@ -163,12 +163,19 @@ Its parts run apart, so a change or a failure in one leaves the others working:
   `.github/workflows/ibkr-request.yml`) left in svr-net/eod `bridge/requests/`; the gateway run takes them within a
   minute, or one is started for them, and their answers are kept in `bridge/requests-done/`.
 
+## The week's rules (`week/`)
+
+Shares held for a week at most, in [Conforma](https://github.com/svr-net/conforma): the rules, and a replay of them over the
+stored prices that says in which market they may have money (today: none). Nothing runs them on the account.
+See [docs/week.md](docs/week.md).
+
 ## The trading desk (`web/`)
 
 The page is the trading desk alone (`web/index.html`): the IBKR account, each market's session and day, the next
 session's trades, the positions held under their bracket and the history. Its data is the bridge's records in svr-net/eod, published with the
 page by the Pages workflow (the EOD_TOKEN secret) after each round of the bridge, so it needs no key. The page is
-public: anyone with its address sees the account, positions and trades. No price series are published (the data
-licence).
+public: anyone with its address sees which shares are held, and each one's move and the account's profit in per cent, never
+an amount (`tools/public.mjs`). No price series are published (the data licence). *Weekly rules* shows the replay of `week/`
+(`web/data/week.json`).
 
 Research only, not investment advice.

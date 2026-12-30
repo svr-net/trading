@@ -133,6 +133,17 @@ function heldOfPosition(r) {
   return [marketOfPosition(r)[0], null];
 }
 const move = (x, d = 1) => (x == null ? '–' : pct(x, d));
+// the account's profit in per cent (tools/public.mjs: worked out when the page is published); a tile without its number is left out
+function renderProfit() {
+  const g = state.portfolio?.profit, day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
+  const tiles = !g ? [] : [['Profit today', g.today, 'since 17:00 in New York'], ['On open positions', g.unsold, 'not sold yet'], ['On today\'s sales', g.sold, 'realised at IBKR'],
+    ...(g.since ? [[`Since ${day(g.since.day)}`, g.since.ret, 'the whole account']] : []), ['Under the highest', g.under, 'since the limits began; new buys stop at −8%'], ['Invested', g.invested, 'of the account', true]];
+  $('account').replaceChildren(...tiles.filter((x) => x[1] != null).map(([k, v, s, plain]) => {
+    const t = el('div', null, 'tile');
+    t.append(el('span', k, 'k'), el('span', plain ? `${(100 * v).toFixed(1)}%` : v ? pct(v, 2) : '0.00%', `v ${plain ? '' : tone(v)}`), el('span', s, 's'));
+    return t;
+  }));
+}
 function renderPositions() {
   const p = state.portfolio;
   const rows = (p?.positions || []).slice().sort((a, b) => (b.ret || 0) - (a.ret || 0));
@@ -212,7 +223,7 @@ function renderToday() {
     return [[ticker, '', () => openChart([m], ticker, h ? { takeRel: h.takeRel, stopRel: h.stopRel, since: h.since } : null)],
       [s?.state || `held since ${h.since}`, 'under'], [move(h?.takeRel), 'num pos'], [move(h?.stopRel), 'num neg'], [prob(h?.p), 'num'], [h?.session || '–', 'num'], [move(ret, 2), `num ${tone(ret)}`]];
   });
-  table($('today'), [['Share'], ['Take-profit (from now)', 'num'], ['Stop (from now)', 'num'], ['Chance of a net gain', 'num'], ['Session', 'num'], ['Since bought', 'num']],
+  table($('today-rows'), [['Share'], ['Take-profit (from now)', 'num'], ['Stop (from now)', 'num'], ['Chance of a net gain', 'num'], ['Session', 'num'], ['Since bought', 'num']],
     rows, t ? (t.error || 'Nothing traded or held in this market today.') : 'Reading today…');
   $('today-note').textContent = held.length ? 'A held position sells at its take-profit, its stop, or the close of its last session; the bridge checks every 5 minutes that both orders are working. Its chance of a net gain: how often it would have paid all its costs from its price now, over every run of its real sessions in the last year.' : '';
 }
@@ -455,23 +466,38 @@ $('chart-close').addEventListener('click', closeChart);
 for (const b of $('chart-period').children) b.addEventListener('click', () => { state.period = b.dataset.p; store('deskPeriod', state.period); if (state.open) openChart(...state.open); });
 window.addEventListener('resize', drawChart);
 
-// ---- the sections: Today and History (the menu)
+// ---- the sections (the menu)
 function menuOpen(on) { $('menu-list').hidden = !on; $('menu-toggle').setAttribute('aria-expanded', on ? 'true' : 'false'); }
+const VIEWS = { today: 'Today', history: 'History', week: 'Weekly rules' };
 function showView(v) {
-  if (!['today', 'history'].includes(v)) v = 'today';
-  $('v-today').hidden = v !== 'today';
-  $('v-history').hidden = v !== 'history';
-  $('menu-current').textContent = v === 'today' ? 'Today' : 'History';
+  if (!VIEWS[v]) v = 'today';
+  for (const k in VIEWS) $(`v-${k}`).hidden = v !== k;
+  $('menu-current').textContent = VIEWS[v];
   for (const b of document.querySelectorAll('.views button[data-view]')) b.toggleAttribute('aria-current', b.dataset.view === v);
   store('deskView', v);
   if (location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`);
   menuOpen(false);
   if (v === 'history') refreshHistory();
+  if (v === 'week') refreshWeek();
 }
 for (const b of document.querySelectorAll('.views button[data-view]')) b.addEventListener('click', () => showView(b.dataset.view));
 $('menu-toggle').addEventListener('click', (e) => { e.stopPropagation(); menuOpen($('menu-list').hidden); });
 document.addEventListener('click', (e) => { if (!e.target.closest('.menu')) menuOpen(false); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menuOpen(false); });
+
+// ---- the week's rules on past prices (data/week.json, written by week/replay.conforma; docs/week.md)
+async function refreshWeek() {
+  let w;
+  try { const r = await fetch('data/week.json', { cache: 'no-cache' }); if (!r.ok) throw new Error(`answered ${r.status}`); w = await r.json(); } catch (e) { $('week-verdict').textContent = `The test is not available: ${e.message}`; return; }
+  const day = (d, o) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', ...o }), from = day(w.from, { month: 'short', year: 'numeric' });
+  const passed = w.markets.filter((m) => !m.why).map((m) => m.market);
+  $('week-note').textContent = `past prices to the week of ${day(w.lastWeek, { day: 'numeric', month: 'short', year: 'numeric' })}`;
+  $('week-verdict').textContent = passed.length ? `The rules pass in ${passed.join(', ')}.` : 'The rules pass in no market, so they get no money.';
+  const cells = (s) => [[pct(s.made, 2), `num ${tone(s.made)}`], [pct(s.own, 2), `num ${tone(s.own)}`]];
+  table($('week-rows'), [['Market'], ['Cost of a trade', 'num'], [`A week, before ${from}`, 'num'], ['From the picks', 'num'], [`A week, kept aside from ${from}`, 'num'], ['From the picks', 'num'], ['Worst fall', 'num']],
+    w.markets.map((m) => [[m.market], [`${(100 * m.cost).toFixed(2)}%`, 'num'], ...cells(m.seen), ...cells(m.kept), [pct(Math.min(m.seen.fall, m.kept.fall), 0), 'num neg'],
+      [m.why ? `no money for the rules here: ${m.why}` : 'the rules may trade here', `under ${m.why ? 'neg' : ''}`]]), 'No market tested.');
+}
 
 // ---- history: each day's orders and trades in the selected market, against the model (GET /history)
 let histData = null;
@@ -539,9 +565,9 @@ async function refreshAccount() {
       if (state.portfolio?.at) { state.portfolio.age = Math.round((Date.now() - Date.parse(state.portfolio.at)) / 1000); renderPositions(); }
       renderConn(); return;
     }
-    state.portfolio = a ? { positions: a.positions || [], at: a.at, age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { positions: [] };
+    state.portfolio = a ? { profit: a.profit, positions: a.positions || [], at: a.at, age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { positions: [] };
   } catch (e) { $('pos-note').textContent = `Account not read: ${e.message}`; }
-  renderPositions(); renderAlerts(); renderConn();
+  renderProfit(); renderPositions(); renderAlerts(); renderConn();
 }
 async function refreshTrades(m) {
   try {

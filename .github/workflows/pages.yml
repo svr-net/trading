@@ -4,8 +4,8 @@ name: Pages
 # test), and after each round of the IBKR gateway that wrote the desk's files (its dispatch: the data only).
 # The data is the bridge's records in the private store svr-net/eod, read with the EOD_TOKEN secret and published
 # under store/ for the page to read without a key. Only what the page shows, and no price series (the data licence):
-#   bridge/cloud/            the account's shares and each one's move, each market's day the same way, the runs, the
-#                            Actions minutes: no money, price or quantity (tools/public.mjs)
+#   bridge/cloud/            the account's shares and each one's move, its profit in per cent, each market's day the
+#                            same way, the runs, the Actions minutes: no money, price or quantity (tools/public.mjs)
 #   desk/history.json        each market's history by day, ready to show (the C++ tools' ofm_scan desk, from the
 #                            bridge's records)
 #   charts/<MARKET>.json     the shares on the desk (positions, held, today's, the next session's
@@ -64,9 +64,13 @@ jobs:
           cp -r web site
           # only these paths' contents from the store (a sparse, blobless clone)
           git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${EOD_TOKEN}@github.com/svr-net/eod.git" eod
-          git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json /levels/
+          git -C eod sparse-checkout set --no-cone /bridge/cloud/ /bridge/state.json /desk/start.json /levels/
           mkdir -p site/store/bridge site/store/desk site/store/charts site/store/charts5
           cp -r eod/bridge/cloud site/store/bridge/
+          # what the profit's per cents are worked out from (the day's start, the highest value, the first day's): read by
+          # tools/public.mjs below, which deletes them
+          jq -r '.files["risk-state.json"] // empty' eod/bridge/state.json > site/store/bridge/risk-state.json
+          cp eod/desk/start.json site/store/bridge/start.json 2>/dev/null || true
           # the inputs' keys (only to know whether the history and the charts change; the C++ tools make them): the
           # history's records; the tickers that decide the desk's shares and their daily files (blob ids: nothing fetched)
           months=$(for i in 0 1 2 3 4; do date -u -d "$(date -u +%Y-%m-15) -$i month" +%Y-%m; done)

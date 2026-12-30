@@ -103,9 +103,9 @@ tr.gap td { white-space: normal; }
 
 button.small { font-size: 12px; padding: 3px 10px; }
 
-#today td { white-space: pre-line; vertical-align: top; }
-#today td.share::first-line { font-weight: 700; color: var(--ink); }
-#today td.num { white-space: pre; }
+#today-rows td { white-space: pre-line; vertical-align: top; }
+#today-rows td.share::first-line { font-weight: 700; color: var(--ink); }
+#today-rows td.num { white-space: pre; }
 /* Day by day: one fold per past day. */
 .days details.day { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; margin: 0 0 8px; }
 .days summary { display: flex; gap: 10px; align-items: baseline; padding: 10px 12px; cursor: pointer; list-style: none; }

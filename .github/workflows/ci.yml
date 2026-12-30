@@ -51,6 +51,33 @@ jobs:
           cache-to: type=registry,ref=ghcr.io/svr-net/trading-ibkr:buildcache,mode=max,ignore-error=true
           push: false
 
+  # The week's rules in Conforma (week/, docs/week.md): Conforma built from the commit named here, then the rules and the
+  # replay checked, in their usual form, and their checks run compiled.
+  week:
+    runs-on: ubuntu-24.04
+    env:
+      CONFORMA: 8137ae42260db31665ff89acda0ebbc502e0b366
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: conforma
+        with:
+          path: ~/conforma
+          key: conforma-${{ env.CONFORMA }}-ubuntu-24.04
+      - name: Conforma
+        if: steps.conforma.outputs.cache-hit != 'true'
+        run: |
+          git init -q /tmp/conforma && cd /tmp/conforma
+          git fetch -q --depth 1 https://github.com/svr-net/conforma "$CONFORMA" && git checkout -q FETCH_HEAD
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_TESTS=OFF > /dev/null
+          cmake --build build -j "$(nproc)" > /dev/null
+          mkdir -p ~/conforma && cp -r include build/conforma build/libconforma.a ~/conforma/
+      - name: The rules and the replay
+        run: |
+          for f in week/*.conforma; do ~/conforma/conforma check --strict "$f"; ~/conforma/conforma fmt "$f" --check; done
+          for p in check replay; do ~/conforma/conforma build "week/$p.conforma" --runtime ~/conforma -o "$p"; done
+          ./check
+
   e2e:
     runs-on: ubuntu-24.04
     container: mcr.microsoft.com/playwright:v1.56.1-noble

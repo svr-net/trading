@@ -1,5 +1,6 @@
 // What this public repository and its page may show of the account: which shares, how far each moved, in per cent. Never
-// how much: no account number, no value, no price paid, no quantity, no profit in money. The whole records stay in the
+// how much: no account number, no value, no price paid, no quantity, no profit in money (its
+// profit in per cent only). The whole records stay in the
 // private store (svr-net/eod, bridge/cloud/). Every file is made of the fields named here: one the bridge writes anew
 // is not shown until it is named.
 //   node tools/public.mjs site SITE           the page's folder, before it is published: its store/bridge/, its
@@ -16,8 +17,21 @@ const ratio = (a, b) => (a > 0 && b > 0 ? Math.round((a / b - 1) * 1e6) / 1e6 : 
 // The numbers of a line of the bridge's (quantities, prices, IBKR's codes) hidden; its counts and per cents stay.
 const masked = (s) => (typeof s === 'string' ? s.replace(/(?<![A-Za-z0-9.,])\d+(?:[.,]\d+)*(?![\d.,]*\d|[A-Za-z%]| held|-minute| orders| days| sessions| closes| new shares)/g, '#') : s);
 
-export const account = (a) => ({
+// The account's profit as parts of its value, to a hundredth of a per cent: today (`risk`: the bridge's risk-state.json, the
+// day's start at 17:00 in New York and the highest value), on what is held, on what was sold today, under the highest, since
+// the first day recorded (`start`: svr-net/eod's desk/start.json), and how much of it is in shares. The values themselves
+// are not published.
+export function profit(a, risk, start) {
+  const of = (label) => (a.tiles || []).find((t) => t.label === label)?.value, worth = of('Net liquidation');
+  if (!(worth > 0)) return null;
+  const cut = (x) => (Number.isFinite(x) ? Math.round(x * 1e4) / 1e4 : null);
+  const part = (x) => (typeof x === 'number' ? cut(x / worth) : null), over = (x) => (x > 0 ? cut(worth / x - 1) : null);
+  return { today: over(risk?.start), unsold: part(of('Position profit')), sold: part(of('Realised today')), under: over(risk?.peak), invested: part(of('In positions')),
+    ...(start?.value > 0 ? { since: { day: start.day, ret: over(start.value) } } : {}) };
+}
+export const account = (a, risk, start) => ({
   at: a.at,
+  profit: profit(a, risk, start),
   positions: (a.positions || []).map((p) => {
     const paid = Math.abs((p.avgCost || 0) * (p.qty || 0));
     return { ...pick(p, ['symbol', 'exchange', 'currency']), ret: paid ? Math.round((p.unrealized || 0) / paid * 1e6) / 1e6 : null };
@@ -63,9 +77,11 @@ const write = (f, v) => fs.writeFileSync(f, JSON.stringify(v));
 const all = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath ?? e.path, e.name)) : []);
 export function site(dir) {
   const cloud = path.join(dir, 'store', 'bridge');
+  // the account's own values the profit is worked out from: read here, then deleted with every file not named below
+  const [risk, start] = ['risk-state.json', 'start.json'].map((f) => { try { return read(path.join(cloud, f)); } catch { return null; } });
   for (const f of all(cloud)) {
     const name = path.relative(cloud, f).split(path.sep).join('/');
-    const how = name === 'cloud/account.json' ? account : name === 'cloud/runs.json' ? runs : name === 'cloud/usage.json' ? (u) => pick(u, ['at', 'since', 'minutes']) : /^cloud\/[A-Z]+\/state\.json$/.test(name) ? state : null;
+    const how = name === 'cloud/account.json' ? (a) => account(a, risk, start) : name === 'cloud/runs.json' ? runs : name === 'cloud/usage.json' ? (u) => pick(u, ['at', 'since', 'minutes']) : /^cloud\/[A-Z]+\/state\.json$/.test(name) ? state : null;
     if (how) write(f, how(read(f)));
     else fs.rmSync(f), console.log(`not published: ${name}`);
   }
