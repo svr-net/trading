@@ -15,13 +15,11 @@
   <header class="desk-top">
     <div class="desk-brand">
       <h1>Trading desk</h1>
-      <span class="pill" id="conn" data-state="unknown">Connecting…</span>
     </div>
-    <dl class="money" id="money" aria-label="The account" hidden></dl>
     <div class="menu">
       <button type="button" id="menu-toggle" aria-expanded="false" aria-controls="menu-list"><span class="burger" aria-hidden="true">☰</span> <span id="menu-current">Today</span></button>
       <nav class="views" id="menu-list" aria-label="Sections" hidden>
-        <button type="button" data-view="today"><b>Today</b><small>The profit, the positions, every market's day and the next session's trades</small></button>
+        <button type="button" data-view="today"><b>Today</b><small>The account, every market's day and the next session's trades</small></button>
         <button type="button" data-view="history"><b>History</b><small>What was bought and sold, day by day, against the model</small></button>
         <button type="button" data-view="week"><b>Weekly rules</b><small>Shares sold by Friday's close: what they would have made in each market</small></button>
         <a href="how.html"><b>How it works</b><small>Diagrams: the daily loop, the three books, a weekday, where everything lives</small></a>
@@ -29,11 +27,12 @@
     </div>
   </header>
 
+  <div class="watch-alert" id="conn" hidden></div>
   <div class="watch-alert" id="alerts" hidden></div>
 
   <div id="v-today">
 
-  <section class="tiles desk-tiles" id="account" aria-label="Profit, in per cent of the account"></section>
+  <section class="tiles desk-tiles" id="account" aria-label="Account"></section>
 
   <section class="card positions" aria-labelledby="pos-title">
     <div class="card-head"><h2 id="pos-title">Positions</h2><span class="muted small" id="pos-note"></span></div>

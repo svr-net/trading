@@ -24,6 +24,7 @@ if (!MARKETS.includes(state.market)) state.market = 'UK';
 // ---- small helpers
 const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
 const num = (x, d = 2) => (x == null || Number.isNaN(+x) ? '–' : (+x).toLocaleString('en-GB', { minimumFractionDigits: d, maximumFractionDigits: d }));
+const signed = (x, d = 2) => (x == null ? '–' : `${x >= 0 ? '+' : ''}${num(x, d)}`);
 const pct = (x, d = 1) => (x == null ? '–' : `${x >= 0 ? '+' : ''}${(100 * x).toFixed(d)}%`);
 const prob = (x) => (x == null ? '–' : `${Math.round(100 * x)}%`);  // a chance (no sign)
 const tone = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : '');
@@ -133,28 +134,18 @@ function heldOfPosition(r) {
   return [marketOfPosition(r)[0], null];
 }
 const move = (x, d = 1) => (x == null ? '–' : pct(x, d));
-// the account's profit in per cent (tools/public.mjs: worked out when the page is published); a tile without its number is left out
-function renderProfit() {
-  const g = state.portfolio?.profit, day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
-  const tiles = !g ? [] : [['Profit today', g.today, 'since 17:00 in New York'], ['On open positions', g.unsold, 'not sold yet'], ['On today\'s sales', g.sold, 'realised at IBKR'],
-    ...(g.since ? [[`Since ${day(g.since.day)}`, g.since.ret, 'the whole account']] : []), ['Under the highest', g.under, 'since the limits began; new buys stop at −8%'], ['Invested', g.invested, 'of the account', true]];
-  $('account').replaceChildren(...tiles.filter((x) => x[1] != null).map(([k, v, s, plain]) => {
+// the account's tiles: IBKR's totals (tools/public.mjs: money), under each what it is of the account in per cent (profit)
+function renderAccount() {
+  const m = state.portfolio?.money, g = state.portfolio?.profit || {}, day = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' });
+  const part = (x, says) => (typeof x === 'number' ? `${x ? pct(x, 2) : '0.00%'} ${says}` : ''), of = (x) => part(x, 'of the account');
+  const tiles = !m ? [] : [['Net liquidation', m.worth, false, part(g.today, 'today'), g.since ? part(g.since.ret, `since ${day(g.since.day)}`) : ''], ['Cash', m.cash],
+    ['In positions', m.invested, false, typeof g.invested === 'number' ? `${(100 * g.invested).toFixed(1)}% of the account` : ''], ['Position profit', m.unsold, true, of(g.unsold)],
+    ['Realised today', m.sold, true, of(g.sold)], ['Buying power', m.power]];
+  $('account').replaceChildren(...tiles.filter((x) => typeof x[1] === 'number').map(([k, v, profit, ...under]) => {
     const t = el('div', null, 'tile');
-    t.append(el('span', k, 'k'), el('span', plain ? `${(100 * v).toFixed(1)}%` : v ? pct(v, 2) : '0.00%', `v ${plain ? '' : tone(v)}`), el('span', s, 's'));
+    t.append(el('span', k, 'k'), el('span', profit && v ? signed(v) : num(v), `v ${profit && v ? tone(v) : ''}`), el('span', [m.currency, ...under].filter(Boolean).join(' · '), 's'));
     return t;
   }));
-}
-// the account's totals in money, small in the header (tools/public.mjs: money)
-function renderMoney() {
-  const m = state.portfolio?.money, box = $('money');
-  const say = (x, d) => new Intl.NumberFormat('en-GB', { style: 'currency', currency: m.currency, minimumFractionDigits: d, maximumFractionDigits: d }).format(x || 0);
-  const rows = !m ? [] : [['Account', m.worth, 0], ['Cash', m.cash, 0], ['In shares', m.invested, 0], ['Open profit', m.unsold, 2, true], ['Realised today', m.sold, 2, true], ['Buying power', m.power, 0]];
-  box.replaceChildren(...rows.filter((x) => typeof x[1] === 'number').map(([k, v, d, profit]) => {
-    const pair = el('div');
-    pair.append(el('dt', k), el('dd', say(v, d), profit && v ? tone(v) : ''));
-    return pair;
-  }));
-  box.hidden = !box.children.length;
 }
 function renderPositions() {
   const p = state.portfolio;
@@ -187,7 +178,7 @@ function renderConn() {
   const ck = lastCheck();
   const list = state.runs && ck && (!state.runs[0] || ck.at > state.runs[0].at) ? [ck, ...state.runs] : state.runs;
   pill($('conn'), list, state.runsWhy, state.portfolio?.at || '');
-  $('conn').hidden = !$('money').hidden && $('conn').dataset.state !== 'bad';  // the money in its place, unless the bridge failed
+  $('conn').hidden = $('conn').dataset.state !== 'bad';  // only a failure is said
   if (state.usage) $('conn').title = `GitHub Actions: ${state.usage.minutes} minutes since ${state.usage.since} (the IBKR gateway's runs; free for a public repository)`;
 }
 
@@ -580,7 +571,7 @@ async function refreshAccount() {
     }
     state.portfolio = a ? { money: a.money, profit: a.profit, positions: a.positions || [], at: a.at, age: Math.round((Date.now() - Date.parse(a.at)) / 1000) } : { positions: [] };
   } catch (e) { $('pos-note').textContent = `Account not read: ${e.message}`; }
-  renderMoney(); renderProfit(); renderPositions(); renderAlerts(); renderConn();
+  renderAccount(); renderPositions(); renderAlerts(); renderConn();
 }
 async function refreshTrades(m) {
   try {

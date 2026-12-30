@@ -130,7 +130,7 @@ await step('of the account\'s money only its totals published: no account number
     let text = whole;
     if (f.endsWith('account.json')) {
       const { money, ...rest } = JSON.parse(whole);
-      if (JSON.stringify(money) !== '{"currency":"GBP","worth":10235,"cash":6000,"unsold":15.25,"sold":-8.4}') throw new Error(`the totals: ${JSON.stringify(money)}`);
+      if (JSON.stringify(money) !== '{"currency":"GBP","worth":10234.5,"cash":6000,"unsold":15.25,"sold":-8.4}') throw new Error(`the totals: ${JSON.stringify(money)}`);
       text = JSON.stringify(rest);
     }
     const hit = /DU\d|10234|10132|10500|7777|349\.5|372\.1|302\.4|93\.25|\b990\b/.exec(text) ||
@@ -145,23 +145,20 @@ await step('of the account\'s money only its totals published: no account number
 });
 await page.goto(`${base}/#today`);
 
-await step('the header: the account\'s totals in the place of the bridge\'s last run', async () => {
-  await page.waitForFunction(() => /bridge ran hold place UK/.test(document.getElementById('conn').textContent) && document.getElementById('conn').offsetWidth === 0 &&
-    [...document.querySelectorAll('#money div')].map((x) => x.textContent).join(' | ') === 'Account£10,235 | Cash£6,000 | Open profit£15.25 | Realised today-£8.40' && document.getElementById('money').offsetWidth > 0, null, { timeout: 15000 });
+await step('the account\'s tiles: its totals in money, under each its part in per cent; no bridge status', async () => {
+  await page.waitForFunction(() => /bridge ran hold place UK/.test(document.getElementById('conn').textContent) && document.getElementById('conn').offsetHeight === 0 && !document.querySelector('header .pill') &&
+    [...document.querySelectorAll('#account .tile')].map((t) => t.textContent).join(' | ') === 'Net liquidation10,234.50GBP · +1.01% today · -2.53% since 29 Nov | Cash6,000.00GBP | Position profit+15.25GBP · +0.15% of the account | Realised today-8.40GBP · -0.08% of the account', null, { timeout: 15000 });
+  if (shown.profit({ tiles: [] }, risk, start) !== null || shown.money({ tiles: [] }) !== null || shown.profit({ tiles: [{ label: 'Net liquidation', value: 100 }] }, null, null).today !== null) throw new Error('a tile without its numbers');
 });
-await step('the header: a failed run of the bridge is said beside the totals; without totals its last run is', async () => {
-  const saved = [files['bridge/cloud/runs.json'], files['bridge/cloud/account.json']];
+await step('a failed run of the bridge is said above the tiles', async () => {
+  const saved = files['bridge/cloud/runs.json'];
   files['bridge/cloud/runs.json'] = JSON.stringify([{ at: now, step: 'hold place', market: 'UK', ok: false, summary: 'no connection', active: true }]);
   const p7 = await ctx.newPage();
   p7.on('pageerror', (e) => errors.push(e.message));
   await p7.goto(base);
-  await p7.waitForFunction(() => /bridge failed hold place UK/.test(document.getElementById('conn').textContent) && document.getElementById('conn').offsetWidth > 0 && document.getElementById('money').offsetWidth > 0, null, { timeout: 15000 });
-  files['bridge/cloud/runs.json'] = saved[0];
-  files['bridge/cloud/account.json'] = JSON.stringify({ ...JSON.parse(saved[1]), tiles: [] });
-  await p7.goto(`${base}/?none`);
-  await p7.waitForFunction(() => /bridge ran hold place UK/.test(document.getElementById('conn').textContent) && document.getElementById('conn').offsetWidth > 0 && document.getElementById('money').hidden, null, { timeout: 15000 });
+  await p7.waitForFunction(() => /bridge failed hold place UK/.test(document.getElementById('conn').textContent) && document.getElementById('conn').offsetHeight > 0 && document.querySelector('#account .tile'), null, { timeout: 15000 });
   await p7.close();
-  files['bridge/cloud/account.json'] = saved[1];
+  files['bridge/cloud/runs.json'] = saved;
 });
 await step('Activity: only what had an outcome (an action with nothing to do not listed)', async () => {
   await page.waitForFunction(() => /hold place UK: UK multi-day book/.test(document.getElementById('log').textContent), null, { timeout: 15000 });
@@ -191,11 +188,6 @@ await step('the next session as the bridge has it: no orders without money, the 
 });
 await step('the positions from bridge/cloud/account.json: each share and its move, no money', async () => {
   await page.waitForFunction(() => { const t = document.getElementById('positions').textContent; return /AAA/.test(t) && /\+0\.43%/.test(t) && !/349|GBP/.test(t) ; }, null, { timeout: 15000 });
-});
-await step('the profit in per cent of the account: today, on what is held, since the start, under the highest; no number, no tile', async () => {
-  await page.waitForFunction(() => [...document.querySelectorAll('#account .tile')].map((t) => t.textContent).join(' | ') ===
-    'Profit today+1.01%since 17:00 in New York | On open positions+0.15%not sold yet | On today\'s sales-0.08%realised at IBKR | Since 29 Nov-2.53%the whole account | Under the highest-2.53%since the limits began; new buys stop at −8%', null, { timeout: 15000 });
-  if (shown.profit({ tiles: [] }, risk, start) !== null || shown.profit({ tiles: [{ label: 'Net liquidation', value: 100 }] }, null, null).today !== null) throw new Error('a profit without its numbers');
 });
 await step('Today from bridge/cloud/UK/state.json', async () => {
   await page.waitForFunction(() => /bought, held/.test(document.getElementById('today-rows').textContent), null, { timeout: 15000 });
