@@ -1,13 +1,17 @@
 // Browser test of the trading desk (web/index.html) in headless Chromium against scripted data: node web/tests/desk.mjs
+// The scripted data is the bridge's whole records; the page is given what tools/public.mjs publishes of them, and nothing of
+// the account's size may be in it.
 // The desk's data is published with the page (store/: the bridge's records from svr-net/eod), read without a key: the
-// connection pill from the bridge's runs, the account's tiles and positions, a market's Today, the positions held under
+// connection pill from the bridge's runs, the positions, a market's Today, the positions held under
 // their bracket, the history (as the C++ tools publish it), an old day, and the data not reachable.
 // No page errors, no key asked for, and no request leaves for anywhere but this server.
 // Environment: PLAYWRIGHT_MODULE (path to playwright's index.mjs), CHROMIUM_PATH.
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as shown from '../../tools/public.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
@@ -72,6 +76,11 @@ const data = {
   // INDEX: its own book too, so no real file of the repository's (the scans' own newer split) takes part
   '/data/index.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 0, amount: 0, share: 0, currency: 'EUR' }, orders: [] }),
 };
+// a file of the store as the page gets it (the pages workflow: tools/public.mjs)
+const published = (p) => {
+  const how = p === 'bridge/cloud/account.json' ? shown.account : p === 'bridge/cloud/runs.json' ? shown.runs : p === 'desk/history.json' ? shown.history : p.endsWith('/state.json') ? shown.state : null;
+  return how ? JSON.stringify(how(JSON.parse(files[p]))) : files[p];
+};
 const outside = [];
 
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined });
@@ -82,9 +91,9 @@ await ctx.route('**/*', async (route) => {
   const u = new URL(route.request().url());
   if (u.origin === base && u.pathname.startsWith('/store/')) {
     const p = u.pathname.slice('/store/'.length);
-    return p in files ? route.fulfill({ status: 200, contentType: 'text/plain', body: files[p] }) : route.fulfill({ status: 404, body: '' });
+    return p in files ? route.fulfill({ status: 200, contentType: 'text/plain', body: published(p) }) : route.fulfill({ status: 404, body: '' });
   }
-  if (u.origin === base && u.pathname in data) return route.fulfill({ status: 200, contentType: 'application/json', body: data[u.pathname] });
+  if (u.origin === base && u.pathname in data) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(shown.book(JSON.parse(data[u.pathname]))) });
   if (u.origin === base) return route.continue();
   if (u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com') return route.fulfill({ status: 200, body: '' });
   outside.push(u.href);
@@ -97,6 +106,30 @@ const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
 page.on('dialog', (d) => d.accept());
 const step = async (name, fn) => { try { await fn(); console.log(`ok   ${name}`); } catch (e) { failed++; console.log(`FAIL ${name}: ${e.message}`); } };
+await step('nothing of the account\'s size published: no number, value, price, quantity, profit or fee', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'desk-'));
+  const put = (f, text) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text); };
+  for (const [f, text] of Object.entries(files)) put(`store/${f}`, text);
+  for (const [f, text] of Object.entries(data)) put(f.slice(1), text);
+  put('store/bridge/cloud/account.json', JSON.stringify({ ...JSON.parse(files['bridge/cloud/account.json']), account: { AccountCode: 'DU7654321', 'NetLiquidation:GBP': '10234.5' }, later: 10234.5 }));
+  put('store/bridge/cloud/history.jsonl', '{"pnl":7777}');
+  put('store/bridge/cloud/UK/extra.json', '{"qty":7777}');
+  put('store/bridge/cloud/runs.json', JSON.stringify([{ at: now, step: 'hold close', market: 'UK', ok: true, summary: 'UK multi-day book (close): 2 held: BRK.B: sell 990 at 7777.5, 3IN: stop at 93.25 (6.5% under)', lines: ['7777'] }]));
+  put('data/budget-uk.json', JSON.stringify({ market: 'UK', share: 0.05, total: 7777, amount: 7777, record: { '2026-12-11': 0.01 } }));
+  shown.site(dir);
+  const left = fs.readdirSync(dir, { recursive: true }).filter((f) => f.endsWith('.json') || f.endsWith('.jsonl')).map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]);
+  for (const [f, text] of left) {
+    if (f.includes('charts')) continue;  // moves already
+    const hit = /DU\d|10234|7777|349\.5|372\.1|302\.4|93\.25|\b990\b/.exec(text) ||
+      (f.startsWith('store') ? /"(?:account|tiles|qty|value|price|avgCost|unrealized|entry|pnl|open|fees|commission|net|charge|lines|later|take|total)":/ : /"(?:capital|maxCapital|total|amount|full)":(?!1\b(?!\.)|0\b)|"(?:order|commission)":/).exec(text);
+    if (hit) throw new Error(`${f}: ${hit[0]}`);
+  }
+  if (left.some(([f]) => /jsonl|extra/.test(f))) throw new Error('a file not named is published');
+  const said = JSON.parse(left.find(([f]) => f.endsWith('runs.json'))[1])[0].summary;
+  if (said !== 'UK multi-day book (close): 2 held: BRK.B: sell # at #, 3IN: stop at # (6.5% under)') throw new Error(said);
+  if (JSON.parse(left.find(([f]) => f.endsWith('budget-uk.json'))[1]).record['2026-12-11'] !== 0.01) throw new Error('the record the other scans read is gone');
+  fs.rmSync(dir, { recursive: true });
+});
 await page.goto(`${base}/#today`);
 
 await step('the pill: the bridge\'s last run', async () => {
@@ -112,10 +145,10 @@ await step('Activity: a data step says it downloaded bars, not that it traded', 
 await step('the next session as the bridge has it: no orders without money, the money placing what fits, the rest waiting', async () => {
   await page.waitForFunction(() => { const us = document.querySelector('#markets button[data-m="US"]').textContent, eu = document.querySelector('#markets button[data-m="EU"]').textContent;
     return /0 next/.test(us) && !/waiting/.test(us) && /2 next · 1 waiting/.test(eu); }, null, { timeout: 15000 });
-  // a market sized on the newest split: its kept orders placed at its share of the whole (20% of 10,000: 1,000 each)
+  // a market sized on the newest split: its kept orders placed at its share of the whole (20% of it: 10% each)
   await page.waitForFunction(() => /2 next/.test(document.querySelector('#markets button[data-m="APAC"]').textContent) && !/waiting/.test(document.querySelector('#markets button[data-m="APAC"]').textContent), null, { timeout: 15000 });
   await page.click('#markets button[data-m="APAC"]');
-  await page.waitForFunction(() => { const t = document.getElementById('next').textContent, n = document.getElementById('next-note').textContent; return /PPP/.test(t) && /QQQ/.test(t) && /1,000/.test(t) && /2,000/.test(n); }, null, { timeout: 10000 });
+  await page.waitForFunction(() => { const t = document.getElementById('next').textContent, n = document.getElementById('next-note').textContent; return /PPP/.test(t) && /QQQ/.test(t) && /· 10\.0% of the money traded/.test(t) && /The market's money \(20\.0% of the money traded\)/.test(n); }, null, { timeout: 10000 });
   await page.click('#markets button[data-m="US"]');
   await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /only buys near the close.*no buys while its index fund \(SXR8\) is over its 200-day average.*90 trades/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="INDEX"]');
@@ -125,11 +158,11 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.waitForFunction(() => /New buys are switched off/.test(document.getElementById('next-note').textContent), null, { timeout: 90000 });
   await page.click('#markets button[data-m="EU"]');
   await page.waitForFunction(() => { const t = document.getElementById('next').textContent;
-    return /placed near the open · 60 EUR/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up.*no buys while IBKR charges 4\.00 EUR an order.*280 trades, .0\.12% each/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
+    return /placed near the open · 21\.0% of the money traded/.test(t) && /waiting for money/.test(t) && /the 1 waiting are bought only as money frees up.*one more share a day.*while it still pays at what IBKR charges.*280 trades, .0\.32% each/.test(document.getElementById('next-note').textContent); }, null, { timeout: 10000 });
   await page.click('#markets button[data-m="UK"]');
 });
-await step('the account and positions from bridge/cloud/account.json', async () => {
-  await page.waitForFunction(() => /Position profit\+15\.25GBP$/.test(document.getElementById('account').textContent) && /10,234\.50/.test(document.getElementById('account').textContent) && /15\.25GBP/.test(document.getElementById('account').textContent.replace(/\s/g, '')) && /AAA/.test(document.getElementById('positions').textContent), null, { timeout: 15000 });
+await step('the positions from bridge/cloud/account.json: each share and its move, no money', async () => {
+  await page.waitForFunction(() => { const t = document.getElementById('positions').textContent; return /AAA/.test(t) && /\+0\.43%/.test(t) && !/349|GBP/.test(t) && !document.querySelector('.tile'); }, null, { timeout: 15000 });
 });
 await step('Today from bridge/cloud/UK/state.json', async () => {
   await page.waitForFunction(() => /bought, held/.test(document.getElementById('today').textContent), null, { timeout: 15000 });
@@ -140,14 +173,14 @@ await step("the markets' clocks from the bridge's calendar (its sessions): the U
 });
 await step('Today: a share bought today and held under its bracket in one row: the take-profit and stop working, its second session', async () => {
   await page.waitForFunction(() => { const t = document.getElementById('today'), r = [...t.querySelectorAll('tbody tr')].filter((x) => /AAA/.test(x.textContent));
-    return r.length === 1 && /^bought, held/.test(r[0].nextElementSibling?.querySelector('td.under')?.textContent) && ![...t.querySelectorAll('th')].some((x) => x.textContent === 'State') && /372\.100/.test(r[0].textContent) && /302\.400/.test(r[0].textContent) && /2 of 2/.test(r[0].textContent)
-      && /\+15\.00/.test(r[0].textContent) && !document.getElementById('held') && /checks every 5 minutes/.test(document.getElementById('today-note').textContent); }, null, { timeout: 15000 });
+    return r.length === 1 && /^bought, held/.test(r[0].nextElementSibling?.querySelector('td.under')?.textContent) && ![...t.querySelectorAll('th')].some((x) => x.textContent === 'State') && /\+6\.0%/.test(r[0].textContent) && /-13\.9%/.test(r[0].textContent) && /2 of 2/.test(r[0].textContent)
+      && /\+0\.43%/.test(r[0].textContent) && !document.getElementById('held') && /checks every 5 minutes/.test(document.getElementById('today-note').textContent); }, null, { timeout: 15000 });
 });
 await step("a chart: a held share's bars as moves from its last close, its take-profit and stop on it, daily and 5-minute", async () => {
   await page.click('#today tbody td.link');
   await page.waitForFunction(() => /29 daily bars from IBKR, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.waitForFunction(() => { const t = document.getElementById('params-trade').textContent;
-    return /Paid.*349\.500/.test(t) && /Session.*2 of 2/.test(t) && /Stop at IBKR.*302\.400/.test(t); }, null, { timeout: 15000 });
+    return !/Paid/.test(t) && /Session.*2 of 2/.test(t) && /Stop at IBKR, from now.*-13\.9%/.test(t); }, null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="5min"]');
   await page.waitForFunction(() => /2 5-minute bars from IBKR, the last 3 sessions, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="daily"]');
@@ -209,6 +242,16 @@ await step('the market section as wide as the tiles above it', async () => {
   const w = await page.evaluate(() => [document.getElementById('mkt-title').closest('section').getBoundingClientRect().width, document.getElementById('markets').getBoundingClientRect().width]);
   if (Math.abs(w[0] - w[1]) > 2) throw new Error(`market ${w[0]} vs tiles ${w[1]}`);
 });
+await step("the account's risk limits stopping the buys: said in every market", async () => {
+  const saved = files['bridge/cloud/UK/state.json'];
+  files['bridge/cloud/UK/state.json'] = JSON.stringify({ ...JSON.parse(saved), buys: false, stopped: 'the account lost 1% since the day\'s start: none until 17:00 in New York' });
+  const p4 = await ctx.newPage();
+  p4.on('pageerror', (e) => errors.push(e.message));
+  await p4.goto(base);
+  await p4.waitForFunction(() => /^No new buys in any market: the account lost 1% since the day's start/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
+  await p4.close();
+  files['bridge/cloud/UK/state.json'] = saved;
+});
 await step('the 5-minute checks: their count today and the last one', async () => {
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /checks: 42 today, the last .*, 412 new shares searched$/.test(document.getElementById('mkt-note').textContent) && !document.getElementById('mkt-note').classList.contains('neg'), null, { timeout: 10000 });
@@ -251,7 +294,7 @@ await step('the pill with no run and no check: the bridge up, from when it last 
 await step('the history, as the C++ tools publish it', async () => {
   await page.click('#menu-toggle');
   await page.click('.views button[data-view="history"]');
-  await page.waitForFunction(() => document.querySelectorAll('#hist-days details').length === 2 && /2 trading days/.test(document.getElementById('hist-summary').textContent), null, { timeout: 15000 }).catch(async (e) => { throw new Error(`${e.message.split('\n')[0]}: ${await page.$eval('#hist-summary', (x) => x.textContent)}`); });
+  await page.waitForFunction(() => document.querySelectorAll('#hist-days details').length === 2 && /2 trading days/.test(document.getElementById('hist-summary').textContent) && /-1\.00% a trade/.test(document.getElementById('hist-days').textContent) && !/GBP/.test(document.getElementById('v-history').textContent), null, { timeout: 15000 }).catch(async (e) => { throw new Error(`${e.message.split('\n')[0]}: ${await page.$eval('#hist-summary', (x) => x.textContent)}`); });
 });
 await step("the menu opens the explainer (how.html): its diagrams drawn, and its own menu back to the desk's Today", async () => {
   const p5 = await ctx.newPage();
@@ -264,7 +307,7 @@ await step("the menu opens the explainer (how.html): its diagrams drawn, and its
   if (!(await p5.$$eval('#day-svg rect', (r) => r.length))) throw new Error("the weekday diagram is not drawn");
   await p5.click('#menu-toggle');
   await p5.click('.views a:has-text("Today")');
-  await p5.waitForSelector('#account .tile', { timeout: 15000 });
+  await p5.waitForSelector('#positions td', { timeout: 15000 });
   await p5.close();
 });
 await step('no key asked for: no Data screen, no token in the menu', async () => {

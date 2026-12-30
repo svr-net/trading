@@ -4,8 +4,8 @@ name: Pages
 # test), and after each round of the IBKR gateway that wrote the desk's files (its dispatch: the data only).
 # The data is the bridge's records in the private store svr-net/eod, read with the EOD_TOKEN secret and published
 # under store/ for the page to read without a key. Only what the page shows, and no price series (the data licence):
-#   bridge/cloud/            the account (its tiles worked out by the bridge), each market's day (its summary and held
-#                            rows worked out by the bridge), the runs, the Actions minutes
+#   bridge/cloud/            the account's shares and each one's move, each market's day the same way, the runs, the
+#                            Actions minutes: no money, price or quantity (tools/public.mjs)
 #   desk/history.json        each market's history by day, ready to show (the C++ tools' ofm_scan desk, from the
 #                            bridge's records)
 #   charts/<MARKET>.json     the shares on the desk (positions, held, today's, the next session's
@@ -119,9 +119,12 @@ jobs:
             ofm ofm_scan charts eod site
             for M in UK EU US APAC INDEX; do echo '{}' > "site/store/charts5/$M.json"; done
           fi
-      - name: The published files
+      # The page is public: of the account only which shares it holds and how far each moved (tools/public.mjs names every
+      # field shown), no number, value, price, quantity or profit. A failure publishes nothing.
+      - name: The published files, nothing of the account's size in them
         run: |
-          rm -f site/store/bridge/cloud/history.jsonl
+          set -euo pipefail
+          node tools/public.mjs site site
           find site/store -type f | sort
       # Every deploy names its scripts by the commit, so browsers fetch them again instead of
       # running a cached older version.

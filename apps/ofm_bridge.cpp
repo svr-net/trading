@@ -37,6 +37,7 @@
 #include "bridge/http.hpp"
 #include "bridge/isolate.hpp"
 #include "bridge/rescan.hpp"
+#include "bridge/risk.hpp"
 #include "bridge/mirror.hpp"
 #include "bridge/recordings.hpp"
 #include "bridge/schedule.hpp"
@@ -178,6 +179,7 @@ class Bridge {
   enum class Buys { none, near, all };  // its markets: false; "near" (its near-close buys alone); else all
   std::optional<std::map<std::string, Buys>> buysIn;  // the markets that do not make them all (none: not read yet)
   std::string buysNote = "off until config/buys.json is read";
+  std::string riskNote;  // why the account's risk limits stop new buys in every market now (bridge/risk.hpp); "" they do not
 
   // The bridge's last actions, kept in its history folder (actions-<role>.json): a restart or an update keeps them,
   // and the trading bridge's status shows the data bridge's with its own.
@@ -326,9 +328,21 @@ class Bridge {
     } catch (...) {
     }
   }
+  // The account's risk limits as they stand (config/risk.json, beside config/buys.json), said once when they stop the new
+  // buys and once when they allow them again. Ib::place refuses each order by itself: this keeps the steps from asking.
+  void readRisk() {
+    const std::string now = risk::closed(history);
+    {
+      std::lock_guard<std::mutex> l(m_);
+      if (now == riskNote) return;
+      riskNote = now;
+    }
+    log("-", "risk limits", now.empty(), now.empty() ? "new buys allowed again" : "no new buys: " + now);
+    mirror.changed();
+  }
   Buys marketBuys(const std::string& m) {
     std::lock_guard<std::mutex> l(m_);
-    if (!buysIn) return Buys::none;
+    if (!buysIn || !riskNote.empty()) return Buys::none;
     const auto i = buysIn->find(m);
     return i == buysIn->end() ? Buys::all : i->second;
   }
@@ -375,14 +389,15 @@ class Bridge {
         h.setUniverse([&] { return rescan::universe(m, day); });
         const std::string summary = h.run(bk);
         ib->close();
-        return ojson{{"lines", h.lines()}, {"last", summary}};
+        return ojson{{"lines", h.lines()}, {"last", summary}, {"failed", h.failed()}};
       });
     } catch (...) {
       mirror.changed();
       throw;
     }
     mirror.changed();
-    return {0, r.value("lines", std::vector<std::string>{}), r.value("last", "")};
+    // the placing is not tried again for a sale of its own that waits (its exchange not open yet): the checks follow it
+    return {r.value("failed", false) && action != "place" ? 1 : 0, r.value("lines", std::vector<std::string>{}), r.value("last", "")};
   }
 
   // --- the day's steps
@@ -455,7 +470,7 @@ class Bridge {
             x.find("without a stop") != std::string::npos || x.find("with a stop") != std::string::npos || x.find("bought later") != std::string::npos ||
             x.find("(learnt for now)") != std::string::npos || x.find("no dip pays") != std::string::npos || x.find("its opening") != std::string::npos ||
             x.find("tables refreshed") != std::string::npos || x.find("the market's money from") != std::string::npos || x.find("more share") != std::string::npos ||
-            x.find("NOT moved") != std::string::npos)
+            x.find("NOT moved") != std::string::npos || x.find("NOT SOLD") != std::string::npos || x.find("NOT PROTECTED") != std::string::npos)
           acted += (acted.empty() ? "" : "; ") + x;
       // its lines in the day log when it acted or failed (a quiet check every 5 minutes would fill it with nothing)
       return {r.code == 0, acted, true, acted.empty() && r.code == 0 ? std::vector<std::string>{} : r.lines};
@@ -863,6 +878,7 @@ class Bridge {
                         {"unrealized", h.unrealizedPnl}});
       }
       const auto values = ib->accountValues();
+      risk::note(historyDir(), values);
       ojson acct = ojson::object();
       for (const auto& [k, v] : values) acct[k] = v;
       ib->close();
@@ -1058,7 +1074,7 @@ class Bridge {
   }
   void refresher() {
     for (;;) {
-      readBuys();
+      readBuys(), readRisk();
       for (const auto& m : automatic) {
         try {
           const auto now = floor<seconds>(clockNow());
@@ -1210,7 +1226,7 @@ class Bridge {
       }
       if (stateOf(dipState()).contains("held")) books.insert(dip::index().symbol);
       for (const auto& p : x.value("positions", ojson::array()))
-        if (!books.count(p.value("symbol", ""))) none += (none.empty() ? "" : ", ") + p.value("symbol", "");
+        if (p.value("qty", 0.0) < 0 || !books.count(p.value("symbol", ""))) none += (none.empty() ? "" : ", ") + p.value("symbol", "") + (p.value("qty", 0.0) < 0 ? " (SOLD SHORT)" : "");
       std::string foreign;
       for (const auto& o : x.value("openOrders", ojson::array()))
         if (o.value("ref", "").rfind("ofm-", 0) != 0) foreign += (foreign.empty() ? "" : ", ") + o.value("action", "") + " " + o.value("symbol", "");
@@ -1223,6 +1239,7 @@ class Bridge {
     {
       std::lock_guard<std::mutex> l(m_);
       add("Automatic buying", buys ? ojson(true) : ojson(), buysNote);
+      add("Risk limits", riskNote.empty(), riskNote.empty() ? "new buys within them" : "no new buys: " + riskNote);
     }
     for (const auto& m : automatic) {
       std::string parts;
@@ -1300,6 +1317,7 @@ class Bridge {
         out["age"] = ago(hit->first), out["note"] = note;
         const Buys on = marketBuys(m);
         out["buys"] = on == Buys::near ? ojson("near") : ojson(on == Buys::all);
+        if (std::lock_guard<std::mutex> l(m_); !riskNote.empty()) out["stopped"] = riskNote;
         {
           std::lock_guard<std::mutex> l(m_);
           out["checks"] = checksLog.count(m) ? checksLog[m] : ojson();  // the market's checks today (count, last, interval)

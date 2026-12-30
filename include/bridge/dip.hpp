@@ -186,7 +186,7 @@ class Dip {
 
   std::optional<Position> held() {
     for (const Position& p : ib_.positions())
-      if (p.qty > 0 && p.share.symbol == index().symbol) return p;
+      if (p.qty > 0 && p.share.symbol == index().symbol && p.share.secType == "CFD") return p;
     return {};
   }
   std::vector<Ord> working(const std::string& ending, const std::string& action) {  // its orders at IBKR, by their reference's end
@@ -246,6 +246,7 @@ class Dip {
     for (const Holding& x : ib_.portfolio())
       if (x.share.conId == p->share.conId) price = x.marketPrice;
     h["top"] = std::max(num(h, "top"), price);
+    if (!working("-x", "SELL").empty()) return {false, "NOT SOLD yet: its sale still waiting at IBKR"};  // no stop beside it: both could fill
     const Share c = ib_.qualify(index());
     if (!c.valid()) return {false, index().symbol + " not found at IBKR: its stop not checked"};
     const double level = num(h, "top") * (1 - num(h, "under")), at = roundTo(level, ib_.ticks(c).at(level), "down");
@@ -265,13 +266,14 @@ class Dip {
   std::pair<bool, std::string> sell(const std::string& why) {
     const auto p = held();
     if (!p) return guard();  // nothing held, or its stop has sold it
-    if (!working("-x", "SELL").empty()) return {false, "its sale is waiting"};
+    if (!working("-x", "SELL").empty()) return {false, "NOT SOLD yet: its sale still waiting at IBKR"};
     const Share c = ib_.qualify(index());
     if (!c.valid()) return {false, index().symbol + " not found at IBKR: NOT SOLD"};
-    for (const Ord& o : working("-xL", "SELL")) ib_.cancel(o.orderId);  // nothing sold twice
-    ib_.sleep(1);
+    const auto left = freed(ib_, working("-xL", "SELL"), p->share.conId);  // its stop gone first: nothing sold twice
+    if (!left) return {false, "its stop not cancelled in 10 seconds, it can still sell it: NOT SOLD"};
+    if (*left <= 0) return guard();  // its stop has sold it
     const std::string ref = ref_ + "-x";
-    const Fate f = ib_.fate(ib_.place(c, order("SELL", "MKT", p->qty, 0, ref, "DAY")), 20);
+    const Fate f = settled(ib_, ib_.place(c, order("SELL", "MKT", *left, 0, ref, "DAY")), 10);
     acted_ = true;
     if (f.fate == "filled") {
       const double at = filledAt(ref), entry = num(st_["held"], "entry");
@@ -292,12 +294,12 @@ class Dip {
     if (!buys) return {true, where + ", a weak close, but this market's buys are off"};
     const Share c = ib_.qualify(index());
     if (!c.valid()) return {false, index().symbol + " not found at IBKR: NOT BOUGHT"};
-    const int id = ib_.place(c, order("BUY", "MKT", kLot, 0, ref_, "DAY"));
-    const Fate f = ib_.fate(id, 20);
+    const Fate f = settled(ib_, ib_.place(c, order("BUY", "MKT", kLot, 0, ref_, "DAY")), 10);
     acted_ = true;
     if (f.fate != "filled") {
-      if (f.fate != "dead") ib_.cancel(id);  // never filled later, at another price and without its stop
-      return {false, where + ": NOT BOUGHT: " + f.fate + said(f.messages)};
+      // never filled later, at another price and without its stop; filled as it is being cancelled: held, with its stop
+      if (f.fate != "dead" && !cancelled(ib_, working(ref_, "BUY"))) return {false, where + ": its buy not cancelled in 10 seconds, it can still fill: looked at again in 2 minutes"};
+      if (!held()) return {false, where + ": NOT BOUGHT: " + f.fate + said(f.messages)};
     }
     double at = filledAt(ref_);
     if (const auto p = held(); !(at > 0) && p) at = p->avgCost;

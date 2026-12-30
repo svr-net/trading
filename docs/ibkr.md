@@ -70,6 +70,33 @@ Gateway through IBC's command server. A refusal by IBKR of the orders themselves
 not acknowledged) restarts it too, at most every 20 minutes. `/status` and the diagnostics show
 today's steps, the watchdog and the last actions; `docker logs trading-ibkr` shows every one.
 
+## 2e1. The account's risk limits
+
+Every order, whichever step or request asks for it, passes one check before it leaves for IBKR (`bridge/risk.hpp`, in
+`Ib::place`). The limits are in `config/risk.json`, read from `main` every minute (a change needs no new image):
+
+| | | |
+|---|---|---|
+| `stop` | `false` | the kill switch: `true` stops the new buys in every market |
+| `dayLoss` | 1% | lost since 17:00 in New York: no new buys until the next 17:00 |
+| `drawdown` | 8% | under the account's highest value, on two reads in a row: no new buys until a person sets `resumed` to the day's date |
+| `perShare` | 5% | the most in one share, what is held and what is still being bought included |
+| `perIndex` | 50% | the most in the index CFD, at its full exposure |
+| `invested` | 100% | the most in everything together: nothing on margin |
+
+- They stop **new buys** only. What is held keeps its stop and is sold as planned; nothing is sold because a limit is
+  reached (`/flatten` and `/liquidate` do that by hand).
+- A **sale** passes unless it is for more than is held: the account is never sold short by the bridge. While IBKR lists a
+  short position no new buys are made; `/flatten` buys it back.
+- What cannot be read refuses the buy: the account's value, a price, an exchange rate, `config/risk.json` with a mistake
+  in it, more than one account.
+- Only a **paper** account is traded. Real money needs a change of the code, reviewed as one.
+- The highest value and the day's start are kept in `risk-state.json`, in the private store with the rest of the state.
+  After money is taken out of the account, set `resumed` to the day's date: the values are counted afresh.
+- The page says why the buys are stopped; the account's watch lists it with a position sold short.
+
+What the public page shows of the account is in `tools/public.mjs`: the shares and how far each moved, never an amount.
+
 ## 2e2. State and data in the private store
 
 The container is disposable. The bridge keeps its state in svr-net/eod (`bridge/state.json`): the order history,

@@ -39,7 +39,7 @@ class FakeBroker : public Broker {
   std::vector<std::unique_ptr<T>> trades;
   std::vector<Fill> fillList;
   std::size_t fillsFrom = 0;  // fills() from here: today's only, as IBKR gives them (positions from every fill)
-  std::set<std::string> noOcaJoin;  // an order sent into a one-cancels-the-others group that has orders already: refused
+  std::string refusedGroup;  // this group ("*": any) takes no sale of the close's once it has orders
   std::set<std::string> noSales;  // every sale refused but its stop (and no price for a limit)
   int delay = 0;  // the market data's delay (minutes) the stand-in says
   int dataDelayMinutes(const Share&) override { return delay; }
@@ -129,7 +129,7 @@ class FakeBroker : public Broker {
       t->status = "Cancelled";
       t->log.push_back("201: Order rejected");
     }
-    if (!o.ocaGroup.empty() && noOcaJoin.count(s.symbol))
+    if (!o.ocaGroup.empty() && (refusedGroup == "*" || o.ocaGroup == refusedGroup) && o.ref.ends_with("-close"))
       for (const auto& u : trades)
         if (u->order.ocaGroup == o.ocaGroup) {
           t->status = "Cancelled";

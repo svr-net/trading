@@ -173,10 +173,14 @@ jobs:
         with:
           path: checks-cache
           key: checks-${{ matrix.market }}-${{ github.run_id }}
+      - name: The report without the account's money (anyone can download it)
+        run: |
+          rm -rf public-report && cp -r report public-report
+          node tools/public.mjs report public-report
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.market }}-report
-          path: report/
+          path: public-report/
           retention-days: 14
       - name: Publish the scan to the page (results only, main branch)
         if: ${{ github.ref == 'refs/heads/main' }}
@@ -195,11 +199,11 @@ jobs:
             # record that came first), stamped now: the scan published last has seen them all, and its split, the
             # newest, sizes every market (into this market's book, its page report and its budget).
             ofm ofm_scan split --market "$MARKET" | tee -a "$GITHUB_STEP_SUMMARY"
-            jq -c --arg ex "$EXCHANGES" --slurpfile near report/near.json '.exchanges = ($ex | split(",")) | if $near[0] then .near = $near[0] else . end' report/ofm.json > "web/data/$M.json"  # the page names the exchanges scanned
+            jq -c --arg ex "$EXCHANGES" --slurpfile near report/near.json '.exchanges = ($ex | split(",")) | if $near[0] then .near = $near[0] else . end' report/ofm.json | node tools/public.mjs book > "web/data/$M.json"  # its money as parts of the account's; the page names the exchanges scanned
             ofm ofm_scan track report/ofm.json "$TRACK"
             ofm ofm_scan index report/strategies.json web/data/strategies.json  # the market's entry in the strategies' index
             # The market's share of the account's daily limit and its record (results only), read by the other markets' scans.
-            if [ -f report/budget.json ]; then cp report/budget.json "web/data/budget-$M.json"; git add "web/data/budget-$M.json"; fi
+            if [ -f report/budget.json ]; then node tools/public.mjs budget < report/budget.json > "web/data/budget-$M.json"; git add "web/data/budget-$M.json"; fi
             git add "web/data/$M.json" "$TRACK" web/data/strategies.json
             if git diff --cached --quiet; then echo "scan unchanged"; exit 0; fi
             git commit -q -m "$MARKET scan $(date -u +%Y-%m-%d) (results only)"

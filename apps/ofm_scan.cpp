@@ -90,7 +90,9 @@ double twoFigures(double x) {
   return std::round(x / p) * p;
 }
 
-std::string thousands(double x, int decimals = 0) {  // Python's {:,.Nf}
+// The account's money in words (Python's {:,.Nf}); "#" in GitHub's logs, which anyone can read.
+std::string thousands(double x, int decimals = 0) {
+  if (std::getenv("GITHUB_ACTIONS")) return "#";
   char b[64];
   std::snprintf(b, sizeof b, "%.*f", decimals, std::fabs(x));
   std::string s = b, intPart = s.substr(0, s.find('.')), frac = s.find('.') == std::string::npos ? "" : s.substr(s.find('.'));
@@ -1904,8 +1906,8 @@ int cmdNear(const std::vector<std::string>& a) {
   const near::Book b = near::evening(market, setting.is_object() ? setting.value("under", std::string()) : "", store, a[3], costs, moneyFor);
   writeFile(store + "/orders/" + market + "-near.json", b.json().dump());
   writeFile(a[4], b.test.dump());
-  std::printf("near-close: %s after %s: %d bought of %d sessions, %d won, %+.2f%% a trade before costs, %+.2f%% after at %.0f an order; %zu shares to rank next\n", market.c_str(), b.asOf.c_str(),
-              b.test.value("bought", 0), b.test.value("sessions", 0), b.test.value("won", 0), 100 * b.test.value("before", 0.0), 100 * b.test.value("after", 0.0), b.test.value("order", 0.0), b.shares.size());
+  std::printf("near-close: %s after %s: %d bought of %d sessions, %d won, %+.2f%% a trade before costs, %+.2f%% after; %zu shares to rank next\n", market.c_str(), b.asOf.c_str(),
+              b.test.value("bought", 0), b.test.value("sessions", 0), b.test.value("won", 0), 100 * b.test.value("before", 0.0), 100 * b.test.value("after", 0.0), b.shares.size());
   return 0;
 }
 
