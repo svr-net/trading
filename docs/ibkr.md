@@ -82,6 +82,7 @@ Every order, whichever step or request asks for it, passes one check before it l
 | `drawdown` | 8% | under the account's highest value, on two reads in a row: no new buys until a person sets `resumed` to the day's date |
 | `perShare` | 5% | the most in one share, what is held and what is still being bought included |
 | `perIndex` | 50% | the most in the index CFD, at its full exposure |
+| `perFund` | 30% | the most in the world fund (2e3); not in the file unless it is changed |
 | `invested` | 100% | the most in everything together: nothing on margin |
 
 - They stop **new buys** only. What is held keeps its stop and is sold as planned; nothing is sold because a limit is
@@ -101,13 +102,42 @@ moved, never the account number, a price paid or a quantity.
 ## 2e2. State and data in the private store
 
 The container is disposable. The bridge keeps its state in svr-net/eod (`bridge/state.json`): the order history,
-each multi-day book's positions and stops (`holds-<MARKET>.json`), the buying switch's last value, the recorded model
+each multi-day book's positions and stops (`holds-<MARKET>.json`), the world fund's (`fund.json`), the buying switch's last value, the recorded model
 checks and the step marks of the last 7 days. It is uploaded within a minute of any change (and when the container
 stops); a container started on an empty history folder restores it from there. `POST /reset {"confirm": "reset"}`
 archives the records (into `history/archive-<time>/`; IBKR's bars stay) and empties the store's copy, so a reset is
 never undone by a restore. `STATE_MIRROR=0` turns the mirror off. Every read from the store (the orders, the store's
 bars and profiles for the charts, the shadow books) goes through a disk cache with GitHub's ETags: an unchanged file
 is a 304, and when GitHub does not answer the last good copy is used (diagnostics: *State in the store*, *Store cache*).
+
+## 2e3. The world fund
+
+One index fund of the developed world's shares (iShares Core MSCI World, `SWDA` in London) is kept at a quarter of the
+account's value, beside the index trade and the share books. It is the market's return, not an edge: it falls when the
+markets fall. It is held past Friday and has no stop, unlike every share.
+
+- **The rules** are written once, in Conforma (`fund/rules.conforma`): under 20% of the account it is bought up to 25%, over
+  30% sold back to 25%, between them left alone. One order a day at most, a limit at most 0.5% past the quote, only the
+  account's own money. When something cannot be read (the account's value, a price in pence, what is held) nothing is done.
+  A case left out does not compile.
+- **The bridge** (`include/bridge/fund.hpp`) links them as a C library, asks them once on each of London's sessions from
+  10:00 (`fund`, every 10 minutes until done, 6 times at most) and places what they say. The order then passes the account's
+  limits like any other. An order that does not fill in 20 seconds is taken back.
+- **The switch** is `"FUND": true` in `config/buys.json`. Anything else buys none of it; a fund over 30% is still sold back.
+  To sell all of it, take the switch out first, then `/flatten` with `SWDA`.
+- Its orders are `ofm-UKF-<day>`, in no share book's record. Its state is `fund.json`, beside the history.
+- **The replay** (`fund/replay.conforma`) asks the same rules over the stored prices, with the index trade's own trades beside
+  them (svr-net/eod: `store/LSE/SWDA.json`, `research/index-trades.csv`). Since 2019: +7.3% a year, worst fall 8.8%; the
+  fund's quarter alone +3.6%, 6.3%. On the way the account stood 8% under its highest value twice (October 2022, April 2025),
+  where `drawdown` stops the new buys until a person looks; it never stood 10% under.
+
+```bash
+conforma run fund/check.conforma
+```
+
+```bash
+conforma build fund/replay.conforma -o replay && ./replay ../eod
+```
 
 ## 2f. History of orders and fills
 

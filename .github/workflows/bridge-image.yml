@@ -23,6 +23,8 @@ on:
       - 'include/scan/months.hpp'
       - 'include/scan/near.hpp'
       - 'src/bridge/**'
+      - 'fund/bridge.conforma'
+      - 'fund/rules.conforma'
       - 'docker/ibkr/Dockerfile.ibkr'
       - 'third_party/**'
       - 'docker/ibkr/ibkr-start.sh'

@@ -15,12 +15,12 @@ namespace bridge::test {
 
 inline const std::map<std::string, int>& conIds() {
   static const std::map<std::string, int> m{{"AAA", 1}, {"BBB", 2}, {"CCC", 3}, {"DDD", 4}, {"EEE", 5}, {"XXX", 6},
-                                            {"MC", 7},  {"BRK B", 8}, {"BHP", 9}, {"D05", 10}, {"SPY", 11}, {"QQQ", 12}, {"IBUST100", 13}};
+                                            {"MC", 7},  {"BRK B", 8}, {"BHP", 9}, {"D05", 10}, {"SPY", 11}, {"QQQ", 12}, {"IBUST100", 13}, {"SWDA", 14}};
   return m;
 }
 inline const std::map<std::string, double>& closes() {
   static const std::map<std::string, double> m{{"AAA", 350.0}, {"BBB", 120.0}, {"CCC", 80.0}, {"DDD", 100.0}, {"EEE", 50.0}, {"XXX", 100.0},
-                                               {"MC", 500.0},  {"BRK B", 480.0}, {"BHP", 45.0}, {"D05", 50.0}, {"SPY", 600.0}, {"QQQ", 600.0}, {"IBUST100", 25000.0}};
+                                               {"MC", 500.0},  {"BRK B", 480.0}, {"BHP", 45.0}, {"D05", 50.0}, {"SPY", 600.0}, {"QQQ", 600.0}, {"IBUST100", 25000.0}, {"SWDA", 10000.0}};
   return m;
 }
 

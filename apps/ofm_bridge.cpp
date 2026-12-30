@@ -33,6 +33,7 @@
 #include "bridge/book.hpp"
 #include "bridge/chance.hpp"
 #include "bridge/dip.hpp"
+#include "bridge/fund.hpp"
 #include "bridge/holds.hpp"
 #include "bridge/http.hpp"
 #include "bridge/isolate.hpp"
@@ -178,6 +179,7 @@ class Bridge {
   bool buys = false;                     // automatic buying: nothing until config/buys.json is read
   enum class Buys { none, near, all };  // its markets: false; "near" (its near-close buys alone); else all
   std::optional<std::map<std::string, Buys>> buysIn;  // the markets that do not make them all (none: not read yet)
+  bool fundBuys = false;  // the world fund's: only when its FUND is set to true there
   std::string buysNote = "off until config/buys.json is read";
   std::string riskNote;  // why the account's risk limits stop new buys in every market now (bridge/risk.hpp); "" they do not
 
@@ -322,9 +324,10 @@ class Bridge {
       std::lock_guard<std::mutex> l(m_);
       buys = !(j.contains("buys") && j["buys"].is_boolean() && !j["buys"].get<bool>());
       buysIn = in;
+      fundBuys = buys && j.contains("markets") && j["markets"].is_object() && j["markets"].value("FUND", ojson()) == true;
       std::string o;
       for (const auto& [k, v] : in) o += (v == Buys::none ? ", no new buys in " : ", only near the close in ") + k;
-      buysNote = std::string(buys ? "on" : "off") + o + " (config/buys.json, read " + stamp() + ")";
+      buysNote = std::string(buys ? "on" : "off") + o + (fundBuys ? ", the world fund's on" : ", the world fund's off") + " (config/buys.json, read " + stamp() + ")";
     } catch (...) {
     }
   }
@@ -510,6 +513,28 @@ class Bridge {
     });
     mirror.changed();
     if (d.ok && d.active && action != "plan") report(m);  // INDEX's day was reported at Xetra's close: again, with this
+    return d;
+  }
+  // --- the world fund (bridge/fund.hpp), on the UK's day: its own references, state (fund.json) and IBKR connection
+  fs::path fundState() const { return history / "fund.json"; }
+  Done fundLook() {
+    bool on = false;
+    {
+      std::lock_guard<std::mutex> l(m_);
+      on = fundBuys && riskNote.empty();
+    }
+    const Done d = step([&]() -> Done {
+      const ojson r = isolated("world fund", kJobSeconds, [&] {
+        auto ib = Ib::connect(rec::clientId(fund::kMarket) + 4);
+        fund::Fund book(*ib, today(fund::kMarket), fundState());
+        const auto [done, said] = book.run(on);
+        ib->close();
+        return ojson{{"done", done}, {"said", said}, {"acted", book.acted()}};
+      });
+      const std::string said = r.value("said", std::string());
+      return {r.value("done", false), said, r.value("acted", false), {said}};
+    });
+    mirror.changed();
     return d;
   }
   Done holdsAction(const std::string& m, const std::string& action) {
@@ -842,9 +867,9 @@ class Bridge {
       const std::string day = today(m);
       got = isolated(m + " trades", kJobSeconds, [&] {
         auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), rec::clientId(m) + 6, 2);
-        // the held rows: the multi-day book's and the index trade's
+        // the held rows: the multi-day book's, and the index trade's or the world fund's
         const ojson index = m == dip::kMarket ? stateOf(dipState()) : ojson::object();
-        ojson s = steps::state(*ib, m, list, day, stateOf(holdState(m)), dip::Dip::desk(index));
+        ojson s = steps::state(*ib, m, list, day, stateOf(holdState(m)), m == fund::kMarket ? fund::Fund::desk(stateOf(fundState())) : dip::Dip::desk(index));
         if (index.contains("test")) s["index"] = index;
         ib->close();
         return s;
@@ -950,9 +975,10 @@ class Bridge {
     sch::World w;
     w.now = floor<seconds>(clockNow());
     const std::string d = today(m);
-    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "hold-near", "dip-close"})
+    for (const char* s : {"leftovers", "place", "close", "flat", "report", "bars", "intraday", "hold-place", "hold-close", "hold-near", "dip-close", "fund"})
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
+    w.fund = m == fund::kMarket;
     w.holdBook = w.automatic && liveIsHold(m);
     w.session = bridge::calendar::session(m, d), w.closesAt = bridge::calendar::earlyClose(m, d);
     if (const std::string ny = today("US"); w.automatic && m == dip::kMarket && bridge::calendar::session("US", ny)) {
@@ -1016,6 +1042,7 @@ class Bridge {
       else if (s == "hold-protect") job(m, s, [this, m] { return protectHolds(m); }, false);
       else if (s == "flat") job(m, s, [this, m] { return flatCheck(m); }, false);
       else if (s == "report") job(m, s, [this, m] { return report(m); }, true);
+      else if (s == "fund") job(m, s, [this] { return fundLook(); }, true);
       else if (s.starts_with("dip-")) job(m, s, [this, s] { return dipAction(s.substr(4)); }, s == "dip-close");
     }
   }
@@ -1225,6 +1252,7 @@ class Bridge {
         for (const auto& s : holdSymbols(m)) books.insert(s);
       }
       if (stateOf(dipState()).contains("held")) books.insert(dip::index().symbol);
+      if (stateOf(fundState()).contains("held")) books.insert(risk::kFund);
       for (const auto& p : x.value("positions", ojson::array()))
         if (p.value("qty", 0.0) < 0 || !books.count(p.value("symbol", ""))) none += (none.empty() ? "" : ", ") + p.value("symbol", "") + (p.value("qty", 0.0) < 0 ? " (SOLD SHORT)" : "");
       std::string foreign;
