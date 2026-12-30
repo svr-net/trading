@@ -1,15 +1,17 @@
-/* The page's base: greys, one typeface, hairlines. The only colours are a muted green and red, for what was gained or
-   lost and for what failed. */
+/* The page's base: quiet greys, one typeface, hairlines, and three colours with one meaning each: blue for what is chosen,
+   linked or under way, green for a gain and an open market, red for a loss and a failure. */
 :root {
-  --bg: #fafafa; --surface: #ffffff; --ink: #171717; --muted: #6b6b6b; --rule: #ebebeb; --line: #a8a8a8; --hover: #f5f5f5;
-  --accent: #171717; --accent-ink: #ffffff; --good: #2f7d57; --bad: #b0443b;
+  --bg: #f6f7fa; --surface: #ffffff; --ink: #131824; --muted: #5d6678; --rule: #e6e9ef; --line: #a9b1c0; --hover: #f1f3f8;
+  --accent: #2f5bea; --accent-soft: #eaf0ff; --good: #0b7a54; --good-soft: #e3f5ec; --bad: #c2342b; --bad-soft: #fdebe9;
+  --lead: #2f5bea; --lead-ink: #ffffff; --lead-muted: #e3eaff; --lift: 0 1px 2px rgba(19, 24, 36, .04), 0 6px 20px rgba(19, 24, 36, .05);
   --font: "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0e0e0e; --surface: #161616; --ink: #ededed; --muted: #9b9b9b; --rule: #272727; --line: #6a6a6a; --hover: #1f1f1f;
-    --accent: #ededed; --accent-ink: #111111; --good: #6dbb92; --bad: #e08a80;
+    --bg: #0d1017; --surface: #151a23; --ink: #e9edf5; --muted: #99a3b5; --rule: #242b38; --line: #5f6a7e; --hover: #1d2430;
+    --accent: #8fa9ff; --accent-soft: #1c2848; --good: #4cc790; --good-soft: #15302a; --bad: #ff8b80; --bad-soft: #3a1f22;
+    --lead: #2c4fc9; --lead-ink: #ffffff; --lead-muted: #dbe4ff; --lift: none;
     color-scheme: dark;
   }
 }
@@ -17,7 +19,7 @@
 html, body { margin: 0; }
 body { background: var(--bg); color: var(--ink); font: 15px/1.55 var(--font); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
 [hidden] { display: none !important; }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 
 h1 { font-size: 20px; font-weight: 600; line-height: 1.3; letter-spacing: -.015em; margin: 0; }
 h2 { font-size: 16px; font-weight: 600; line-height: 1.4; letter-spacing: -.01em; margin: 0; }
@@ -29,9 +31,9 @@ h3 { font-size: 13px; font-weight: 500; color: var(--muted); margin: 24px 0 6px;
 .row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 
 button { font: 500 14px var(--font); color: var(--ink); }
-button:focus-visible, a:focus-visible, canvas:focus-visible, summary:focus-visible, td.link:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 6px; }
+button:focus-visible, a:focus-visible, canvas:focus-visible, summary:focus-visible, td.link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 
-.tile { background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; padding: 16px 18px; display: grid; gap: 4px; align-content: start; }
+.tile { background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; box-shadow: var(--lift); padding: 16px 18px; display: grid; gap: 4px; align-content: start; }
 .tile .k, .tile .s { font-size: 13px; color: var(--muted); }
 .tile .v { font-size: 24px; font-weight: 500; line-height: 1.25; letter-spacing: -.025em; }
 
@@ -51,6 +53,15 @@ td.under { padding-top: 0; white-space: normal; font-size: 13px; color: var(--mu
 td.under span { position: sticky; left: 2px; display: inline-block; max-width: calc(100vw - 60px); }
 .pos { color: var(--good); }
 .neg { color: var(--bad); }
+/* a gain or a loss, on its tint */
+.chip { display: inline-block; padding: 2px 8px; border-radius: 7px; font-weight: 500; }
+.chip.pos { background: var(--good-soft); }
+.chip.neg { background: var(--bad-soft); }
+/* a number that has just changed: its tint fades */
+.moved-up { animation: up 1.6s ease-out; }
+.moved-down { animation: down 1.6s ease-out; }
+@keyframes up { from { background: var(--good-soft); box-shadow: 0 0 0 5px var(--good-soft); } }
+@keyframes down { from { background: var(--bad-soft); box-shadow: 0 0 0 5px var(--bad-soft); } }
 
 /* the menu */
 .menu { position: relative; flex: none; margin-right: -12px; }
@@ -61,8 +72,10 @@ td.under span { position: sticky; left: 2px; display: inline-block; max-width: c
 .views button, .views a { display: grid; gap: 1px; text-align: left; padding: 10px 12px; border: 0; border-radius: 9px; background: transparent; color: var(--ink); cursor: pointer; text-decoration: none; }
 .views b { font-size: 14px; font-weight: 500; }
 .views small { font-size: 13px; font-weight: 400; line-height: 1.4; color: var(--muted); }
-.views button:hover, .views a:hover, .views [aria-current] { background: var(--hover); }
+.views button:hover, .views a:hover { background: var(--hover); }
+.views [aria-current] { background: var(--accent-soft); }
+.views [aria-current] b { color: var(--accent); }
 
 /* what failed, or what at IBKR the bridge did not expect */
-.watch-alert { display: grid; gap: 4px; padding: 12px 16px; border: 1px solid var(--bad); border-radius: 14px; font-size: 14px; color: var(--bad); overflow-wrap: anywhere; }
+.watch-alert { display: grid; gap: 4px; padding: 12px 16px; border: 1px solid var(--bad); border-radius: 14px; background: var(--bad-soft); font-size: 14px; color: var(--bad); overflow-wrap: anywhere; }
 .watch-alert b { font-weight: 600; }

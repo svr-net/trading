@@ -203,11 +203,11 @@ await step('Today: a share bought today and held under its bracket in one row: t
 });
 await step("a chart: a held share's bars as moves from its last close, its take-profit and stop on it, daily and 5-minute", async () => {
   await page.click('#today-rows tbody td.link');
-  await page.waitForFunction(() => /29 daily bars from IBKR, as moves from the last close \(no prices published\); a faint bar rose, a strong one fell · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit faint, stop to buy stronger, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /29 daily bars from IBKR, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red, the buy dashed · the bracket working, from the buy \(2026-12-02\)/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.waitForFunction(() => { const t = document.getElementById('params-trade').textContent;
     return !/Paid/.test(t) && /Session.*2 of 2/.test(t) && /Stop at IBKR, from now.*-13\.9%/.test(t); }, null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="5min"]');
-  await page.waitForFunction(() => /2 5-minute bars from IBKR, the last 3 sessions, as moves from the last close \(no prices published\); a faint bar rose, a strong one fell · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit faint, stop to buy stronger/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => /2 5-minute bars from IBKR, the last 3 sessions, as moves from the last close \(no prices published\) · the bracket as bands \(each session's learnt one, stepping at every 5-minute check that moved it\): buy to take-profit green, stop to buy red/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-period button[data-p="daily"]');
   await page.waitForFunction(() => /29 daily bars from IBKR/.test(document.getElementById('chart-note').textContent), null, { timeout: 15000 });
   await page.click('#chart-close');
@@ -251,14 +251,39 @@ await step('another market (EU): nothing held there, and back', async () => {
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => /AAA/.test(document.getElementById('today-rows').textContent), null, { timeout: 10000 });
 });
-await step('greys: nothing on the page in colour but what was gained, lost or failed; no heading over an empty table', async () => {
+await step('colours: only the page\'s blue, green and red and their tints; no heading over an empty table', async () => {
   await page.click('#markets button[data-m="EU"]');
   await page.waitForFunction(() => /^Nothing (?:traded|read)/.test(document.getElementById('today-rows').textContent) && !document.querySelector('#today-rows th'), null, { timeout: 10000 });
   await page.click('#markets button[data-m="UK"]');
   await page.waitForFunction(() => document.querySelector('#today-rows th'), null, { timeout: 10000 });
-  const hued = await page.evaluate(() => [...document.querySelectorAll('body, body *')].filter((x) => !x.closest('.pos, .neg, .watch-alert, .bad')).flatMap((x) => { const c = getComputedStyle(x);
-    return [c.color, c.backgroundColor, c.borderTopColor].filter((v) => { const n = v.match(/[\d.]+/g).map(Number); return n[3] !== 0 && Math.max(...n.slice(0, 3)) - Math.min(...n.slice(0, 3)) > 6; }).map((v) => `${x.tagName}.${x.className}: ${v}`); }));
-  if (hued.length) throw new Error(hued.slice(0, 3).join('; '));
+  await page.waitForTimeout(300);  // the border's fade
+  const other = await page.evaluate(() => {
+    const css = getComputedStyle(document.documentElement), rgb = (v) => { const h = css.getPropertyValue(v).trim(); return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)).join(', '); };
+    const own = ['--accent', '--accent-soft', '--good', '--good-soft', '--bad', '--bad-soft', '--lead', '--lead-muted'].map((v) => `rgb(${rgb(v)})`);
+    return [...document.querySelectorAll('body, body *')].flatMap((x) => { const c = getComputedStyle(x);
+      return [c.color, c.backgroundColor, c.borderTopColor].filter((v) => { const n = v.match(/[\d.]+/g).map(Number); return n[3] !== 0 && Math.max(...n.slice(0, 3)) - Math.min(...n.slice(0, 3)) > 34 && !own.includes(v); }).map((v) => `${x.tagName}.${x.className}: ${v}`); });
+  });
+  if (other.length) throw new Error(other.slice(0, 3).join('; '));
+});
+await step('alive: a held share\'s last sessions as a line, an open market\'s session filling up, a changed total counting to its new value', async () => {
+  await page.waitForFunction(() => /^AAA, last 3 sessions: \+0\.1%$/.test(document.querySelector('#positions .spark')?.getAttribute('aria-label')), null, { timeout: 10000 });
+  const gone = await page.evaluate(() => ['UK', 'US'].map((m) => parseInt(document.querySelector(`#markets [data-m="${m}"] .gone i`).style.width, 10)));
+  if (gone[0] < 30 || gone[0] > 40 || gone[1] !== 0) throw new Error(`the sessions gone: ${gone}`);
+  const saved = files['bridge/cloud/account.json'], p8 = await ctx.newPage(), value = () => p8.textContent('#account .tile:first-child .v');
+  p8.on('pageerror', (e) => errors.push(e.message));
+  await p8.clock.install();
+  await p8.goto(base);
+  await p8.waitForSelector('#account .tile');
+  if (await value() !== '£10,234.50') throw new Error(`at first ${await value()}`);
+  const a = JSON.parse(saved);
+  a.tiles[0].value = 10334.5;
+  files['bridge/cloud/account.json'] = JSON.stringify({ ...a, at: new Date(Date.now() + 1000).toISOString() });
+  await p8.clock.runFor(61000);
+  await p8.waitForSelector('#account .tile:first-child .moved-up', { timeout: 10000 });
+  await p8.clock.runFor(1500);
+  if (await value() !== '£10,334.50') throw new Error(`then ${await value()}`);
+  await p8.close();
+  files['bridge/cloud/account.json'] = saved;
 });
 await step('a share under its heading (the cell to tap padded as the others)', async () => {
   const left = await page.evaluate(() => ['th', 'td'].map((c) => getComputedStyle(document.querySelector(`#positions ${c}`)).paddingLeft));
