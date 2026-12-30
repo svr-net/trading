@@ -44,7 +44,8 @@ def the_money() {
   let kept = Record(26, 0.001, 0.4, 0.001, 0.3);
   assert(refused(good, kept) == "", "it may");
   assert(refused(Record(100, 0.004, 3.0, 0.002, 2.5), kept) != "", "too few weeks");
-  assert(refused(Record(400, 0.005, 2.7, 0.0006, 0.6), kept) != "", "a rising market is not the rule's own gain");
+  assert(refused(Record(400, 0.005, 2.7, 0.0006, 0.6), kept) == "what its picks add is small enough to be luck", "a rising market is not the rule's own gain");
+  assert(refused(Record(400, 0.005, 2.7, -0.0006, -0.6), kept) == "its picks do not earn their costs", "nor when they cost more than they add");
   assert(refused(good, Record(5, 0.01, 2.0, 0.01, 2.0)) != "", "too few weeks kept aside");
   assert(refused(good, Record(25, -0.009, -0.7, 0.001, 0.2)) != "", "it lost in the weeks kept aside");
   assert(refused(good, Record(25, 0.009, 0.7, -0.001, -0.2)) != "", "it did worse than its like in them");

@@ -128,8 +128,11 @@ def refused(seen: Record, unseen: Record) -> String {
   if (seen.weeks < 104) {
     return "under two years of weeks to judge it on";
   }
-  if (seen.own <= 0.0 || seen.own_t < 2.0) {
-    return "it does not beat shares that swing as much by more than its costs";
+  if (seen.own <= 0.0) {
+    return "its picks do not earn their costs";
+  }
+  if (seen.own_t < 2.0) {
+    return "what its picks add is small enough to be luck";
   }
   if (unseen.weeks < 20) {
     return "no weeks kept aside to judge it on";

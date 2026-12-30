@@ -15,6 +15,7 @@ the replay says no.
 ```
 conforma build week/replay.conforma -o replay
 ./replay ../eod ../eod-intraday            # every market, about ten seconds
+./replay ../eod ../eod-intraday 2026-07-01 0 US,UK,EU,APAC web/data/week.json   # and the desk page's file (Weekly rules)
 ```
 
 ## The rule replayed

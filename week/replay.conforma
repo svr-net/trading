@@ -1,5 +1,6 @@
 // What the week's rules would have made in each market, and whether they may have money there.
 //   replay EOD INTRADAY [FROM: the first day kept aside, 2026-07-01] [STOP: usual days, 0] [MARKETS: US,UK,EU,APAC]
+//     [OUT: the desk page's file, web/data/week.json]
 import "weeks.conforma";
 
 system {
@@ -20,8 +21,14 @@ def judged(ws: List<Week>, cost: Float) -> Record {
   return record(made, own);
 }
 
-def said(name: String, ws: List<Week>, cost: Float) {
-  let r = judged(ws, cost);
+// A span of weeks: how the rule did, what that is a year, and its worst fall.
+struct Span {
+  did: Record,
+  year: Float,
+  fall: Float,
+}
+
+def span(ws: List<Week>, cost: Float) -> Span {
   var worth = 1.0;
   var peak = 1.0;
   var fall = 0.0;
@@ -30,13 +37,23 @@ def said(name: String, ws: List<Week>, cost: Float) {
     peak = max(peak, worth);
     fall = min(fall, worth / peak - 1.0);
   }
-  let year = exp(log(max(worth, 0.000001)) * 52.0 / max(1.0, float(r.weeks))) - 1.0;
-  print("  " + pad_right(name, 14, " ") + pad_left(str(r.weeks), 4, " "), "weeks, after costs", percent(r.made), "a week (t " + fixed(r.made_t, 1) + "),", percent(year), "a year, worst fall", percent(fall), "| its own part, after costs", percent(r.own), "(t " + fixed(r.own_t, 1) + ")");
+  return Span(judged(ws, cost), exp(log(max(worth, 0.000001)) * 52.0 / max(1.0, float(len(ws)))) - 1.0, fall);
+}
+
+def said(name: String, s: Span) {
+  let r = s.did;
+  print("  " + pad_right(name, 14, " ") + pad_left(str(r.weeks), 4, " "), "weeks, after costs", percent(r.made), "a week (t " + fixed(r.made_t, 1) + "),", percent(s.year), "a year, worst fall", percent(s.fall), "| its own part, after costs", percent(r.own), "(t " + fixed(r.own_t, 1) + ")");
+}
+
+// The same for the desk page (web/data/week.json): parts of the money traded, no price and no share.
+def written(s: Span) -> String {
+  let r = s.did;
+  return "{\"weeks\":" + str(r.weeks) + ",\"made\":" + fixed(r.made, 6) + ",\"own\":" + fixed(r.own, 6) + ",\"ownT\":" + fixed(r.own_t, 2) + ",\"fall\":" + fixed(s.fall, 4) + "}";
 }
 
 def main(args: List<String>) -> Result<Unit, String> with io {
   if (len(args) < 2) {
-    return Err("replay EOD INTRADAY [FROM 2026-07-01] [STOP 0] [MARKETS US,UK,EU,APAC]");
+    return Err("replay EOD INTRADAY [FROM 2026-07-01] [STOP 0] [MARKETS US,UK,EU,APAC] [OUT]");
   }
   var from = day_of("2026-07-01");
   var stop = 0.0;
@@ -50,6 +67,8 @@ def main(args: List<String>) -> Result<Unit, String> with io {
   if (len(args) > 4) {
     only = split(args[4], ",");
   }
+  var found: List<String> = [];
+  var last = 0;
   for m in markets() {
     if (!contains(only, m.name)) {
       continue;
@@ -71,15 +90,25 @@ def main(args: List<String>) -> Result<Unit, String> with io {
       stops += count(w.trades, fn(t) => t.why == "the stop");
     }
     print(m.name + ":", len(shares), "shares, a round trip costs", percent(cost) + ";", all, "trades,", five, "on 5-minute checks,", stops, "stopped");
-    said("to " + iso_day(from), seen, cost);
-    said("kept aside", unseen, cost);
-    let why = refused(judged(seen, cost), judged(unseen, cost));
+    let before_it = span(seen, cost);
+    let since = span(unseen, cost);
+    said("to " + iso_day(from), before_it);
+    said("kept aside", since);
+    let why = refused(before_it.did, since.did);
+    for w in ws {
+      last = max(last, w.day);
+    }
+    found.append("{\"market\":\"" + m.name + "\",\"cost\":" + fixed(cost, 6) + ",\"seen\":" + written(before_it) + ",\"kept\":" + written(since) + ",\"why\":\"" + why + "\"}");
     if (why == "") {
       print("  the rule may trade here");
     } else {
       print("  no money for the rule here:", why);
     }
     try flush(stdout());
+  }
+  if (len(args) > 5) {
+    let head = "{\"from\":\"" + iso_day(from) + "\",\"lastWeek\":\"" + iso_day(last) + "\",\"places\":20,\"stop\":" + fixed(stop, 2);
+    try write_file(args[5], bytes(head + ",\"markets\":[" + join(found, ",") + "]}\n"));
   }
   return Ok();
 }

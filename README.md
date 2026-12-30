@@ -174,7 +174,8 @@ See [docs/week.md](docs/week.md).
 The page is the trading desk alone (`web/index.html`): the IBKR account, each market's session and day, the next
 session's trades, the positions held under their bracket and the history. Its data is the bridge's records in svr-net/eod, published with the
 page by the Pages workflow (the EOD_TOKEN secret) after each round of the bridge, so it needs no key. The page is
-public: anyone with its address sees the account, positions and trades. No price series are published (the data
-licence).
+public: anyone with its address sees which shares are held, and each one's move and the account's profit in per cent, never
+an amount (`tools/public.mjs`). No price series are published (the data licence). *Weekly rules* shows the replay of `week/`
+(`web/data/week.json`).
 
 Research only, not investment advice.
