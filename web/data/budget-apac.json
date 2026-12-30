@@ -106,13 +106,13 @@
   "2026-12-29": 0.0,
   "2026-12-30": 0.0
  },
- "total": 3907.727003715244,
+ "total": 3907.848997483221,
  "currency": "AUD",
  "slots": [
   1
  ],
  "next": 1,
- "amount": 3907.727003715244,
+ "amount": 3907.848997483221,
  "chosen": {
   "groups=4,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 94,
   "groups=2,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 0,
@@ -126,7 +126,7 @@
   "groups=2,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 0.0,
   "groups=8,halflife=480,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 0.0,
   "groups=4,halflife=240,hold=2,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 0.0,
-  "groups=4,halflife=480,hold=1,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": -0.0054280437524025765,
+  "groups=4,halflife=480,hold=1,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": -0.005426061553884018,
   "groups=4,halflife=480,hold=4,learnsize=8192,mccost=0,mcesl=0.1,mcwindow=750,recovery=0,tradewindow=250": 0.0
  },
  "auto": {
