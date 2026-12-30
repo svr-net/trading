@@ -29,8 +29,8 @@ struct Played {
 // The index trade's part of the account, at its full exposure (one CFD).
 const INDEX: Float = 0.42;
 // IBKR's commission, a part of the order and at least so many pounds; half the fund's spread.
-const FEE: Float = 0.0005;
-const CHARGE: Float = 3.0;
+const FEE: Float = 0.001;
+const CHARGE: Float = 4.0;
 const HALF: Float = 0.0005;
 
 def day_of(s: String) -> Int {

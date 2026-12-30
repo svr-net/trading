@@ -50,7 +50,7 @@ export const account = (a, risk, start) => ({
   }),
 });
 export const state = (s) => ({
-  ...pick(s, ['market', 'date', 'at', 'age', 'buys', 'stopped', 'sessions']),
+  ...pick(s, ['market', 'date', 'at', 'age', 'buys', 'stopped', 'paused', 'sessions']),
   ...(s.note ? { note: masked(s.note) } : {}),
   ...(s.error ? { error: masked(s.error) } : {}),
   ...(s.checks ? { checks: { ...pick(s.checks, ['day', 'count', 'last', 'ok', 'every', 'searched']), acted: masked(s.checks.acted), fault: masked(s.checks.fault) } } : {}),

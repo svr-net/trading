@@ -297,6 +297,16 @@ await step('positions first, before the market tiles, each with its market, sess
     return !heads.includes('Status') && under?.textContent === 'stop and take-profit working' && under.colSpan === heads.length && heads.includes('Market') && heads.includes('Session') && (pos.compareDocumentPosition(mk) & Node.DOCUMENT_POSITION_FOLLOWING);
   }, null, { timeout: 10000 });
 });
+await step("a market's share buying paused by its loss budget: said in that market", async () => {
+  const saved = files['bridge/cloud/UK/state.json'];
+  files['bridge/cloud/UK/state.json'] = JSON.stringify({ ...JSON.parse(saved), buys: false, paused: 'its shares lost 0.6% of the account in 90 days (0.5% at most)' });
+  const p7 = await ctx.newPage();
+  p7.on('pageerror', (e) => errors.push(e.message));
+  await p7.goto(base);
+  await p7.waitForFunction(() => /^No new shares in this market for now: its shares lost 0\.6% of the account/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
+  await p7.close();
+  files['bridge/cloud/UK/state.json'] = saved;
+});
 await step('the world fund among the positions: its book, why it has no stop, no session', async () => {
   const saved = [files['bridge/cloud/account.json'], files['bridge/cloud/UK/state.json']], acct = JSON.parse(saved[0]), uk = JSON.parse(saved[1]);
   acct.positions.push({ symbol: 'SWDA', exchange: 'LSEETF', currency: 'GBP', qty: 124, avgCost: 100, price: 101, value: 12524, unrealized: 124 });

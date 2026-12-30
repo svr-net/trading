@@ -155,6 +155,13 @@ inline void note(const std::filesystem::path& dir, const std::map<std::string, s
   if (std::isnan(a.value)) return;
   const Lock lock(dir);
   keep(dir, limits(dir / "risk.json"), a.value);
+  if (ojson s = kept(dir); s.is_object()) {  // what each currency is worth in the account's, for the share books' results
+    for (const auto& [k, v] : values)
+      if (const std::string key = "$LEDGER-ExchangeRate:"; k.starts_with(key) && k != key + "BASE")
+        if (const double r = a.rate(k.substr(key.size())); !std::isnan(r)) s["rates"][k.substr(key.size())] = r;
+    s["rates"][a.currency] = 1;
+    csv::writeAtomic(dir / "risk-state.json", s.dump());
+  }
 }
 
 // What `qty` of the share costs in the account's currency, at the limit or the price now (NaN: not known).

@@ -133,7 +133,7 @@ if(CONFORMA_DIR AND nlohmann_json_FOUND AND LIBGIT2_FOUND)
   file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/fund)
   add_custom_command(OUTPUT ${FUND_RULES}.a ${FUND_RULES}.h
     COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} ${CONFORMA_DIR}/conforma build --lib ${CMAKE_SOURCE_DIR}/fund/bridge.conforma --runtime ${CONFORMA_DIR} -o ${FUND_RULES}
-    DEPENDS ${CMAKE_SOURCE_DIR}/fund/bridge.conforma ${CMAKE_SOURCE_DIR}/fund/rules.conforma VERBATIM)
+    DEPENDS ${CMAKE_SOURCE_DIR}/fund/bridge.conforma ${CMAKE_SOURCE_DIR}/fund/rules.conforma ${CMAKE_SOURCE_DIR}/fund/books.conforma VERBATIM)
   add_custom_target(fund_rules_built DEPENDS ${FUND_RULES}.a ${FUND_RULES}.h)
   add_library(fund_rules INTERFACE)
   add_dependencies(fund_rules fund_rules_built)

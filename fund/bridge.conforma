@@ -1,5 +1,7 @@
-// The world fund's rules as C calls them: `conforma build --lib fund/bridge.conforma` gives the bridge its library.
+// The world fund's rules and the share books' loss budget as C calls them: `conforma build --lib fund/bridge.conforma` gives
+// the bridge its library.
 import "rules.conforma";
+import "books.conforma";
 
 // What to do now, as "buy|124|why", "sell|26|why", "keep|0|why" or "wait|0|why" (asked again soon). Pounds; quotes in pence.
 export def fund_move(worth: Float, everything: Float, fund: Float, shares: Int, ask: Float, bid: Float, buying: Bool, traded: Bool) -> String {
@@ -18,4 +20,16 @@ export def fund_dearest(ask: Float) -> Float {
 
 export def fund_cheapest(bid: Float) -> Float {
   return cheapest(Seen(0.0, 0.0, 0.0, 0, 0.0, bid, true, false));
+}
+
+// Why a market buys no new shares now ("": it buys): what its shares and every market's made in the last books_days() days.
+export def books_paused(market: Float, together: Float, worth: Float) -> String {
+  return match (verdict(Sold(market, together, worth))) {
+    Buying => "",
+    Paused(why) => why,
+  };
+}
+
+export def books_days() -> Int {
+  return DAYS;
 }

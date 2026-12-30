@@ -1,7 +1,8 @@
 // The world fund (bridge/fund.hpp) against the stand-in IBKR, every order through the account's risk limits as at IBKR: its
 // rules answer as Conforma's own check says; bought to a quarter, left alone, sold back; no order on what cannot be read, with
 // buying off or on margin; an order that does not fill is taken back, a part of one is not bought again the same day; the
-// UK's record never counts it; the rules answer in a step's own process.
+// UK's record never counts it; the rules answer in a step's own process. And the share books' loss budget (bridge/books.hpp)
+// on the history's reports: which markets pause, when they buy again, and what is not counted.
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -9,6 +10,7 @@
 #include <iostream>
 #include <string>
 
+#include "bridge/books.hpp"
 #include "bridge/fake_broker.hpp"
 #include "bridge/fills.hpp"
 #include "bridge/fund.hpp"
@@ -209,6 +211,45 @@ int main() {
     a.place(a.qualify(fund::share()), NewOrder::of("SELL", "LMT", 124, 1, 0, "ofm-flat", "DAY"));
     const Look l = look(a, "2026-12-02");
     expect(a.has() == 0 && l.done && !l.acted && !state().contains("held"), "sold by hand: not bought back that day", l.said);
+  }
+  {  // the share books' loss budget: 0.5% of the account a market, 1% together, over 90 days
+    const std::vector<std::string> all{"UK", "EU", "US", "APAC", "INDEX"};
+    const auto sold = [](const std::string& day, const std::string& m, const std::string& cur, ojson pnl, ojson trades = ojson::array()) {
+      return ojson{{"date", day}, {"market", m}, {"kind", "result"}, {"trades", trades},
+                   {"fills", {{{"side", "BOT"}, {"ticker", "A"}, {"currency", cur}, {"pnl", nullptr}}, {{"side", "SLD"}, {"ticker", "A"}, {"currency", cur}, {"pnl", pnl}}}}};
+    };
+    const auto paused = [&](const std::vector<ojson>& lines, const std::string& day = "2027-01-20") {
+      std::ofstream f(dir / "history.jsonl");
+      for (const auto& l : lines) f << l.dump() << "\n";
+      f << "half a li";  // a line cut short by a restart
+      f.close();
+      std::string r;
+      for (const auto& [m, why] : books::paused(dir, day, all)) r += (r.empty() ? "" : " | ") + m + " " + why;
+      return r;
+    };
+    fresh();
+    risk::note(dir, {{"NetLiquidation:GBP", "50000"}, {"$LEDGER-ExchangeRate:USD", "0.8"}, {"$LEDGER-ExchangeRate:EUR", "0.85"}, {"$LEDGER-ExchangeRate:BASE", "1"}});
+    risk::note(dir, {{"NetLiquidation:GBP", "50000"}});  // a read without rates leaves them
+    expect(paused({}).empty() && paused({sold("2027-01-05", "UK", "GBP", 80)}).empty(), "nothing lost: every market buys");
+    const std::string uk = paused({sold("2027-01-05", "UK", "GBP", -200), sold("2027-01-06", "UK", "GBP", -60), sold("2027-01-06", "US", "USD", 40)});
+    expect(uk == "UK its shares lost 0.5% of the account in 90 days (0.5% at most)", "260 lost of 50,000: the UK alone pauses", uk);
+    expect(paused({sold("2027-01-05", "UK", "GBP", -200), sold("2027-01-05", "UK", "GBP", -240)}).empty(), "a day reported twice: the last report alone");
+    expect(paused({sold("2027-01-05", "US", "USD", -300)}).empty() && says(paused({sold("2027-01-05", "US", "USD", -320)}), "US its shares lost"), "dollars at their rate: 240 pounds buy on, 256 pause");
+    const auto three = [&](double usd) { return paused({sold("2027-01-05", "UK", "GBP", -200), sold("2027-01-05", "EU", "EUR", -200), sold("2027-01-06", "US", "USD", usd)}); };
+    const std::string every = three(-200);  // 200 + 170 + 160
+    expect(three(-120).empty() && says(every, "UK the markets'") && says(every, "APAC the markets' shares together lost 1.1% of the account"), "466 lost together: all buy; 530: every market pauses, one that sold nothing too", every.substr(0, 70));
+    expect(!says(paused({sold("2027-01-05", "UK", "GBP", -900)}), "INDEX") && paused({sold("2027-01-05", "INDEX", "USD", -900)}).empty(), "the index trade: neither counted nor paused");
+    expect(paused({sold("2026-12-30", "UK", "GBP", -900)}).empty(), "lost before the budget began: not counted");
+    expect(says(paused({sold("2027-01-05", "UK", "GBP", -260)}, "2027-04-05"), "UK") && paused({sold("2027-01-05", "UK", "GBP", -260)}, "2027-04-06").empty(), "90 days on the UK buys again");
+    ojson old = sold("2027-01-05", "UK", "GBP", nullptr, {{{"ticker", "A"}, {"currency", "GBP"}, {"soldBy", "close"}, {"pnl", -260}}});
+    for (auto& f : old["fills"]) f["currency"] = nullptr;  // as the records of 28 December are
+    expect(says(paused({old}), "UK its shares lost 0.5%"), "a fill without its result and currency: from the day's trades");
+    expect(paused({sold("2027-01-05", "UK", "GBP", nullptr)}).empty(), "a sale whose result is nowhere: not counted");
+    expect(says(paused({sold("2027-01-05", "APAC", "SGD", -5)}), "not known"), "a currency without a rate: paused until it is known");
+    std::ofstream(dir / "risk.json") << R"({"resumed": "2027-01-10"})";
+    risk::note(dir, {{"NetLiquidation:GBP", "50000"}, {"$LEDGER-ExchangeRate:USD", "0.8"}});
+    expect(paused({sold("2027-01-05", "UK", "GBP", -900)}).empty(), "looked at by a person (\"resumed\"): counted from that day");
+    fs::remove(dir / "history.jsonl");
   }
   conforma_close();
   fs::remove_all(dir);

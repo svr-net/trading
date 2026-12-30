@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "bridge/book.hpp"
+#include "bridge/books.hpp"
 #include "bridge/chance.hpp"
 #include "bridge/dip.hpp"
 #include "bridge/fund.hpp"
@@ -182,6 +183,8 @@ class Bridge {
   bool fundBuys = false;  // the world fund's: only when its FUND is set to true there
   std::string buysNote = "off until config/buys.json is read";
   std::string riskNote;  // why the account's risk limits stop new buys in every market now (bridge/risk.hpp); "" they do not
+  std::map<std::string, std::string> booksPaused;  // the markets whose share buying their loss budget pauses, and why (bridge/books.hpp)
+  std::string booksRead;                           // what the budget was last judged on
 
   // The bridge's last actions, kept in its history folder (actions-<role>.json): a restart or an update keeps them,
   // and the trading bridge's status shows the data bridge's with its own.
@@ -343,9 +346,35 @@ class Bridge {
     log("-", "risk limits", now.empty(), now.empty() ? "new buys allowed again" : "no new buys: " + now);
     mirror.changed();
   }
+  // The share books' loss budget (bridge/books.hpp), judged again when a result, the account's value or the day is new; said
+  // when a market pauses and when it buys again. When it cannot be judged, the last answer holds.
+  void readBooks() {
+    const auto written = [&](const char* f) {
+      std::error_code ec;
+      const auto t = fs::last_write_time(history / f, ec);
+      return ec ? std::string("-") : std::to_string(t.time_since_epoch().count());
+    };
+    const std::string day = today("UK"), now = day + " " + written("history.jsonl") + " " + written("risk-state.json") + " " + written("risk.json");
+    if (now == booksRead) return;
+    booksRead = now;
+    std::map<std::string, std::string> was, is;
+    try {
+      const ojson r = isolated("the share books' budget", 60, [&] { return ojson(books::paused(history, day, automatic)); });
+      for (const auto& [m, why] : r.items()) is[m] = why.get<std::string>();
+    } catch (const std::exception& e) {
+      std::cerr << "bridge: the share books' budget not judged: " << e.what() << "\n";
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> l(m_);
+      was = booksPaused, booksPaused = is;
+    }
+    for (const auto& m : automatic)
+      if (was.count(m) != is.count(m)) log(m, "loss budget", !is.count(m), is.count(m) ? "no new shares: " + is[m] : "new shares bought again");
+  }
   Buys marketBuys(const std::string& m) {
     std::lock_guard<std::mutex> l(m_);
-    if (!buysIn || !riskNote.empty()) return Buys::none;
+    if (!buysIn || !riskNote.empty() || booksPaused.count(m)) return Buys::none;
     const auto i = buysIn->find(m);
     return i == buysIn->end() ? Buys::all : i->second;
   }
@@ -1101,7 +1130,7 @@ class Bridge {
   }
   void refresher() {
     for (;;) {
-      readBuys(), readRisk();
+      readBooks(), readBuys(), readRisk();  // the pauses known before the switch first lets anything buy
       for (const auto& m : automatic) {
         try {
           const auto now = floor<seconds>(clockNow());
@@ -1268,6 +1297,9 @@ class Bridge {
       std::lock_guard<std::mutex> l(m_);
       add("Automatic buying", buys ? ojson(true) : ojson(), buysNote);
       add("Risk limits", riskNote.empty(), riskNote.empty() ? "new buys within them" : "no new buys: " + riskNote);
+      std::string pausedNow;
+      for (const auto& [m, why] : booksPaused) pausedNow += (pausedNow.empty() ? "" : "; ") + m + ": " + why;
+      add("Share books' loss budget", pausedNow.empty(), pausedNow.empty() ? "every market within it" : "no new shares in " + pausedNow);
     }
     for (const auto& m : automatic) {
       std::string parts;
@@ -1346,6 +1378,7 @@ class Bridge {
         const Buys on = marketBuys(m);
         out["buys"] = on == Buys::near ? ojson("near") : ojson(on == Buys::all);
         if (std::lock_guard<std::mutex> l(m_); !riskNote.empty()) out["stopped"] = riskNote;
+        else if (booksPaused.count(m)) out["paused"] = booksPaused[m];
         {
           std::lock_guard<std::mutex> l(m_);
           out["checks"] = checksLog.count(m) ? checksLog[m] : ojson();  // the market's checks today (count, last, interval)
