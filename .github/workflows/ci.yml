@@ -57,7 +57,8 @@ jobs:
   week:
     runs-on: ubuntu-24.04
     env:
-      CONFORMA: 738c11016434572a6925f3c620cff39ed8767284
+      CONFORMA: d5a5bcff0364fe45a4e53b1dbb4c38f8357f35dc  # 6.1.1
+      MEANING: 2e44fb90c5121acf3c37f9bea9512ff77b4e597f  # 13.0.0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -72,13 +73,21 @@ jobs:
           git fetch -q --depth 1 https://github.com/svr-net/conforma "$CONFORMA" && git checkout -q FETCH_HEAD
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_TESTS=OFF > /dev/null
           cmake --build build -j "$(nproc)" > /dev/null
-          mkdir -p ~/conforma && cp -r include build/conforma build/libconforma.a ~/conforma/
+          mkdir -p ~/conforma/grammar && cp -r include build/conforma build/libconforma.a ~/conforma/ && cp grammar/en.grammar ~/conforma/grammar/
       - name: The rules and the replay
         run: |
           for f in week/*.conforma fund/*.conforma net/*.conforma; do ~/conforma/conforma check --strict "$f"; ~/conforma/conforma fmt "$f" --check; done
           grep -q "ARG CONFORMA=$CONFORMA\$" docker/ibkr/Dockerfile.ibkr || { echo "the bridge image builds another Conforma"; exit 1; }
           for r in week fund; do for p in check replay; do ~/conforma/conforma build "$r/$p.conforma" --runtime ~/conforma -o "$r.$p"; done; ./$r.check; done
           for p in net alike; do ~/conforma/conforma build net/$p.conforma --runtime ~/conforma -o $p.run && ./$p.run check; done
+      - name: The news, read by svr-net/meaning
+        run: |
+          git init -q .meaning && cd .meaning && git fetch -q --depth 1 https://github.com/svr-net/meaning "$MEANING" && git checkout -q FETCH_HEAD && cd ..
+          for f in news/*.conforma; do ~/conforma/conforma fmt "$f" --check; done
+          for p in rules judge check replay; do ~/conforma/conforma check --strict "news/$p.conforma"; done
+          for p in read check replay; do ~/conforma/conforma build "news/$p.conforma" --runtime ~/conforma -o "news.$p"; done
+          mkdir words && cp ~/conforma/grammar/en.grammar .meaning/grammar/en.words words/
+          ./news.check && ./news.read check words
 
   e2e:
     runs-on: ubuntu-24.04

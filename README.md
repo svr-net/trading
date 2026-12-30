@@ -181,6 +181,11 @@ Two forecasts of the S&P 500's next session in Conforma, tested since 1990: a sm
 nearest to today in a Conforma space. Neither earns its costs. Nothing uses them.
 See [docs/edges.md](docs/edges.md).
 
+## The news (`news/`)
+
+IBKR's headlines read by [svr-net/meaning](https://github.com/svr-net/meaning) and judged on the stored prices, in Conforma: `news/run.sh EOD INTRADAY OUT`,
+with `CONFORMA` (its folder) set and svr-net/meaning checked out as `.meaning` here. Nothing trades on it. See [docs/edges.md](docs/edges.md).
+
 ## The trading desk (`web/`)
 
 The page is the trading desk alone (`web/index.html`): the IBKR account, each market's session and day, the next

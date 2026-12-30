@@ -1,0 +1,89 @@
+// What the stored headlines say of their shares, read by svr-net/meaning's reader, which is Conforma too and is called here as it is:
+// each headline by itself, so that the same said twice counts twice (its store keeps a fact once).
+//   read EOD WORDS OUT       the headlines in EOD/news/US; WORDS: the folder with en.grammar and en.words; OUT: unix,share,good or bad,why
+//   read check WORDS         news/sample.txt says what it should
+// The checkout of svr-net/meaning is `.meaning` in this repository's folder (news/run.sh, ci.yml).
+import "judge.conforma";
+import "rules.conforma";
+import "../.meaning/src/engine/reader.conforma" as meaning;
+import "../.meaning/src/engine/language.conforma" as language;
+import "std:list";
+import "std:text";
+import "std:files";
+import "std:links";
+
+system {
+  threads: 4,
+}
+
+def name_of(e: meaning.End) -> String {
+  match (e) {
+    Name(s, _) => {
+      return lower(s);
+    }
+    _ => {
+      return "";
+    }
+  }
+}
+
+def facts(reader: LinkReader, s: String) -> List<Fact> {
+  return collect(meaning.read_facts(reader, s), fn(f) => Fact(name_of(f.s), !f.neg && !f.hedged, lower(f.kind.words), name_of(f.o)));
+}
+
+// What each text says, the same text read once.
+def readings(texts: List<String>, folder: String) -> Result<Map<String, List<Fact>>, String> with actor_io, io {
+  try language.know(try read_file(folder + "/en.grammar"), try read_file(folder + "/en.words"));
+  var had: Map<String, Bool> = map();
+  for t in texts {
+    had[t] = true;
+  }
+  let all = keys(had);
+  var reader = try links_reader();
+  reader.meet(all);
+  let read = par_collect(all, fn(t) => facts(reader, t));
+  var out: Map<String, List<Fact>> = map();
+  for i in 0 .. len(all) {
+    out[all[i]] = read[i];
+  }
+  return Ok(out);
+}
+
+def the_sample(folder: String) -> Result<Unit, String> with actor_io, io {
+  let sample = keep(lines(text(try read_file("news/sample.txt"))), fn(l) => l != "");
+  let read = try readings(sample, folder);
+  var good = 0;
+  var bad = 0;
+  for i in 0 .. len(sample) {
+    match (said(read[sample[i]], 1)) {
+      Good(_) => {
+        good += 1;
+        assert(i < 6, "read as good news: " + sample[i]);
+      }
+      Bad(_) => {
+        bad += 1;
+        assert(i >= 6 && i < 11, "read as bad news: " + sample[i]);
+      }
+      Nothing => {
+        assert(i >= 11, "nothing read in: " + sample[i]);
+      }
+    }
+  }
+  print("the sample:", good, "good,", bad, "bad,", len(sample) - good - bad, "neither: OK");
+  return Ok();
+}
+
+def main(args: List<String>) -> Result<Unit, String> with actor_io, io {
+  if (len(args) == 2 && args[0] == "check") {
+    return the_sample(args[1]);
+  }
+  if (len(args) != 3) {
+    return Err("read EOD WORDS OUT | check WORDS");
+  }
+  let hs = try headlines(args[0] + "/news/US");
+  let read = try readings(collect(hs, fn(h) => h.text), args[1]);
+  let out = collect(hs, fn(h) => written(h, said(read[h.text], h.shares)));
+  try write_file(args[2], bytes(join(out, "")));
+  print(len(hs), "headlines,", len(read), "different;", count(out, fn(s) => contains(split(s, ","), "good")), "good,", count(out, fn(s) => contains(split(s, ","), "bad")), "bad");
+  return Ok();
+}

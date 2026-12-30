@@ -145,7 +145,14 @@ the days the rule buys: the profit is the difference between the two sources. A 
 Then it broke: on US 5-minute prices at the minute it could be bought (22 trades since December 2023) it made +0.05% at once and -0.11% after 20 minutes. Not built. Two London funds of US indices, bought at the
 next open, made nothing either (+0.04%, -0.06%).
 
-**51 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
+**On the contracts themselves.** IBKR's 5-minute bars of eight index CFDs (December 2023 to December 2026), the signal and the trade both on the contract, the fixed rule (the lowest 10%,
+4 daily volatilities, bought and sold 20 minutes after the close): Germany -0.04% a trade, Euro 50 -0.25%, UK -0.00%, Japan -0.04%, Australia -0.16%, Hong Kong +0.45% (t 1.5, nothing since
+mid-2025); the six together +0.05% by week (t 0.4). The S&P 500 +0.20%, the Nasdaq-100 +0.23%. That closes the question with prices that could be had: outside the US it earns nothing.
+
+**One more night.** As the index trade earns in its first night, the Nasdaq-100 held for a night after any weak day (under -0.5 usual ones, nothing held, no weekend): +0.09% a night
+to November 2023 (166, t 1.2), then -0.10% on the contract (88, t -1.2). Fails; the account does worse with it.
+
+**53 rules tried.** How often the account as it runs would have been up, over every start since 2019, the share books left out:
 
 | After | 1 month | 3 months | 6 months | 12 months |
 |---|---|---|---|---|
@@ -182,6 +189,18 @@ session asks for the 100 most like it among those of earlier years (`nearest`). 
 
 It fails: no better than every session. It can find a pattern (`./alike-run check`, one planted in noise). Prices alone have now been asked
 in enough ways; the next question needs something new to ask it of, which is what companies and analysts say (IBKR's news, `docs/ibkr.md` 2g).
+
+## The news, ready to be asked
+
+`news/` asks what companies and analysts say, in Conforma from end to end: IBKR's headlines (svr-net/eod `news/US`) are read by
+[svr-net/meaning](https://github.com/svr-net/meaning)'s reader, which is Conforma too and is called as it is; six stems decide (upgraded, downgraded, guidance raised or lowered, guided above or below
+consensus; what is denied or only possible counts for nothing); bought 5 or 30 minutes later, sold at the week's last close, against shares that swing as much. Both rules were written down before a headline was in:
+
+1. good news bought, as above;
+2. a fall of over 2.5 usual weeks with **no** headline at all, bought back. The same fall without a results filing made +0.18% a trade in 2022-2026, too little for its costs; a real "nobody said anything" may be sharper.
+
+To pass: t 3 over like shares in the first half of the headlines' time, and over the costs in the second. A rehearsal on real prices with 20,000 made-up headlines at random times read 13,286 of 13,294
+as they were meant, and lost what the costs are (-0.11% to -0.24% a trade over like shares), as it should: the test does not flatter.
 
 ## What the numbers leave out
 

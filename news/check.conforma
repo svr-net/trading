@@ -1,0 +1,124 @@
+// The news rules and their replay on made-up facts and prices: it stops at the first mistake. (What `meaning` reads: read.conforma check.)
+import "judge.conforma";
+import "rules.conforma";
+import "../week/weeks.conforma" as week;
+import "../week/rules.conforma" as money;
+import "std:list";
+import "std:text";
+import "std:files";
+
+def fact(subject: String, kind: String, object: String) -> Fact {
+  return Fact(subject, true, kind, object);
+}
+
+def the_words() {
+  assert(said([Fact("boeing", false, "raise", "guidance")], 1) == Nothing, "not raised: nothing");
+  assert(said([fact("morgan stanley", "upgrade to", "overweight"), fact("morgan stanley", "upgrade", "micron")], 1) == Good("upgraded"), "an upgrade");
+  assert(said([fact("intel", "be downgraded at", "goldman sachs")], 3) == Bad("downgraded"), "a downgrade, said the other way round");
+  assert(said([fact("micron", "upgrade", "x")], 4) == Nothing, "a market column is no share's news");
+  assert(said([fact("nike", "lower", "fy25 outlook")], 1) == Bad("guidance lowered"), "lowered");
+  assert(said([fact("barclays", "raise", "price target")], 1) == Nothing, "a price target is not guidance");
+  assert(said([fact("micron", "guide above", "consensus")], 1) == Good("guidance raised"), "guided above");
+  assert(said([fact("q2 eps", "be", "guide"), fact("q2 eps", "above", "consensus")], 1) == Good("guidance raised"), "the same in two facts");
+  assert(said([fact("rev", "above", "consensus")], 1) == Nothing, "a past quarter's sales are not guidance");
+  assert(said([fact("micron", "raise", "guidance"), fact("ubs", "downgrade", "micron")], 1) == Nothing, "good and bad at once");
+  assert(plain("{A:800015:L:en:K:n/a:C:0.97}!Micron raises guidance ") == "Micron raises guidance." && plain("{A:1") == "", "IBKR's own marks taken off");
+}
+
+def the_clock() {
+  let winter = unwrap(unix_of("2026-01-05 14:35:00.0"));
+  let summer = unwrap(unix_of("2026-07-06 13:35:00"));
+  assert(clock_of(winter).minute == 575 && clock_of(summer).minute == 575, "9:35 in New York, winter and summer");
+  assert(clock_of(unwrap(unix_of("2026-03-08 06:59:00"))).minute == 119 && clock_of(unwrap(unix_of("2026-03-08 07:00:00"))).minute == 180, "the clocks go forward");
+  assert(clock_of(unwrap(unix_of("2026-11-01 05:59:00"))).minute == 119 && clock_of(unwrap(unix_of("2026-11-01 06:00:00"))).minute == 60, "and back");
+  assert(clock_of(unwrap(unix_of("2026-01-06 02:00:00"))).day == week.day_of("2026-01-05"), "the evening is still the day before");
+  assert(is_none(unix_of("yesterday")), "no time");
+  let us = week.markets()[0];
+  let mon = week.day_of("2026-01-05");
+  let days: List<Int> = [mon, mon + 1, mon + 4, mon + 7];
+  assert(buy_of(winter, days, 5, us) == Some(Purchase(0, 580, false)), "five minutes after, in the session");
+  assert(buy_of(winter - 7200, days, 5, us) == Some(Purchase(0, 575, true)), "before the open: five minutes into it");
+  assert(buy_of(winter + 7 * 3600, days, 30, us) == Some(Purchase(1, 600, true)), "after the close: the next session");
+  assert(buy_of(winter + 6 * 3600 + 15 * 60, days, 5, us) == Some(Purchase(1, 575, true)), "too late in the session: the next one");
+  assert(is_none(buy_of(winter + 8 * 86400, days, 5, us)), "past the prices there are");
+  assert(week_end(days, 0) == 2 && week_end(days, 3) == 3, "the week's last session");
+  let bs = [week.Bar(mon, 570, 100.0), week.Bar(mon, 575, 102.0), week.Bar(mon, 580, 103.0), week.Bar(mon + 4, 955, 107.1)];
+  assert(abs(unwrap(by_bars(bs, mon, 580, mon + 4)) - 0.05) < 0.000001, "from the start of the bar at that minute to the last close");
+  assert(is_none(by_bars(bs, mon, 580, mon + 3)) && is_none(by_bars(bs, mon + 4, 960, mon + 4)), "no bars, no trade on them");
+}
+
+// Noise that is the same every time, from -1 to 1.
+def noise(k: Int) -> Float {
+  let x = sin(float(k) * 12.9898 + 78.233) * 43758.5453;
+  return 2.0 * (x - floor(x)) - 1.0;
+}
+
+// Three years of 60 shares; on every third day a share has good news, and then drifts up by `drift` a day to the week's end.
+def planted(drift: Float) -> money.Record with io {
+  let start = week.day_of("2020-01-06");
+  let days = keep(range(start, start + 1090), fn(d) => (d + 3) % 7 < 5);
+  var es: List<Event> = [];
+  var lift: Map<Int, Bool> = map();
+  for i in 260 .. len(days) {
+    if (i % 3 == 0 && (days[i] + 3) % 7 < 4) {
+      let k = i * 7 % 60;
+      es.append(Event(days[i] * 86400 + 12 * 3600, k, true, "upgraded"));
+      for d in days[i] .. days[i] + 5 {
+        if (week.week_of(d) == week.week_of(days[i])) {
+          lift[k * 100000 + d] = true;
+        }
+      }
+    }
+  }
+  var shares: List<week.Share> = [];
+  for k in 0 .. 60 {
+    var s = week.Share("S" + str(k), [], [], [], [], []);
+    var level = 4.0;
+    for d in days {
+      s.opened.append(level);
+      level += 0.03 * noise(k * 5000 + d);
+      if (has(lift, k * 100000 + d)) {
+        level += drift;
+      }
+      s.day.append(d);
+      s.level.append(level);
+      s.close.append(exp(level));
+      s.traded.append(100000000.0);
+    }
+    shares.append(s);
+  }
+  return weekly(judge(es, shares, days, map(), "none", week.markets()[0], 5));
+}
+
+def the_replay() with io {
+  let found = planted(0.01);
+  let none = planted(0.0);
+  print("planted 1% a day:", percent(found.own), "a week over its like (t " + fixed(found.own_t, 1) + "); nothing planted:", percent(none.own), "(t " + fixed(none.own_t, 1) + ")");
+  assert(found.own_t > 4.0 && found.own > 0.015, "it finds a gain that is there");
+  assert(abs(none.own_t) < 2.5, "and none that is not");
+  assert(why_not(found, found) == "" && why_not(none, found) != "" && why_not(found, none) != "", "both halves must hold");
+}
+
+// The headlines' files, there and back.
+def the_files() with io {
+  let dir = "news-check";
+  unwrap(make_dir(dir));
+  unwrap(write_file(dir + "/A.csv", bytes("time,provider,id,headline\n2026-01-05 14:35:00.0,P,1,\"{A:1}A, Inc. says \"\"yes\"\"\"\n2026-01-05 15:00:00.0,P,2,Both\n")));
+  unwrap(write_file(dir + "/B.csv", bytes("time,provider,id,headline\n2026-01-05 15:00:00.0,P,2,Both\n2026-01-06 15:00:00.0,P,3,Both\n")));
+  let hs = unwrap(headlines(dir));
+  assert(collect(hs, fn(h) => h.text) == ["A, Inc. says \"yes\".", "Both.", "Both.", "Both."], "the headlines as they stand");
+  assert(collect(hs, fn(h) => h.shares) == [1, 2, 2, 1], "how many shares each is filed under that day");
+  let body = written(hs[0], Good("upgraded")) + written(hs[1], Nothing) + written(hs[3], Bad("downgraded"));
+  var ids: Map<String, Int> = map();
+  ids["A"] = 4;
+  ids["B"] = 5;
+  assert(events(body, ids) == [Event(hs[0].unix, 4, true, "upgraded"), Event(hs[3].unix, 5, false, "downgraded")], "what they said, there and back");
+}
+
+def main() with io {
+  the_words();
+  the_clock();
+  the_files();
+  the_replay();
+  print("news: OK");
+}

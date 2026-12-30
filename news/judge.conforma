@@ -1,0 +1,408 @@
+// The headlines' share, moment and price: from what was said (read.conforma) to what buying on it made, against shares that swing as
+// much over the same time. replay.conforma runs it over the stores, check.conforma over made-up ones.
+import "rules.conforma";
+import "../week/weeks.conforma" as week;
+import "../week/rules.conforma" as money;
+import "std:list";
+import "std:text";
+import "std:files";
+import "std:time";
+
+struct Headline {
+  unix: Int,
+  share: String,
+  text: String,
+  shares: Int,
+}
+
+// Bought or, of bad news, only looked at.
+struct Event {
+  unix: Int,
+  share: Int,
+  good: Bool,
+  why: String,
+}
+
+struct Purchase {
+  session: Int,
+  minute: Int,
+  opening: Bool,
+}
+
+struct Done {
+  day: Int,
+  good: Bool,
+  why: String,
+  made: Float,
+  own: Float,
+  fine: Bool,
+}
+
+// ---- the headlines
+// time,provider,id,headline; only the headline can hold a comma, and then it is in quotes
+def row_of(line: String) -> Option<List<String>> {
+  let f = split(line, ",");
+  if (len(f) < 4 || f[0] == "time") {
+    return None;
+  }
+  var text_ = join(slice(f, 3, len(f)), ",");
+  if (starts_with(text_, "\"") && len(text_) >= 2) {
+    text_ = replace(slice(text_, 1, len(text_) - 1), "\"\"", "\"");
+  }
+  return Some([f[0], f[2], text_]);
+}
+
+// "2026-12-30 14:05:00" (or with a T, or parts of a second), in UTC
+def unix_of(s: String) -> Option<Int> {
+  if (len(s) < 19) {
+    return None;
+  }
+  match (DateTime.parse_iso(slice(s, 0, 10) + "T" + slice(s, 11, 19) + "Z")) {
+    Some(t) => {
+      return Some(t.unix());
+    }
+    None => {
+      return None;
+    }
+  }
+}
+
+// Every share's headlines in a folder (news/US/<share>.csv), IBKR's marks taken off, each with how many shares it is filed under.
+def headlines(dir: String) -> Result<List<Headline>, String> with io {
+  var out: List<Headline> = [];
+  var filed: Map<String, Int> = map();
+  for file in try list_dir(dir) {
+    if (!ends_with(file, ".csv")) {
+      continue;
+    }
+    var had: Map<String, Bool> = map();
+    for line in lines(text(try read_file(dir + "/" + file))) {
+      match (row_of(line)) {
+        Some(r) => {
+          let s = plain(r[2]);
+          let key = slice(r[0], 0, min(10, len(r[0]))) + s;
+          match (unix_of(r[0])) {
+            Some(at) if s != "" && !has(had, key) => {
+              had[key] = true;
+              out.append(Headline(at, slice(file, 0, len(file) - 4), s, 0));
+              if (has(filed, key)) {
+                filed[key] += 1;
+              } else {
+                filed[key] = 1;
+              }
+            }
+            _ => {
+            }
+          }
+        }
+        None => {
+        }
+      }
+    }
+  }
+  return Ok(collect(out, fn(h) => Headline(h.unix, h.share, h.text, filed[slice(iso_of_unix(h.unix), 0, 10) + h.text])));
+}
+
+// ---- what they said: unix,share,good or bad,why
+def written(h: Headline, s: Said) -> String {
+  match (s) {
+    Good(why) => {
+      return str(h.unix) + "," + h.share + ",good," + why + "\n";
+    }
+    Bad(why) => {
+      return str(h.unix) + "," + h.share + ",bad," + why + "\n";
+    }
+    Nothing => {
+      return "";
+    }
+  }
+}
+
+def events(body: String, ids: Map<String, Int>) -> List<Event> {
+  var out: List<Event> = [];
+  for line in lines(body) {
+    let f = split(line, ",");
+    if (len(f) == 4 && has(ids, f[1])) {
+      match (parse_int(f[0])) {
+        Some(at) => {
+          out.append(Event(at, ids[f[1]], f[2] == "good", f[3]));
+        }
+        None => {
+        }
+      }
+    }
+  }
+  return sorted_by(out, fn(a, b) => a.unix < b.unix);
+}
+
+// ---- when it is bought
+def clock_of(unix: Int) -> Clock {
+  let year = DateTime.from_unix(unix).year;
+  return new_york(unix, days_from_date(year, 3, 1), days_from_date(year, 11, 1));
+}
+
+// The session and minute to buy at (None: past the last session the store has).
+def buy_of(unix: Int, days: List<Int>, wait: Int, m: money.Market) -> Option<Purchase> {
+  let c = clock_of(unix);
+  var s = week.before(days, c.day) + 1;
+  var minute = 0;
+  if (s < len(days) && days[s] == c.day) {
+    minute = c.minute;
+  }
+  var opening = minute <= m.opens;
+  match (buy_minute(minute, wait, m.opens, m.closes)) {
+    Some(at) => {
+      minute = at;
+    }
+    None => {
+      s += 1;
+      minute = m.opens + wait;
+      opening = true;
+    }
+  }
+  if (s >= len(days)) {
+    return None;
+  }
+  return Some(Purchase(s, minute, opening));
+}
+
+// The week's last session from the one given.
+def week_end(days: List<Int>, s: Int) -> Int {
+  var e = s;
+  while (e + 1 < len(days) && week.week_of(days[e + 1]) == week.week_of(days[s])) {
+    e += 1;
+  }
+  return e;
+}
+
+// ---- what it made
+// From the first 5-minute bar that starts at the minute or after to the last session's last bar (None: no such bars, or a split among them).
+def by_bars(bs: List<week.Bar>, first: Int, minute: Int, last: Int) -> Option<Float> {
+  if (len(bs) == 0 || bs[len(bs) - 1].day != last) {
+    return None;
+  }
+  var paid = 0.0;
+  for i in 1 .. len(bs) {
+    // a bar's price is its close, the next one's start
+    if (paid <= 0.0 && bs[i].day == first && bs[i].minute >= minute && bs[i - 1].day == first) {
+      paid = bs[i - 1].price;
+    }
+    if (paid > 0.0 && abs(log(bs[i].price / bs[i - 1].price)) > 0.6) {
+      return None;
+    }
+  }
+  if (paid <= 0.0) {
+    return None;
+  }
+  return Some(bs[len(bs) - 1].price / paid - 1.0);
+}
+
+// A share's own open-to-close cost of the spread, where the store has it.
+def spreads(body: String) -> Map<String, Float> {
+  var sum: Map<String, List<Float>> = map();
+  for line in lines(body) {
+    let f = split(line, ",");
+    if (len(f) >= 4) {
+      match (parse_float(f[3])) {
+        Some(x) => {
+          if (!has(sum, f[1])) {
+            sum[f[1]] = [];
+          }
+          sum[f[1]].append(x);
+        }
+        None => {
+        }
+      }
+    }
+  }
+  var out: Map<String, Float> = map();
+  for k in keys(sum) {
+    out[k] = money.mean(sum[k]);
+  }
+  return out;
+}
+
+struct Like {
+  vol: Float,
+  opened: Float,
+  later: Float,
+}
+
+// What a share did from the session's open, and from its middle, to the week's last close.
+def like_of(s: week.Share, day: Int, last: Int, m: money.Market) -> Option<Like> {
+  match (week.look(s, day)) {
+    Some(l) if money.tradeable(l, m) => {
+      let from = week.before(s.day, day) + 1;
+      let to = week.before(s.day, last + 1);
+      return Some(Like(l.vol, exp(s.level[to] - s.opened[from]) - 1.0, exp(s.level[to] - (s.opened[from] + s.level[from]) / 2.0) - 1.0));
+    }
+    _ => {
+      return None;
+    }
+  }
+}
+
+def judge(es: List<Event>, shares: List<week.Share>, days: List<Int>, spread: Map<String, Float>, intraday: String, m: money.Market, wait: Int) -> List<Done> with io {
+  var out: List<Done> = [];
+  var held: Map<String, Bool> = map();
+  var likes: List<Option<Like>> = [];
+  var of = 0 - 1;
+  for e in es {
+    match (buy_of(e.unix, days, wait, m)) {
+      None => {
+      }
+      Some(b) => {
+        let end = week_end(days, b.session);
+        let first = days[b.session];
+        let last = days[end];
+        // a week not over yet, or one trade in the share this week already
+        if (end + 1 >= len(days) && (last + 3) % 7 < 3) {
+          continue;
+        }
+        let key = str(e.share) + " " + str(week.week_of(first)) + str(e.good);
+        if (has(held, key)) {
+          continue;
+        }
+        if (of != b.session) {
+          likes = par_collect_range(0, len(shares), fn(k) => like_of(shares[k], first, last, m));
+          of = b.session;
+        }
+        match (likes[e.share]) {
+          None => {
+          }
+          Some(own) => {
+            held[key] = true;
+            var made = own.opened;
+            var at_open = true;
+            var from = b.session;
+            var fine = false;
+            if (first >= 19601) {
+              // 2023-09-01: where the 5-minute bars begin
+              match (by_bars(week.bars(intraday, m.name, shares[e.share].name, slice(days, b.session, end + 1)), first, b.minute, last)) {
+                Some(x) => {
+                  made = x;
+                  at_open = b.opening;
+                  fine = true;
+                }
+                None => {
+                }
+              }
+            }
+            if (!fine && !b.opening) {
+              // no bars, and news in the session: the next session's open, in the same week
+              from += 1;
+              if (from > end) {
+                continue;
+              }
+              match (like_of(shares[e.share], days[from], last, m)) {
+                Some(next) => {
+                  made = next.opened;
+                }
+                None => {
+                  continue;
+                }
+              }
+            }
+            var peers: List<Float> = [];
+            for k in 0 .. len(shares) {
+              match (likes[k]) {
+                Some(l) if abs(log(l.vol / own.vol)) < 0.15 => {
+                  if (from != b.session) {
+                    match (like_of(shares[k], days[from], last, m)) {
+                      Some(next) => {
+                        peers.append(next.opened);
+                      }
+                      None => {
+                      }
+                    }
+                  } else if (at_open) {
+                    peers.append(l.opened);
+                  } else {
+                    peers.append(l.later);
+                  }
+                }
+                _ => {
+                }
+              }
+            }
+            var cost = money.round_trip(m);
+            if (has(spread, shares[e.share].name)) {
+              cost += spread[shares[e.share].name];
+            }
+            out.append(Done(days[from], e.good, e.why, made - cost, made - money.mean(peers) - cost, fine));
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// ---- the verdict: weeks, as the week's rules are judged
+def weekly(ds: List<Done>) -> money.Record {
+  var made: Map<Int, List<Float>> = map();
+  var own: Map<Int, List<Float>> = map();
+  for d in ds {
+    let w = week.week_of(d.day);
+    if (!has(made, w)) {
+      made[w] = [];
+      own[w] = [];
+    }
+    made[w].append(d.made);
+    own[w].append(d.own);
+  }
+  let ws = sorted(keys(made));
+  return money.record(collect(ws, fn(w) => money.mean(made[w])), collect(ws, fn(w) => money.mean(own[w])));
+}
+
+// After 52 rules tried, luck alone passes t 2; t 3 in the first half, and over the costs in the second.
+def why_not(first: money.Record, second: money.Record) -> String {
+  if (first.weeks < 40 || second.weeks < 40) {
+    return "too few weeks to judge it on";
+  }
+  if (first.own_t < 3.0) {
+    return "what it adds in the first half is small enough to be luck";
+  }
+  if (second.own <= 0.0 || second.made <= 0.0) {
+    return "it lost in the second half";
+  }
+  return "";
+}
+
+def percent(x: Float) -> String {
+  let s = fixed(100.0 * x, 2) + "%";
+  if (x >= 0.0) {
+    return "+" + s;
+  }
+  return s;
+}
+
+def line(name: String, ds: List<Done>) {
+  let r = weekly(ds);
+  print("  " + pad_right(name, 34, " "), pad_left(str(len(ds)), 5, " "), "trades,", str(r.weeks), "weeks:", percent(r.made), "after costs;", percent(r.own), "over its like (t " + fixed(r.own_t, 1) + ")");
+}
+
+def report(ds: List<Done>, wait: Int) -> String {
+  let good = keep(ds, fn(d) => d.good);
+  if (len(good) == 0) {
+    return "no good news";
+  }
+  let ws = sorted(collect(good, fn(d) => week.week_of(d.day)));
+  let mid = ws[len(ws) / 2];
+  let first = keep(good, fn(d) => week.week_of(d.day) < mid);
+  let second = keep(good, fn(d) => week.week_of(d.day) >= mid);
+  print("bought", wait, "minutes after:", week.iso_day(ds[0].day), "to", week.iso_day(ds[len(ds) - 1].day) + ",", count(ds, fn(d) => d.fine), "of", len(ds), "on 5-minute bars");
+  line("good news, first half", first);
+  line("good news, second half", second);
+  for why in ["upgraded", "guidance raised"] {
+    line("  " + why, keep(good, fn(d) => d.why == why));
+  }
+  line("bad news (not traded)", keep(ds, fn(d) => !d.good));
+  let no = why_not(weekly(first), weekly(second));
+  if (no == "") {
+    print("  the rule may trade");
+  } else {
+    print("  no money for the rule:", no);
+  }
+  return no;
+}
