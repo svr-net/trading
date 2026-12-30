@@ -12,7 +12,7 @@ const SESSIONS = {
   EU: ['Europe/Paris', 'Amsterdam · Xetra'],
   US: ['America/New_York', 'New York'],
   APAC: ['Australia/Sydney', 'Sydney · Singapore'],
-  INDEX: ['Europe/Berlin', 'Nasdaq-100'],
+  INDEX: ['Europe/Berlin', 'Nasdaq-100', 'US'],  // (it trades on New York's sessions)
 };
 const stored = (k, d = '') => { try { return localStorage.getItem(k) || d; } catch { return d; } };
 const store = (k, v) => { try { localStorage.setItem(k, v); } catch { /* not kept */ } };
@@ -54,9 +54,9 @@ function log(text, ok) {
 // ---- the markets' clocks: the market's own time, and its session from the bridge's calendar (bridge/calendar.hpp; its
 // /trades sessions, each its open and its close in UTC, an early close's): open now, or when it opens next
 function session(m, now = new Date()) {
-  const zone = SESSIONS[m][0];
+  const at = SESSIONS[m][2] || m, zone = SESSIONS[at][0];
   const time = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
-  const s = (state.sessions[m] || []).find((x) => new Date(x.closes) > now);
+  const s = (state.sessions[at] || []).find((x) => new Date(x.closes) > now);
   if (!s) return { time, isOpen: false, note: 'its sessions not read yet' };
   const opens = new Date(s.opens), closes = new Date(s.closes);
   const span = (ms) => { const x = Math.ceil(ms / 60000); return x >= 60 ? `${Math.floor(x / 60)} h ${x % 60} min` : `${x} min`; };
@@ -196,7 +196,7 @@ function renderMarket() {
   $('next-note').textContent = off ? 'New buys are switched off in this market. What it holds keeps its stop and its sale.' : only ? 'This market only buys near the close, so the orders below are not placed.' : !nx ? 'Loading…' : !nx.money ? `After the close of ${nx.asOf || '?'}: no money for this market, so no orders (its record, the bridge's own code on the 5-minute bars, is not positive).`
     : `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. ${nx.budget ? `The market's money (${money(nx.budget.total)}) places them in this order 5 minutes after the open as far as it goes, no margin; ${nx.waiting ? `the ${nx.waiting} waiting are bought only as money frees up (a position sold, an order that cannot fill)` : 'all of them fit'}. ` : ''}Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.`;
   const ix = t?.index;  // the index trade (INDEX's: the bridge's dip.json)
-  if (ix?.test && !off) $('next-note').textContent = `INDEX trades the Nasdaq-100, one index CFD (${ix.index}) at a time: ${ix.weak ? `bought just after New York's close when the day ends in the lowest ${prob(ix.weak)} of its range, with a stop that rises with the price, sold after a close over the last day's high or by the week's last close` : 'nothing bought while no rule makes money'}. The day of ${ix.day.date} ended at ${prob(ix.day.at)} of its range. Its test since ${ix.test.from.slice(0, 4)}, each year on settings learnt before it: ${ix.test.bought} trades, ${ix.test.won} won, ${pct(ix.test.after, 2)} each after costs. The orders below are not placed.`;
+  if (ix?.test && !off) $('next-note').textContent = `INDEX trades the Nasdaq-100, one index CFD (${ix.index}) at a time: ${ix.weak ? `bought just after New York's close when the day ends in the lowest ${prob(ix.weak)} of its range, with a stop that rises with the price, sold after a close over the last day's high or by the week's last close` : 'nothing bought while no rule makes money'}. The day of ${ix.day.date} ended at ${prob(ix.day.at)} of its range. Its test since ${ix.test.from.slice(0, 4)}, each year on settings learnt before it: ${ix.test.bought} trades, ${ix.test.won} won, ${pct(ix.test.after, 2)} each after costs.`;
   const near = state.next[m]?.near;
   if (near?.bought && !off) {  // on what IBKR charged the market's last order, as the bridge decides it (Holds::nearClose)
     const charge = state.trades[m]?.charge || 0, made = near.after - 2 * Math.max(0, charge - (near.commission || 0)) / near.order;
@@ -204,10 +204,10 @@ function renderMarket() {
   }
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
   table($('next'), [['Share'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
-    (nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [off || only ? 'not placed: buys are off' : o.placed === false ? 'waiting for money' : `placed near the open${o.capital ? ` · ${money(o.capital)}` : ''}`, 'under'],
+    (ix?.test ? [] : nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [off || only ? 'not placed: buys are off' : o.placed === false ? 'waiting for money' : `placed near the open${o.capital ? ` · ${money(o.capital)}` : ''}`, 'under'],
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'near the open'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num pos'],
       [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num neg'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
-    !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
+    ix?.test ? 'Decided once New York has closed.' : !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
 }
 
 // ---- the selected market's day: today's trades and the positions held under their bracket, one row a share (the

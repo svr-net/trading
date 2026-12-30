@@ -119,7 +119,8 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.click('#markets button[data-m="US"]');
   await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /only buys near the close.*no buys while its index fund \(SXR8\) is over its 200-day average.*90 trades/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="INDEX"]');
-  await page.waitForFunction(() => /one index CFD \(IBUST100\).*lowest 10% of its range.*ended at 62% of its range.*since 2019.*163 trades, 109 won, .0\.45% each/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
+  await page.waitForFunction(() => /one index CFD \(IBUST100\).*lowest 10% of its range.*ended at 62% of its range.*since 2019.*163 trades, 109 won, .0\.45% each/.test(document.getElementById('next-note').textContent) && /Decided once New York has closed/.test(document.getElementById('next').textContent) &&
+    document.querySelector('#markets button[data-m="INDEX"]').title === document.querySelector('#markets button[data-m="US"]').title, null, { timeout: 10000 });
   files['bridge/cloud/INDEX/state.json'] = JSON.stringify({ market: 'INDEX', date: today, shares: [], held: [], buys: false });
   await page.waitForFunction(() => /New buys are switched off/.test(document.getElementById('next-note').textContent), null, { timeout: 90000 });
   await page.click('#markets button[data-m="EU"]');
