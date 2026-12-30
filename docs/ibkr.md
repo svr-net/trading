@@ -185,7 +185,8 @@ The bridge also collects data for improving the model; it places nothing.
 
 - **News**: the headlines IBKR gives by its API, from every provider the account may read (Briefing.com's analyst actions
   and market columns and Dow Jones' newsletters are free), as far back as IBKR has them, on request (the IBKR request
-  workflow, `news`, with `symbols` or the market's whole list) into `news/<MARKET>/<share>.csv` in the private store:
+  workflow, `news`, with `symbols` or the market's whole list) into `news/<MARKET>/<share>.csv` in the private store
+  (IBKR's "start" is where the newest is taken from, back in time: the bridge walks back from now, 300 a request):
   time (as IBKR gives it), provider, id, headline. A share asked again gets those since its newest. Nothing trades on them; they are
   to test whether what analysts and companies say pays where prices alone did not ([edges.md](edges.md)), read into facts
   by [meaning](https://github.com/svr-net/meaning) (who upgrades what, who raises or lowers its guidance, what is denied).

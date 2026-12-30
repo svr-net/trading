@@ -712,12 +712,14 @@ std::vector<std::string> Ib::newsProviders() {
   return out;
 }
 
-std::pair<std::vector<Headline>, bool> Ib::news(const Share& s, const std::string& providers, const std::string& since, const std::string& end) {
+std::pair<std::vector<Headline>, bool> Ib::news(const Share& s, const std::string& providers, const std::string& before) {
   auto& m = *impl_;
   const int id = ++m.reqIds;
   auto r = m.req(id);
   r->asksNews = true;
-  m.send([&](auto& c) { c.reqHistoricalNews(id, s.conId, providers, since, end, 300, TagValueListSPtr()); });
+  // IBKR's "start" is where the newest is taken from, back in time; with a start its "end" is not read. A start ten years
+  // ago asks for what is older than that: nothing.
+  m.send([&](auto& c) { c.reqHistoricalNews(id, s.conId, providers, before, "", 300, TagValueListSPtr()); });
   const bool ok = r->wait(kRequestTimeout);
   m.drop(id);
   std::lock_guard<std::mutex> l(r->m);
