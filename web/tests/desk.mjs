@@ -82,7 +82,7 @@ const data = {
 };
 // a file of the store as the page gets it (the pages workflow: tools/public.mjs)
 const risk = { day: today, start: 10132.17, last: 10234.5, peak: 10500, low: false }, start = { day: '2026-11-29', value: 10500, currency: 'GBP' };
-const published = (p) => {
+const published = (p, files) => {
   const how = p === 'bridge/cloud/account.json' ? (a) => shown.account(a, risk, start) : p === 'bridge/cloud/runs.json' ? shown.runs : p === 'desk/history.json' ? shown.history : p.endsWith('/state.json') ? shown.state : null;
   return how ? JSON.stringify(how(JSON.parse(files[p]))) : files[p];
 };
@@ -92,18 +92,19 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PAT
 const ctx = await browser.newContext({ viewport: { width: 1300, height: 1000 } });
 await ctx.addInitScript(() => { try { localStorage.setItem('deskMarket', 'UK'); } catch { /* none */ } });
 // the page's store/ (what the Pages workflow publishes) from `files`; everything else of this server as it is
-await ctx.route('**/*', async (route) => {
+const serve = (files, data) => async (route) => {
   const u = new URL(route.request().url());
   if (u.origin === base && u.pathname.startsWith('/store/')) {
     const p = u.pathname.slice('/store/'.length);
-    return p in files ? route.fulfill({ status: 200, contentType: 'text/plain', body: published(p) }) : route.fulfill({ status: 404, body: '' });
+    return p in files ? route.fulfill({ status: 200, contentType: 'text/plain', body: published(p, files) }) : route.fulfill({ status: 404, body: '' });
   }
   if (u.origin === base && u.pathname in data) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(shown.book(JSON.parse(data[u.pathname]))) });
   if (u.origin === base) return route.continue();
   if (u.hostname === 'fonts.googleapis.com' || u.hostname === 'fonts.gstatic.com') return route.fulfill({ status: 200, body: '' });
   outside.push(u.href);
   return route.abort();
-});
+};
+await ctx.route('**/*', serve(files, data));
 
 let failed = 0;
 const page = await ctx.newPage();
@@ -306,6 +307,49 @@ await step("a market's share buying paused by its loss budget: said in that mark
   await p7.waitForFunction(() => /^No new shares in this market for now: its shares lost 0\.6% of the account/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await p7.close();
   files['bridge/cloud/UK/state.json'] = saved;
+});
+await step('a market that buys nothing: its card says why, and when it next can', async () => {
+  // its own data and pages, so no other page reads them
+  const mine = { ...files }, plans = { ...data }, own = await browser.newContext({ viewport: { width: 1300, height: 1000 } }), plan = (m, x = {}) => { plans[`/data/${m}.json`] = JSON.stringify({ asOf: '2026-12-30', budget: { total: 100, trades: 1, amount: 100, share: 0.05, currency: 'GBP' }, orders: [], ...x }); };
+  const day = (d, o, c) => ({ day: d, opens: `${d}T${o}:00Z`, closes: `${d}T${c}:00Z` });
+  const uk = [day('2026-12-31', '08:00', '12:30'), day('2027-01-04', '08:00', '16:30'), day('2027-01-05', '08:00', '16:30')];
+  const us = [day('2026-12-30', '14:30', '21:00'), day('2026-12-31', '14:30', '21:00'), day('2027-01-04', '14:30', '21:00'), day('2027-01-05', '14:30', '21:00')];
+  const put = (m, x) => { mine[`bridge/cloud/${m}/state.json`] = JSON.stringify({ market: m, date: '2026-12-31', shares: [], held: [], sessions: m === 'US' ? us : uk, ...x }); };
+  const near = { bought: 65, after: 0.003, under: { fund: 'FRA:SXR8', now: false } }, index = { fund: 'QQQ', index: 'IBUST100', weak: 0.1, stop: 4, day: { date: '2026-12-30', at: 0.34 }, test: { bought: 163, won: 109, after: 0.0045, from: '2019-01-07' } };
+  put('UK', { buys: true }), put('EU', { buys: true }), put('US', { buys: 'near' }), put('APAC', { buys: false }), put('INDEX', { buys: 'near', index });
+  plan('uk'), plan('eu', { orders: [order('EEA', true, 60)] }), plan('us', { near }), plan('apac'), plan('index');
+  mine['bridge/cloud/account.json'] = JSON.stringify({ ...JSON.parse(files['bridge/cloud/account.json']), positions: [] });
+  await own.route('**/*', serve(mine, plans));
+  // a browser that puts a comma after the weekday ('Mon, 4 Jan'), as some versions do
+  await own.addInitScript(() => { const f = Intl.DateTimeFormat.prototype, get = Object.getOwnPropertyDescriptor(f, 'format').get; Object.defineProperty(f, 'format', { configurable: true, get() { const g = get.call(this); return (d) => g(d).replace(/^([A-Z][a-z]{2}),? (?=\d)/, '$1, '); } }); });
+  const cards = async (at) => {
+    const p = await own.newPage();
+    p.on('pageerror', (e) => errors.push(e.message));
+    await p.clock.setFixedTime(new Date(at));
+    await p.goto(base);
+    await p.waitForFunction(() => document.querySelectorAll('.mkt .why').length >= 3 && /everything is in cash/.test(document.getElementById('positions').textContent), null, { timeout: 10000 });
+    await p.waitForLoadState('networkidle');
+    const said = await p.evaluate(() => Object.fromEntries([...document.querySelectorAll('.mkt')].map((x) => [x.dataset.m, [x.querySelector('.why'), x.querySelector('.when')].map((e) => e?.textContent || '').join(' ')]).concat([['all', document.getElementById('positions').textContent]])));
+    await p.close();
+    return said;
+  };
+  const is = (said, want) => { for (const [m, w] of Object.entries(want)) if (!(w instanceof RegExp ? w.test(said[m]) : said[m] === w)) throw new Error(`${m}: ${said[m]}`); };
+  const none = 'No share is expected to gain more than its costs. Next chance: ';
+  try {
+    // the week's last session (Friday a holiday), London shut and New York open: the index trade rests; an order waiting says enough
+    is(await cards('2026-12-31T17:00:00Z'), { UK: `${none}Mon 4 Jan, from the open`, EU: ' ', APAC: 'New buys are switched off here. ', INDEX: "Nothing is bought on the week's last session. Next chance: Mon 4 Jan, after the close",
+      US: 'Buys only while the S&P 500 is below its 200-day average. It last closed above it. Next chance: once the S&P 500 closes below it', all: /The next chance to buy: Mon 4 Jan\.$/ });
+    // the next session, no state of the day read yet; in the UK's last half hour the checks search no more; no money, a rule that pays nothing
+    plan('eu', { budget: { total: 0, trades: 1, amount: 0, currency: 'EUR' } }), plan('us', { near: { ...near, after: -0.001 } });
+    is(await cards('2027-01-04T11:00:00Z'), { UK: `${none}today, searched every 5 minutes`, EU: 'Its shares get no money while their record is weak. ', US: 'Its rule makes no money in its test, so nothing is bought. ',
+      INDEX: 'Buys only when the Nasdaq-100 closes in the lowest 10% of its day. The last close was at 34%. Next chance: today, after the close', all: /The next chance to buy: today\.$/ });
+    plan('us', { near: { ...near, under: { ...near.under, now: true } } }), put('EU', { buys: true, paused: 'its shares lost 0.6% of the account' });
+    is(await cards('2027-01-04T16:10:00Z'), { UK: `${none}Tue 5 Jan, from the open`, EU: 'Paused by the loss budget. ', US: 'Buys one share a day at most, near the close, if it should pay its costs. Next chance: today, near the close' });
+    // a stop on every market's buys; a share held says enough
+    for (const m of ['UK', 'US', 'INDEX']) put(m, { buys: true, stopped: 'the account lost 1% since the day\'s start' });
+    put('EU', { buys: true, held: [{ ticker: 'EEA', since: '2026-12-30', ret: 0.01 }] });
+    is(await cards('2026-12-31T17:00:00Z'), { UK: "No new buys in any market: the account lost 1% since the day's start. ", EU: ' ', all: 'No positions: everything is in cash.' });
+  } finally { await own.close(); }
 });
 await step('the world fund among the positions: its book, why it has no stop, no session', async () => {
   const saved = [files['bridge/cloud/account.json'], files['bridge/cloud/UK/state.json']], acct = JSON.parse(saved[0]), uk = JSON.parse(saved[1]);

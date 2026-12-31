@@ -24,7 +24,7 @@
 
 /* the markets: one card each, its clock, session and day */
 .markets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
-.mkt { text-align: left; display: grid; gap: 2px; padding: 16px 18px; border: 1px solid var(--rule); border-radius: 14px; background: var(--surface); box-shadow: var(--lift); cursor: pointer; font-weight: 400; transition: border-color .15s, transform .15s; }
+.mkt { text-align: left; display: grid; align-content: start; gap: 2px; padding: 16px 18px; border: 1px solid var(--rule); border-radius: 14px; background: var(--surface); box-shadow: var(--lift); cursor: pointer; font-weight: 400; transition: border-color .15s, transform .15s; }
 .mkt:hover { border-color: var(--accent); transform: translateY(-1px); }
 .mkt[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent), var(--lift); }
 .mkt .name { font-size: 15px; font-weight: 600; }
@@ -35,6 +35,10 @@
 .mkt .sess.open::before { background: var(--good); border-color: var(--good); animation: live 2.4s ease-out infinite; }
 @keyframes live { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 45%, transparent); } 70%, to { box-shadow: 0 0 0 7px transparent; } }
 .mkt .day b { font-weight: 600; color: var(--ink); }
+/* why it buys nothing, and when it next can */
+.mkt .why, .mkt .when { font-size: 13px; line-height: 1.4; font-weight: 400; color: var(--muted); white-space: normal; }
+.mkt .why { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--rule); }
+.mkt .when b { font-weight: 600; color: var(--ink); }
 /* how far the session has gone */
 .mkt .gone { height: 3px; margin: 10px 0 6px; border-radius: 2px; background: var(--rule); overflow: hidden; }
 .mkt .gone i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
