@@ -231,7 +231,7 @@ jobs:
             kind=$(jq -r '.kind // ""' <<< "$r"); ms=$(jq -r '(.markets // []) | map(ascii_upcase) | join(" ")' <<< "$r")
             [ -n "$ms" ] || ms=$(echo "$MARKETS" | tr ',' ' ')
             case "$kind" in
-              bars) postd /bars "$(jq -nc --arg ms "$ms" '($ms | split(" ")) as $l | {market: $l[0], markets: $l, daily: true}')" | said;;
+              bars) postd /bars "$(jq -c --arg ms "$ms" '($ms | split(" ")) as $l | {market: $l[0], markets: $l, daily: true, tickers: (.symbols // [])}' <<< "$r")" | said;;
               spreads) for m in $ms; do echo "$m: $(postd /spreads "$(jq -c --arg m "$m" '{market: $m, days: ((.days // 20) | tonumber? // 20), pool: true}' <<< "$r")" | said)"; done;;
               backfill) for m in $ms; do
                           job=$(jq -c --arg m "$m" '.markets[$m] // empty | {market: $m, days: .days, tickers: .tickers}' backfill.json 2>/dev/null)
