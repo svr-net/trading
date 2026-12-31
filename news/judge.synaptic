@@ -477,3 +477,9 @@ def report(ds: List<Done>, how: String, book: String, whys: List<String>, others
   }
   return no;
 }
+
+// ---- for the checks: made-up numbers from -1 to 1, the same every time
+def noise(k: Int) -> Float {
+  let x = sin(float(k) * 12.9898 + 78.233) * 43758.5453;
+  return 2.0 * (x - floor(x)) - 1.0;
+}

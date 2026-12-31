@@ -74,12 +74,6 @@ def the_clock() {
   assert(is_none(by_bars(bs, mon, 580, mon + 3)) && is_none(by_bars(bs, mon + 4, 960, mon + 4)), "no bars, no trade on them");
 }
 
-// Noise that is the same every time, from -1 to 1.
-def noise(k: Int) -> Float {
-  let x = sin(float(k) * 12.9898 + 78.233) * 43758.5453;
-  return 2.0 * (x - floor(x)) - 1.0;
-}
-
 // Three years of 60 shares; on every third day a share has good news, and then drifts up by `drift` a day to the week's end.
 def planted(drift: Float) -> money.Record with io {
   let start = week.day_of("2020-01-06");

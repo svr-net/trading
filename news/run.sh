@@ -7,7 +7,7 @@ set -e
 root=$(cd "$(dirname "$0")/.." && pwd); eod=$1 intraday=$2 out=$3
 [ -n "$out" ] && [ -x "$SYNAPTIC/synaptic" ] || { sed -n '2,3p' "$0"; exit 2; }
 mkdir -p "$out/briefing/news/US"
-for p in read replay comment quiet; do "$SYNAPTIC/synaptic" build "$root/news/$p.synaptic" --runtime "$SYNAPTIC" -o "$out/$p" & done; wait
+for p in read replay comment quiet grammar; do "$SYNAPTIC/synaptic" build "$root/news/$p.synaptic" --runtime "$SYNAPTIC" -o "$out/$p" & done; wait
 # A source begins on the first day it has this many lines: a stray one can stand a year before the rest.
 first() { cat "$eod"/news/US/*.csv | awk -F, -v of="$1" -v least="$2" '$2 ~ of && ++n[substr($1, 1, 10)] == least { print substr($1, 1, 10) }' | sort | head -1; }
 from=$(first '^BRFUPDN$' 1) wires=$(first '^DJ-' 100)
@@ -22,5 +22,8 @@ done; wait
 "$out/quiet" judge "$eod" "$out/said.csv" "$out/filings.csv" "${from:-2025-01-01}" "${wires:-2026-07-01}" > "$out/quiet.txt" 2>&1 &
 "$out/comment" judge "$eod" "$out/briefing/said.csv" > "$out/comments-briefing.txt" 2>&1 &
 "$out/comment" judge "$eod" "$out/said.csv" > "$out/comments.txt" 2>&1 & wait
+# the trading grammar, learnt anew each time from all that is stored
+mkdir -p "$out/learnt"
+{ "$out/grammar" learn "$eod" "$out/learnt" && "$out/grammar" judge "$out/learnt/sentences.csv" "$eod" "$intraday"; } > "$out/grammar.txt" 2>&1
 echo "analysts from ${from:-never}, the wires from ${wires:-never}"
-for t in news-5 news-30 targets-5 targets-30 quiet comments-briefing comments; do echo "== $t"; cat "$out/$t.txt"; done
+for t in news-5 news-30 targets-5 targets-30 quiet comments-briefing comments grammar; do echo "== $t"; cat "$out/$t.txt"; done

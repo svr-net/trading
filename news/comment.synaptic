@@ -350,11 +350,6 @@ def show(past: Past, most: Int) {
 }
 
 // ---- can it learn
-def noise(k: Int) -> Float {
-  let x = sin(float(k) * 12.9898 + 78.233) * 43758.5453;
-  return 2.0 * (x - floor(x)) - 1.0;
-}
-
 def falls(k: Int, w: Int) -> Bool {
   return noise(k * 101 + w * 53) > 0.6;
 }

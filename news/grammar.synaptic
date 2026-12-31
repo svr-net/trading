@@ -1,0 +1,751 @@
+// The trading grammar: how headlines about shares are built, learnt from the headlines alone (Synaptic's igl_build), and what followed
+// each of its sentences. No word of it is given by hand: rules.synaptic knows what an upgrade is, this does not.
+//   grammar learn EOD OUT                          each source's grammar, learnt on the first half of its weeks: OUT/<source>.igl, and
+//                                                  OUT/sentences.csv (unix,share,sentence,source and half)
+//   grammar judge SENTENCES EOD INTRADAY [WAIT 5]  the phrases that paid in the first half, bought in the second
+//   grammar check                                  on made-up headlines; it stops at the first mistake
+import "judge.synaptic";
+import "../week/weeks.synaptic" as week;
+import "../week/rules.synaptic" as money;
+import "std:igl";
+import "std:list";
+import "std:text";
+import "std:files";
+
+system {
+  threads: 4,
+}
+
+struct Line {
+  unix: Int,
+  share: String,
+  words: List<String>,
+}
+
+// A piece of a form: a text that stands in every line of it, or a place.
+struct Piece {
+  place: Bool,
+  text: String,
+}
+
+struct Grammar {
+  source: String,
+  forms: List<List<Piece>>,
+}
+
+// ---- the headlines, a source at a time
+def bare(headline: String) -> String {
+  var s = trim(headline);
+  while (starts_with(s, "{")) {
+    match (find_text(s, "}")) {
+      Some(i) => {
+        s = trim(slice(s, i + 1, len(s)));
+      }
+      None => {
+        return "";
+      }
+    }
+  }
+  while (starts_with(s, "!") || starts_with(s, "*")) {
+    s = trim(slice(s, 1, len(s)));
+  }
+  return replace(replace(s, "&amp;", "&"), "’", "'");
+}
+
+def holds(s: String, part: String) -> Bool {
+  return is_some(find_text(s, part));
+}
+
+def words_of(s: String) -> List<String> {
+  return keep(split(s, " "), fn(w) => w != "");
+}
+
+def filed(dir: String) -> Result<Map<String, List<Line>>, String> with io {
+  var out: Map<String, List<Line>> = map();
+  for file in try list_dir(dir) {
+    if (!ends_with(file, ".csv")) {
+      continue;
+    }
+    let share = slice(file, 0, len(file) - 4);
+    var had: Map<String, Bool> = map();
+    for row in lines(text(try read_file(dir + "/" + file))) {
+      match (row_of(row)) {
+        Some(r) => {
+          let source = split(r[1], "$")[0];
+          let s = bare(r[2]);
+          let key = source + slice(r[0], 0, min(10, len(r[0]))) + s;
+          match (unix_of(r[0])) {
+            Some(at) if s != "" && !has(had, key) => {
+              had[key] = true;
+              if (!has(out, source)) {
+                out[source] = [];
+              }
+              out[source].append(Line(at, share, words_of(s)));
+            }
+            _ => {
+            }
+          }
+        }
+        None => {
+        }
+      }
+    }
+  }
+  return Ok(out);
+}
+
+// The moment that parts the source's weeks in two halves.
+def middle(ls: List<Line>) -> Int {
+  let ws = sorted(keys(counted(collect(ls, fn(l) => str(week.week_of(l.unix / 86400))))));
+  let w = unwrap_or(parse_int(ws[len(ws) / 2]), 0);
+  var at = 0;
+  for l in ls {
+    if (week.week_of(l.unix / 86400) == w && (at == 0 || l.unix < at)) {
+      at = l.unix;
+    }
+  }
+  return at;
+}
+
+def counted(xs: List<String>) -> Map<String, Int> {
+  var n: Map<String, Int> = map();
+  for x in xs {
+    if (has(n, x)) {
+      n[x] += 1;
+    } else {
+      n[x] = 1;
+    }
+  }
+  return n;
+}
+
+def times(n: Map<String, Int>, k: String) -> Int {
+  if (has(n, k)) {
+    return n[k];
+  }
+  return 0;
+}
+
+// ---- the share's name
+// A word is a share's own when it stands in a twentieth of its lines, twenty times as often as in the lines of the others.
+def own_words(ls: List<Line>) -> Map<String, Bool> {
+  var here: Map<String, Int> = map();
+  var all: Map<String, Int> = map();
+  var n: Map<String, Int> = map();
+  for l in ls {
+    n[l.share] = times(n, l.share) + 1;
+    for w in keys(counted(l.words)) {
+      all[w] = times(all, w) + 1;
+      here[l.share + " " + w] = times(here, l.share + " " + w) + 1;
+    }
+  }
+  var out: Map<String, Bool> = map();
+  for k in keys(here) {
+    let f = split(k, " ");
+    let c = float(here[k]);
+    let of = float(n[f[0]]);
+    let others = (float(all[f[1]]) - c + 0.5) / (float(len(ls)) - of + 1.0);
+    if (here[k] >= 3 && c >= 0.05 * of && c / of >= 20.0 * others) {
+      out[k] = true;
+    }
+  }
+  return out;
+}
+
+def small(w: String) -> Bool {
+  return w != "" && lower(slice(w, 0, 1)) == slice(w, 0, 1) && upper(slice(w, 0, 1)) != slice(w, 0, 1);
+}
+
+// The share's name becomes SHARE: what stands before its "(MU)" back to a word in small letters, its ">MU", and its own words.
+def marked(ws: List<String>, share: String, own: Map<String, Bool>) -> List<String> {
+  var out: List<String> = [];
+  for w in ws {
+    if (w == "(" + share + ")") {
+      while (len(out) > 0 && !small(out[len(out) - 1])) {
+        out = slice(out, 0, len(out) - 1);
+      }
+      out.append("SHARE");
+    } else if (w == ">" + share) {
+      out.append(">SHARE");
+    } else if (has(own, share + " " + w)) {
+      if (len(out) == 0 || out[len(out) - 1] != "SHARE") {
+        out.append("SHARE");
+      }
+    } else {
+      out.append(w);
+    }
+  }
+  return out;
+}
+
+// ---- words that go together are one: Morgan_Stanley, Market_Perform
+def pairs(ls: List<Line>) -> Map<String, Bool> {
+  var one: Map<String, Int> = map();
+  var two: Map<String, Int> = map();
+  for l in ls {
+    for i in 0 .. len(l.words) {
+      one[l.words[i]] = times(one, l.words[i]) + 1;
+      if (i > 0) {
+        let k = l.words[i - 1] + " " + l.words[i];
+        two[k] = times(two, k) + 1;
+      }
+    }
+  }
+  var out: Map<String, Bool> = map();
+  for k in keys(two) {
+    let f = split(k, " ");
+    let a = one[f[0]];
+    let b = one[f[1]];
+    if (two[k] >= 5 && 2 * two[k] >= min(a, b) && 10 * two[k] >= 3 * max(a, b) && !holds(k, "SHARE")) {
+      out[k] = true;
+    }
+  }
+  return out;
+}
+
+def joined(ws: List<String>, together: Map<String, Bool>) -> List<String> {
+  var out: List<String> = [];
+  var i = 0;
+  while (i < len(ws)) {
+    if (i + 1 < len(ws) && has(together, ws[i] + " " + ws[i + 1])) {
+      out.append(ws[i] + "_" + ws[i + 1]);
+      i += 2;
+    } else {
+      out.append(ws[i]);
+      i += 1;
+    }
+  }
+  return out;
+}
+
+// ---- the grammar
+// The text between the first quotation mark of a step and its last, as igl writes it.
+def quoted(step: String) -> String {
+  match (find_text(step, "\"")) {
+    Some(i) => {
+      return replace(replace(replace(slice(step, i + 1, len(step) - 1), "\\\\", "\x01"), "\\\"", "\""), "\x01", "\\");
+    }
+    None => {
+      return "";
+    }
+  }
+}
+
+// The forms of a grammar igl_build has found: the rules a whole line is read by.
+def forms_of(source: String) -> List<List<Piece>> {
+  var out: List<List<Piece>> = [];
+  var within = false;
+  for l in lines(source) {
+    let s = trim(l);
+    if (starts_with(s, "rule ")) {
+      within = s == "rule line";
+      if (within) {
+        out.append([]);
+      }
+    } else if (within && starts_with(s, "is ")) {
+      out[len(out) - 1].append(Piece(false, quoted(s)));
+    } else if (within && starts_with(s, "take ")) {
+      out[len(out) - 1].append(Piece(true, split(s, " ")[1]));
+    }
+  }
+  return out;
+}
+
+// The same rules, each made to say which it is and what stands in its places, and nothing else.
+def telling(source: String) -> String {
+  var out = "";
+  var within = false;
+  var n = 0 - 1;
+  var places: List<String> = [];
+  for l in lines(source + "\nrule end") {
+    let s = trim(l);
+    if (starts_with(s, "rule ")) {
+      if (within) {
+        out += "  lies \"" + str(n) + "\" \"form\"\n";
+        for p in places {
+          out += "  link \"" + str(n) + "\" \"" + p + "\" " + p + "\n";
+        }
+      }
+      within = s == "rule line";
+      if (within) {
+        n += 1;
+        places = [];
+        out += "rule line\n";
+      }
+    } else if (starts_with(s, "grammar ")) {
+      out += s + "\n";
+    } else if (within && (starts_with(s, "is ") || starts_with(s, "take "))) {
+      out += "  " + s + "\n";
+      if (starts_with(s, "take ")) {
+        places.append(split(s, " ")[1]);
+      }
+    }
+  }
+  return out;
+}
+
+// A line as its grammar reads it: the form, then what stands in its places, in their order.
+def read_by(reader: IglReader, ws: List<String>) -> List<String> {
+  match (igl_read(reader, join(ws, " "))) {
+    Some(facts) => {
+      var out: List<String> = [];
+      for f in facts {
+        if (len(f) == 2 && f[1] == "form") {
+          out.append(f[0]);
+        }
+      }
+      for f in facts {
+        if (len(f) == 3) {
+          out.append(f[2]);
+        }
+      }
+      return out;
+    }
+    None => {
+      return [];
+    }
+  }
+}
+
+def number(w: String) -> Bool {
+  return any(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"], fn(d) => holds(w, d));
+}
+
+// What often stands in a place is a word of the grammar, a number is a number, all else is left open.
+def sentence(form: List<Piece>, r: List<String>, often: Map<String, Bool>) -> String {
+  var out: List<String> = [];
+  var at = 0;
+  for p in form {
+    if (!p.place) {
+      out.append(trim(p.text));
+      continue;
+    }
+    at += 1;
+    if (at >= len(r)) {
+      return "";
+    }
+    if (number(r[at])) {
+      out.append("N");
+    } else if (has(often, r[0] + " " + str(at) + " " + r[at])) {
+      out.append(r[at]);
+    } else {
+      out.append("_");
+    }
+  }
+  var s = join(words_of(replace(join(out, " "), ",", "")), " ");
+  while (holds(s, "_ _")) {
+    s = replace(s, "_ _", "_");
+  }
+  return s;
+}
+
+def often_in(read: List<List<String>>) -> Map<String, Bool> {
+  var forms: Map<String, Int> = map();
+  var values: Map<String, Int> = map();
+  for r in read {
+    if (len(r) == 0) {
+      continue;
+    }
+    forms[r[0]] = times(forms, r[0]) + 1;
+    for i in 1 .. len(r) {
+      let k = r[0] + " " + str(i) + " " + r[i];
+      values[k] = times(values, k) + 1;
+    }
+  }
+  var out: Map<String, Bool> = map();
+  for k in keys(values) {
+    if (values[k] >= 5 && 50 * values[k] >= forms[split(k, " ")[0]]) {
+      out[k] = true;
+    }
+  }
+  return out;
+}
+
+struct Learnt {
+  source: String,
+  text: String,
+  forms: Int,
+  said: List<String>,
+  fit: Float,
+}
+
+// A source's grammar from its lines before `cut`, and every line's sentence ("" where none fits).
+def learn(source: String, ls: List<Line>, cut: Int) -> Result<Learnt, String> with actor_io {
+  let own = own_words(keep(ls, fn(l) => l.unix < cut));
+  var all = par_collect(ls, fn(l) => Line(l.unix, l.share, marked(l.words, l.share, own)));
+  for round in 0 .. 4 {
+    let together = pairs(keep(all, fn(l) => l.unix < cut));
+    if (len(together) == 0) {
+      break;
+    }
+    all = par_collect(all, fn(l) => Line(l.unix, l.share, joined(l.words, together)));
+  }
+  var sample = "";
+  for l in all {
+    if (l.unix < cut) {
+      sample += join(l.words, " ") + "\n";
+    }
+  }
+  let found = try igl_build(replace(source, "-", "_"), bytes(sample));
+  let forms = forms_of(found);
+  if (len(forms) == 0) {
+    return Err("its lines are divided into records, not read one by one");
+  }
+  let reader = try igl_reader(try igl_put(telling(found)));
+  let read = par_collect(all, fn(l) => read_by(reader, l.words));
+  var before: List<List<String>> = [];
+  var after = 0;
+  var fit = 0;
+  for i in 0 .. len(all) {
+    if (all[i].unix < cut) {
+      before.append(read[i]);
+    } else {
+      after += 1;
+      if (len(read[i]) > 0) {
+        fit += 1;
+      }
+    }
+  }
+  let often = often_in(before);
+  let said = collect(read, fn(r) => said_by(forms, r, often));
+  return Ok(Learnt(source, found, len(forms), said, float(fit) / float(max(after, 1))));
+}
+
+def said_by(forms: List<List<Piece>>, r: List<String>, often: Map<String, Bool>) -> String {
+  if (len(r) == 0) {
+    return "";
+  }
+  return sentence(forms[unwrap_or(parse_int(r[0]), 0)], r, often);
+}
+
+def learn_all(eod: String, out: String) -> Result<Unit, String> with actor_io, io {
+  let by = try filed(eod + "/news/US");
+  var rows: List<String> = [];
+  let sources: List<String> = sorted(keys(by));
+  for source in sources {
+    let ls = by[source];
+    if (len(ls) < 500) {
+      continue;
+    }
+    let cut = middle(ls);
+    match (learn(source, ls, cut)) {
+      Err(why) => {
+        print(source + ":", len(ls), "headlines, no grammar:", why);
+      }
+      Ok(g) => {
+        try write_file(out + "/" + source + ".igl", bytes(g.text));
+        var first: List<String> = [];
+        for i in 0 .. len(ls) {
+          var half = " 2";
+          if (ls[i].unix < cut) {
+            half = " 1";
+            first.append(g.said[i]);
+          }
+          if (g.said[i] != "") {
+            rows.append(str(ls[i].unix) + "," + ls[i].share + "," + g.said[i] + "," + source + half + "\n");
+          }
+        }
+        let n = counted(keep(first, fn(s) => s != ""));
+        let many = sorted_by(keep(keys(n), fn(s) => n[s] >= 100), fn(a, b) => n[a] > n[b]);
+        print(source + ":", len(ls), "headlines; learnt on those before", slice(iso_of_unix(cut), 0, 10) + ":", g.forms, "forms, read", fixed(100.0 * g.fit, 1) + "% of the later ones;", len(many), "sentences said 100 times");
+        for s in slice(many, 0, min(12, len(many))) {
+          print("  ", pad_left(str(n[s]), 6, " "), s);
+        }
+      }
+    }
+  }
+  return write_file(out + "/sentences.csv", bytes(join(rows, "")));
+}
+
+// ---- what followed
+def rank_of(xs: List<Float>) -> List<Float> {
+  return collect(xs, fn(x) => float(count(xs, fn(y) => y < x)) + 0.5 * float(count(xs, fn(y) => y == x) - 1));
+}
+
+// How far two orders agree: 1 the same, 0 nothing, -1 the other way round.
+def agree(a: List<Float>, b: List<Float>) -> Float {
+  let x = rank_of(a);
+  let y = rank_of(b);
+  let mx = money.mean(x);
+  let my = money.mean(y);
+  var xy = 0.0;
+  var xx = 0.0;
+  var yy = 0.0;
+  for i in 0 .. len(x) {
+    xy += (x[i] - mx) * (y[i] - my);
+    xx += (x[i] - mx) * (x[i] - mx);
+    yy += (y[i] - my) * (y[i] - my);
+  }
+  if (xx <= 0.0 || yy <= 0.0) {
+    return 0.0;
+  }
+  return xy / sqrt(xx * yy);
+}
+
+def verdict(chosen: Int, second: money.Record) -> String {
+  if (chosen == 0) {
+    return "no phrase paid in the first half beyond luck";
+  }
+  if (second.weeks < 40) {
+    return "too few weeks to judge it on";
+  }
+  if (second.made <= 0.0 || second.own <= 0.0) {
+    return "the phrases chosen lost in the second half";
+  }
+  if (second.own_t < 2.0) {
+    return "what the phrases chosen add in the second half is small enough to be luck";
+  }
+  return "";
+}
+
+// The grammar's own words in a sentence: what is left open is none, and the share is in every one.
+def said_in(sentence_: String) -> List<String> {
+  let ws = split(replace(sentence_, "_", " "), " ");
+  let own: List<String> = sorted(keys(counted(keep(ws, fn(w) => w != "" && w != "SHARE" && w != ">SHARE"))));
+  return own;
+}
+
+// The phrases of the first half: one or two of the grammar's words, each with the lines that say it, first half and second.
+struct Phrase {
+  words: String,
+  before: List<Int>,
+  after: List<Int>,
+}
+
+def phrases(said: List<String>, first: List<Bool>, least: Int) -> List<Phrase> {
+  let words = par_collect(said, fn(s) => said_in(s));
+  var n: Map<String, Int> = map();
+  for i in 0 .. len(words) {
+    if (first[i]) {
+      for w in words[i] {
+        n[w] = times(n, w) + 1;
+      }
+    }
+  }
+  var at: Map<String, Int> = map();
+  var all: List<Phrase> = [];
+  for i in 0 .. len(words) {
+    let ws = keep(words[i], fn(w) => times(n, w) >= least);
+    for a in 0 .. len(ws) {
+      for b in a .. len(ws) {
+        var k = ws[a];
+        if (b > a) {
+          k += " + " + ws[b];
+        }
+        if (!has(at, k)) {
+          at[k] = len(all);
+          all.append(Phrase(k, [], []));
+        }
+        if (first[i]) {
+          all[at[k]].before.append(i);
+        } else {
+          all[at[k]].after.append(i);
+        }
+      }
+    }
+  }
+  var had: Map<String, Bool> = map();
+  var out: List<Phrase> = [];
+  for p in sorted_by(all, fn(x, y) => len(x.before) > len(y.before) || len(x.before) == len(y.before) && len(x.words) < len(y.words)) {
+    let key = join(collect(p.before, fn(i) => str(i)), " ");
+    if (len(p.before) >= least && !has(had, key)) {
+      had[key] = true;
+      out.append(p);
+    }
+  }
+  return out;
+}
+
+// The trades of some lines: one a share and week, the first.
+def trades(at: List<Int>, share: List<Int>, done: Map<Int, Done>) -> List<Done> {
+  var had: Map<String, Bool> = map();
+  var out: List<Done> = [];
+  for i in at {
+    if (has(done, i)) {
+      let k = str(share[i]) + " " + str(week.week_of(done[i].day));
+      if (!has(had, k)) {
+        had[k] = true;
+        out.append(done[i]);
+      }
+    }
+  }
+  return out;
+}
+
+struct Graded {
+  tried: Int,
+  chosen: List<Phrase>,
+  agrees: Float,
+  bought: List<Done>,
+}
+
+// The phrases that paid in the first half beyond luck, and the second half's trades on all of them together.
+def grade(said: List<String>, first: List<Bool>, share: List<Int>, made: Map<Int, Done>) -> Graded {
+  var tried = 0;
+  var chosen: List<Phrase> = [];
+  var before: List<Float> = [];
+  var after: List<Float> = [];
+  var at: Map<Int, Bool> = map();
+  for p in phrases(said, first, 100) {
+    let one = trades(p.before, share, made);
+    let two = trades(p.after, share, made);
+    let r = weekly(one);
+    if (len(one) < 100 || r.weeks < 20) {
+      continue;
+    }
+    tried += 1;
+    if (len(two) >= 50) {
+      before.append(r.own);
+      after.append(weekly(two).own);
+    }
+    if (r.own_t >= 2.0) {
+      chosen.append(p);
+      for i in p.after {
+        at[i] = true;
+      }
+    }
+  }
+  return Graded(tried, chosen, agree(before, after), trades(sorted(keys(at)), share, made));
+}
+
+def judge_all(path: String, eod: String, intraday: String, wait: Int) -> Result<Unit, String> with io {
+  let m = week.markets()[0];
+  let shares = try week.read_days(eod + "/ibkr/US/daily");
+  var ids: Map<String, Int> = map();
+  for i in 0 .. len(shares) {
+    ids[shares[i].name] = i;
+  }
+  let es = events(text(try read_file(path)), ids);
+  var spread: Map<String, Float> = map();
+  let dir = eod + "/spreads/US";
+  for file in unwrap_or(list_dir(dir), []) {
+    spread = spreads(text(try read_file(dir + "/" + file)));
+  }
+  let days = week.sessions(shares);
+  let sources: List<String> = sorted(keys(counted(collect(es, fn(e) => split(e.why, " ")[0]))));
+  for source in sources {
+    let mine = keep(es, fn(e) => split(e.why, " ")[0] == source);
+    let weeks = len(counted(collect(mine, fn(e) => str(week.week_of(e.unix / 86400)))));
+    print("==", source + ",", weeks, "weeks");
+    if (weeks < 80) {
+      print("  too few weeks to judge it on");
+      continue;
+    }
+    let first = collect(mine, fn(e) => e.why == source + " 1");
+    let share = collect(mine, fn(e) => e.share);
+    let every = par_collect_range(0, len(mine), fn(i) => i);
+    // each line's own trade, once
+    var made: Map<Int, Done> = map();
+    for d in judge(collect(every, fn(i) => Event(mine[i].unix, mine[i].share, str(i), "")), shares, days, spread, intraday, m, wait) {
+      made[unwrap_or(parse_int(d.book), 0)] = d;
+    }
+    print("  bought", wait, "minutes after:", len(made), "of", len(mine), "lines have prices to judge them on");
+    line("every line, first half", trades(keep(every, fn(i) => first[i]), share, made));
+    line("every line, second half", trades(keep(every, fn(i) => !first[i]), share, made));
+    let g = grade(collect(mine, fn(e) => e.book), first, share, made);
+    for p in g.chosen {
+      line(p.words + " 1", trades(p.before, share, made));
+      line(p.words + " 2", trades(p.after, share, made));
+    }
+    print("  phrases tried:", str(g.tried) + "; the order of their halves agrees by", fixed(g.agrees, 2), "(1 the same, 0 not at all)");
+    if (len(g.bought) > 0) {
+      line("all chosen, second half", g.bought);
+    }
+    let no = verdict(len(g.chosen), weekly(g.bought));
+    if (no == "") {
+      print("  the grammar may trade");
+    } else {
+      print("  no money for the grammar:", no);
+    }
+  }
+  return Ok();
+}
+
+// ---- made-up headlines
+const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+
+def collect_index(n: Int) -> List<Int> {
+  return par_collect_range(0, n, fn(i) => i % 40);
+}
+
+def fill(d: Done) -> Map<Int, Done> {
+  var out: Map<Int, Done> = map();
+  for i in 0 .. 3 {
+    out[i] = d;
+  }
+  return out;
+}
+
+def checks() -> Result<Unit, String> with actor_io {
+  assert(bare("{A:800015:L:en}!* AT&amp;T won’t") == "AT&T won't" && bare("{A:1") == "", "IBKR's marks taken off");
+  let none: Map<String, Bool> = map();
+  assert(marked(words_of("UBS upgraded NXP Semi (NXPI) to Buy"), "NXPI", none) == words_of("UBS upgraded SHARE to Buy"), "the name before its sign");
+  var own: Map<String, Bool> = map();
+  own["CMG Chipotle"] = true;
+  own["CMG Mexican"] = true;
+  assert(marked(words_of("Chipotle Mexican 3Q Sales Up >CMG"), "CMG", own) == words_of("SHARE 3Q Sales Up >SHARE"), "its own words, and its sign");
+  assert(marked(words_of("Chipotle falls"), "MCD", own) == words_of("Chipotle falls"), "another share's name is left");
+  var ls: List<Line> = [];
+  let firms = ["UBS", "Morgan Stanley", "Citigroup", "TD Cowen", "Barclays"];
+  let grades = ["Buy", "Hold", "Sell"];
+  for i in 0 .. 2400 {
+    let share = "S" + str(i % 40);
+    var s = firms[i * 7 % 5] + " lifts Firm" + str(i % 40) + " (" + share + ") to " + grades[i / 3 % 3] + ", target $" + str(50 + i * 13 % 97);
+    if (i % 3 == 0) {
+      s = "Officer Name" + slice(LETTERS, i * 17 % 23, i * 17 % 23 + 1) + slice(LETTERS, i * 7 % 25, i * 7 % 25 + 1) + " buys " + str(100 + i) + " of Firm" + str(i % 40) + " >" + share;
+    }
+    ls.append(Line(86400 * (20000 + i / 4), share, words_of(s)));
+  }
+  let g = try learn("made-up", ls, middle(ls));
+  assert(g.fit == 1.0, "the later lines are read by the grammar of the first: " + str(g.fit));
+  assert(g.forms <= 4, "few forms, whatever a name's length: " + str(g.forms) + "\n" + g.text);
+  let n = counted(g.said);
+  assert(all(keys(n), fn(s) => holds(s, "SHARE") && holds(s, "N")), "the share marked, a number a number");
+  let bought = count(g.said, fn(s) => holds(s, "buys"));
+  assert(bought == 800, "the officers' lines are told apart: " + str(bought));
+  assert(any(keys(n), fn(s) => holds(s, "Buy")) && !any(keys(n), fn(s) => holds(s, "Name")), "a grade is a word of the grammar, a name of one is not");
+  let ps = phrases(g.said, collect(ls, fn(l) => l.unix < middle(ls)), 100);
+  assert(any(ps, fn(p) => p.words == "Buy" && len(p.before) > 100 && len(p.after) > 100), "a phrase, with the lines that say it: " + join(collect(ps, fn(p) => p.words), " | "));
+  assert(!any(ps, fn(p) => holds(p.words, "SHARE") || holds(p.words, "Name")), "neither the share nor what is left open is one");
+  let d = Done(20000, "", "", 0.01, 0.02, true);
+  assert(len(trades([0, 1, 2, 3], [5, 5, 6, 7], fill(d))) == 2, "one trade a share and week, none without prices");
+  // trades that make nothing but noise, then 1% more on one word of the grammar
+  for more in [0.0, 0.01] {
+    var made: Map<Int, Done> = map();
+    for i in 0 .. len(ls) {
+      var x = noise(i) * 0.02;
+      if (holds(g.said[i], "Buy")) {
+        x += more;
+      }
+      made[i] = Done(ls[i].unix / 86400, "", "", x, x, true);
+    }
+    let r = grade(g.said, collect(ls, fn(l) => l.unix < middle(ls)), collect_index(len(ls)), made);
+    let no = verdict(len(r.chosen), weekly(r.bought));
+    if (more > 0.0) {
+      assert(any(r.chosen, fn(p) => p.words == "Buy") && no == "", "what is planted is found, and may trade: " + no);
+    } else {
+      assert(len(r.chosen) <= 1 && no != "", "noise may not: " + str(len(r.chosen)) + " of " + str(r.tried));
+    }
+  }
+  assert(is_err(learn("prose", [Line(1, "A", ["The", "cat", "sat"]), Line(700000, "B", ["Nobody", "saw", "it", "there"])], 800000)), "prose has none");
+  assert(agree([1.0, 2.0, 3.0], [2.0, 4.0, 9.0]) == 1.0 && agree([1.0, 2.0, 3.0], [9.0, 4.0, 2.0]) == 0.0 - 1.0, "two orders");
+  print("the trading grammar:", g.forms, "forms,", len(n), "sentences: OK");
+  return Ok();
+}
+
+def main(args: List<String>) -> Result<Unit, String> with actor_io, io {
+  if (len(args) == 1 && args[0] == "check") {
+    return checks();
+  }
+  if (len(args) == 3 && args[0] == "learn") {
+    return learn_all(args[1], args[2]);
+  }
+  if (len(args) >= 4 && args[0] == "judge") {
+    var wait = 5;
+    if (len(args) > 4) {
+      wait = unwrap_or(parse_int(args[4]), 5);
+    }
+    return judge_all(args[1], args[2], args[3], wait);
+  }
+  return Err("grammar learn EOD OUT | judge SENTENCES EOD INTRADAY [WAIT 5] | check");
+}
