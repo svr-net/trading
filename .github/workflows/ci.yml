@@ -57,7 +57,7 @@ jobs:
   week:
     runs-on: ubuntu-24.04
     env:
-      SYNAPTIC: b5a7dbd5680f192ae245677ba9c8b65f516b2c18  # 14.0.0
+      SYNAPTIC: 281b80302e9f98b55835b9b3c0c79aefe76312d9  # 14.0.0 and what followed it on main to 31 December 2026
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
