@@ -1,0 +1,458 @@
+// Two published effects at a month's end, when others must trade: funds that bring 60% shares and 40% bonds back to their shares (Harvey,
+// Mazzoleni and Melone 2025), and those that follow a bond index (Hartley and Schwarz 2019). Would they pay on this account?
+//   months SPX YIELDS     the S&P 500's closes (date,close) and the Treasury's yields (date,m3,y2,y5,y10,y20,y30: the Fed's H.15)
+//   months funds YIELDS NAME=PRICES ...   the same month's ends on a fund's own daily prices (date,open,high,low,close,volume)
+//   months check          on made-up closes; it stops at the first mistake
+import "../week/weeks.synaptic" as week;
+import "../week/rules.synaptic" as money;
+import "std:list";
+import "std:text";
+import "std:files";
+
+system {
+  threads: 4,
+}
+
+const COSTS: Float = 0.0004;
+// a round trip in the index CFD; a year's financing of it; a round trip in a bond fund in London; the account's largest position
+const FINANCING: Float = 0.055;
+const FUND_COSTS: Float = 0.0015;
+// a New York fund's CFD: a round trip, and what its money costs over the 3-month bill in a year (IBKR's 1.5%, and 1% for UK retail clients)
+const CFD_COSTS: Float = 0.0003;
+const CFD_OVER_BILL: Float = 0.025;
+const SIZE: Float = 0.42;
+
+struct Days {
+  day: List<Int>,
+  shares: List<Float>,
+  bill: List<Float>,
+  ten: List<Float>,
+  twenty: List<Float>,
+}
+
+// ---- the prices
+def column(body: String, c: Int) -> Map<Int, Float> {
+  var out: Map<Int, Float> = map();
+  for line in lines(body) {
+    let p = split(line, ",");
+    if (len(p) > c && p[0] != "date") {
+      match (parse_float(p[c])) {
+        Some(x) => {
+          out[week.day_of(p[0])] = x;
+        }
+        None => {
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// What a bond that yields `y` a year to `years` from now is worth, bought yesterday at par with coupons twice a year of `coupon`; and the day's interest.
+def bond(coupon: Float, y: Float, years: Int, days: Int) -> Float {
+  let c = coupon / 200.0;
+  let r = 1.0 + y / 200.0;
+  var worth = 0.0;
+  var by = 1.0;
+  for k in 0 .. 2 * years {
+    by /= r;
+    worth += c * by;
+  }
+  return worth + by - 1.0 + coupon / 100.0 * float(days) / 365.0;
+}
+
+// Each session's moves of shares, bonds and bills since the one before; a day without a yield keeps the last.
+def days_of(spx: String, yields: String) -> Days {
+  let close = column(spx, 1);
+  let bill = column(yields, 1);
+  let ten = column(yields, 4);
+  let twenty = column(yields, 5);
+  let thirty = column(yields, 6);
+  var out = Days([], [], [], [], []);
+  var last = 0;
+  var y3 = 5.0;
+  var y10 = 0.0;
+  var y20 = 0.0;
+  let all: List<Int> = sorted(keys(close));
+  for d in all {
+    var n10 = y10;
+    var n20 = y20;
+    if (has(ten, d)) {
+      n10 = ten[d];
+    }
+    if (has(twenty, d)) {
+      n20 = twenty[d];
+    } else if (has(thirty, d) && has(ten, d)) {
+      // no 20-year yield was given from 1987 to 1993: between the others
+      n20 = (thirty[d] + ten[d]) / 2.0;
+    }
+    if (last > 0 && y10 > 0.0 && y20 > 0.0) {
+      out.day.append(d);
+      out.shares.append(close[d] / close[last] - 1.0);
+      out.bill.append(y3 / 100.0 * float(d - last) / 365.0);
+      out.ten.append(bond(y10, n10, 10, d - last));
+      out.twenty.append(bond(y20, n20, 20, d - last));
+    }
+    if (has(bill, d)) {
+      y3 = bill[d];
+    }
+    y10 = n10;
+    y20 = n20;
+    last = d;
+  }
+  return out;
+}
+
+def month_of(day: Int) -> String {
+  return slice(week.iso_day(day), 0, 7);
+}
+
+// Which session of its month each is, from the end (1: the last; 0: the month is not over) and from the start (1: the first).
+struct Place {
+  from_end: Int,
+  from_start: Int,
+}
+
+def places(day: List<Int>) -> List<Place> {
+  let m = par_collect(day, fn(d) => month_of(d));
+  var out = collect(day, fn(d) => Place(0, 0));
+  var n = 0;
+  for i in 0 .. len(day) {
+    if (i > 0 && m[i] != m[i - 1]) {
+      n = 0;
+    }
+    n += 1;
+    out[i].from_start = n;
+  }
+  n = 0;
+  var over = false;
+  for k in 0 .. len(day) {
+    let i = len(day) - 1 - k;
+    if (i + 1 < len(day) && m[i] != m[i + 1]) {
+      n = 0;
+      over = true;
+    }
+    n += 1;
+    if (over) {
+      out[i].from_end = n;
+    }
+  }
+  return out;
+}
+
+// ---- the rebalancers
+def sign(x: Float) -> Float {
+  if (x > 0.0) {
+    return 1.0;
+  }
+  if (x < 0.0) {
+    return 0.0 - 1.0;
+  }
+  return 0.0;
+}
+
+def moved(w: Float, shares: Float, bonds: Float) -> Float {
+  return w * (1.0 + shares) / (w * (1.0 + shares) + (1.0 - w) * (1.0 + bonds));
+}
+
+// At each close, the share of equity to hold over the next session, from what a 60/40 fund has to sell or buy (over 0: it has to buy shares).
+def pressure(d: Days, at: List<Place>) -> List<Float> {
+  var t = 0.6;
+  var c = 0.6;
+  var off: List<Float> = [];
+  var out: List<Float> = [];
+  for i in 0 .. len(d.day) {
+    if (abs(t - 0.6) >= 0.02) {
+      t = 0.6;
+    }
+    if (at[i].from_start == 1) {
+      c = 0.6;
+    }
+    t = moved(t, d.shares[i], d.ten[i]);
+    c = moved(c, d.shares[i], d.ten[i]);
+    off.append(c - 0.6);
+    var calendar = 0.0;
+    if (at[i].from_end >= 1 && at[i].from_end <= 5) {
+      calendar = sign(0.6 - c);
+    } else if (at[i].from_start == 1 && i >= 4) {
+      calendar = sign(off[i - 4]);
+    }
+    out.append(0.5 * (0.6 - t) / 0.015 + 0.5 * calendar);
+  }
+  return out;
+}
+
+// ---- what it made
+struct Line {
+  a_year: Float,
+  swing: Float,
+  ratio: Float,
+  alpha: Float,
+  alpha_t: Float,
+  held: Float,
+  worst: Float,
+}
+
+// A row of sessions' results against the market's own on the same days.
+def measured(made: List<Float>, market: List<Float>, held: Float) -> Line {
+  let n = float(len(made));
+  let a = money.mean(made);
+  let b = money.mean(market);
+  var xy = 0.0;
+  var xx = 0.0;
+  var yy = 0.0;
+  var worth = 1.0;
+  var top = 1.0;
+  var worst = 0.0;
+  for i in 0 .. len(made) {
+    xy += (made[i] - a) * (market[i] - b);
+    xx += (market[i] - b) * (market[i] - b);
+    yy += (made[i] - a) * (made[i] - a);
+    worth *= 1.0 + made[i];
+    top = max(top, worth);
+    worst = min(worst, worth / top - 1.0);
+  }
+  let beta = xy / max(xx, 0.0000000001);
+  let alpha = a - beta * b;
+  let left = max(yy - beta * xy, 0.0000000001) / (n - 2.0);
+  let swing = sqrt(yy / n) * sqrt(252.0);
+  return Line(252.0 * a, swing, 252.0 * a / max(swing, 0.000001), 252.0 * alpha, alpha / sqrt(left * (1.0 / n + b * b / max(xx, 0.0000000001))), held, worst);
+}
+
+def quarters(w: Float, shorts: Bool) -> Float {
+  let q = floor(4.0 * min(1.0, abs(w)) + 0.5) / 4.0;
+  if (w >= 0.0) {
+    return q;
+  }
+  if (shorts) {
+    return 0.0 - q;
+  }
+  return 0.0;
+}
+
+// The S&P 500 alone on this account: quarters of its largest position, costs on what is changed, financing on what is held.
+def on_account(d: Days, w: List<Float>, shorts: Bool, weekends: Bool, from: Int, to: Int) -> Line {
+  var made: List<Float> = [];
+  var market: List<Float> = [];
+  var had = 0.0;
+  var held = 0.0;
+  for i in 0 .. len(d.day) - 1 {
+    var q = quarters(w[i], shorts);
+    if (!weekends && week.week_of(d.day[i + 1]) != week.week_of(d.day[i])) {
+      q = 0.0;
+    }
+    if (d.day[i + 1] >= from && d.day[i + 1] < to) {
+      let nights = float(d.day[i + 1] - d.day[i]);
+      made.append(SIZE * (q * d.shares[i + 1] - abs(q - had) * COSTS / 2.0 - max(q, 0.0) * FINANCING * nights / 365.0));
+      market.append(SIZE * d.shares[i + 1]);
+      held += abs(q);
+    }
+    had = q;
+  }
+  return measured(made, market, held / max(1.0, float(len(made))));
+}
+
+// The paper's own: shares less bonds, before costs.
+def as_published(d: Days, w: List<Float>, from: Int, to: Int) -> Line {
+  var made: List<Float> = [];
+  var market: List<Float> = [];
+  for i in 0 .. len(d.day) - 1 {
+    if (d.day[i + 1] >= from && d.day[i + 1] < to) {
+      made.append(w[i] * (d.shares[i + 1] - d.ten[i + 1]));
+      market.append(d.shares[i + 1]);
+    }
+  }
+  return measured(made, market, 1.0);
+}
+
+def percent(x: Float, places_: Int) -> String {
+  let s = fixed(100.0 * x, places_) + "%";
+  if (x >= 0.0) {
+    return "+" + s;
+  }
+  return s;
+}
+
+def say(name: String, l: Line) {
+  print("  " + pad_right(name, 46, " "), percent(l.a_year, 1), "a year, per unit of risk", fixed(l.ratio, 2) + "; beyond the market's", percent(l.alpha, 1), "(t " + fixed(l.alpha_t, 1) + "); held", fixed(100.0 * l.held, 0) + "%, worst fall", percent(l.worst, 1));
+}
+
+// ---- the bond funds
+// Bought at the close `n` sessions before a month's last, sold at the last close: each month's result over the bill's.
+def month_ends(d: Days, at: List<Place>, bonds: List<Float>, n: Int, from: Int, to: Int) -> List<Float> {
+  var out: List<Float> = [];
+  for i in n .. len(d.day) {
+    if (at[i].from_end == 1 && d.day[i] >= from && d.day[i] < to) {
+      var worth = 1.0;
+      var bill = 0.0;
+      for k in i + 1 - n .. i + 1 {
+        worth *= 1.0 + bonds[k];
+        bill += d.bill[k];
+      }
+      out.append(worth - 1.0 - bill);
+    }
+  }
+  return out;
+}
+
+def say_months(name: String, xs: List<Float>) {
+  let net = collect(xs, fn(x) => x - FUND_COSTS);
+  print("  " + pad_right(name, 46, " "), str(len(xs)), "months:", percent(money.mean(xs), 2), "each before costs (t " + fixed(money.t_of(xs), 1) + "),", percent(money.mean(net), 2), "after (t " + fixed(money.t_of(net), 1) + ")");
+}
+
+// The same on a fund's own closes: a month's result over the bill, before costs, and after a CFD's.
+struct Month {
+  over_bill: Float,
+  after: Float,
+}
+
+def fund_months(prices: Map<Int, Float>, bill: Map<Int, Float>, n: Int, from: Int, to: Int) -> List<Month> {
+  let day: List<Int> = sorted(keys(prices));
+  let at = places(day);
+  var out: List<Month> = [];
+  var y = 0.0;
+  for i in 0 .. len(day) {
+    if (at[i].from_end == 1 && i >= n && day[i] >= from && day[i] < to) {
+      let nights = float(day[i] - day[i - n]) / 365.0;
+      let made = prices[day[i]] / prices[day[i - n]] - 1.0 - y / 100.0 * nights;
+      out.append(Month(made, made - CFD_COSTS - CFD_OVER_BILL * nights));
+    }
+    if (has(bill, day[i])) {
+      y = bill[day[i]];
+    }
+  }
+  return out;
+}
+
+def funds(yields: String, named: List<String>) -> Result<Unit, String> with io {
+  let bill = column(text(try read_file(yields)), 1);
+  for item in named {
+    let p = split(item, "=");
+    let prices = column(text(try read_file(p[1])), 4);
+    for era in [["2002-01-01", "2019-01-01"], ["2019-01-01", "2030-01-01"], ["2019-01-01", "2023-01-01"], ["2023-01-01", "2030-01-01"]] {
+      let ms = fund_months(prices, bill, 3, week.day_of(era[0]), week.day_of(era[1]));
+      let before = collect(ms, fn(m) => m.over_bill);
+      let after = collect(ms, fn(m) => m.after);
+      if (len(ms) > 3) {
+        print("  " + pad_right(p[0], 5, " "), era[0], "to", era[1] + ":", str(len(ms)), "months,", percent(money.mean(before), 2), "before costs (t " + fixed(money.t_of(before), 1) + "),", percent(money.mean(after), 2), "after (t " + fixed(money.t_of(after), 1) + "), worst", percent(min_of(after), 1));
+      }
+    }
+  }
+  return Ok();
+}
+
+def min_of(xs: List<Float>) -> Float {
+  var out = 0.0;
+  for x in xs {
+    out = min(out, x);
+  }
+  return out;
+}
+
+def study(spx: String, yields: String) -> Result<Unit, String> with io {
+  let d = days_of(text(try read_file(spx)), text(try read_file(yields)));
+  let at = places(d.day);
+  let w = pressure(d, at);
+  let theirs = week.day_of("1997-09-10");
+  let seen = week.day_of("2023-03-18");
+  let end = d.day[len(d.day) - 1] + 1;
+  print("the rebalancers,", week.iso_day(d.day[0]), "to", week.iso_day(end - 1));
+  say("as published, 1997 to March 2023", as_published(d, w, theirs, seen));
+  say("as published, since", as_published(d, w, seen, end));
+  for v in [[0, 0], [0, 1], [1, 0], [1, 1]] {
+    var name = "long only";
+    if (v[0] == 1) {
+      name = "long and short";
+    }
+    if (v[1] == 1) {
+      name += ", weekends too";
+    }
+    say(name + ", 1975 to 1997", on_account(d, w, v[0] == 1, v[1] == 1, 0, theirs));
+    say(name + ", 1997 to March 2023", on_account(d, w, v[0] == 1, v[1] == 1, theirs, seen));
+    say(name + ", since", on_account(d, w, v[0] == 1, v[1] == 1, seen, end));
+  }
+  print("Treasuries over a month's last 3 sessions, over the bill");
+  let a = week.day_of("1990-01-01");
+  let b = week.day_of("2019-01-01");
+  say_months("20 years, 1990 to 2018", month_ends(d, at, d.twenty, 3, a, b));
+  say_months("20 years, since", month_ends(d, at, d.twenty, 3, b, end));
+  say_months("10 years, 1990 to 2018", month_ends(d, at, d.ten, 3, a, b));
+  say_months("10 years, since", month_ends(d, at, d.ten, 3, b, end));
+  return Ok();
+}
+
+// ---- made-up closes
+def noise(k: Int) -> Float {
+  let x = sin(float(k) * 12.9898 + 78.233) * 43758.5453;
+  return 2.0 * (x - floor(x)) - 1.0;
+}
+
+// Twelve years of weekdays; over a month's last sessions shares move `push` against what they have done to bonds in it.
+def made_up(push: Float) -> Days {
+  var d = Days([], [], [], [], []);
+  for i in 0 .. 3000 {
+    d.day.append(12002 + i / 5 * 7 + i % 5);
+    d.shares.append(0.01 * noise(2 * i));
+    d.bill.append(0.0001);
+    d.ten.append(0.003 * noise(2 * i + 1));
+    d.twenty.append(0.0);
+  }
+  let at = places(d.day);
+  var since = 0.0;
+  for i in 0 .. 3000 {
+    if (at[i].from_start == 1) {
+      since = 0.0;
+    }
+    if (at[i].from_end >= 1 && at[i].from_end <= 4) {
+      d.shares[i] -= push * sign(since);
+      d.twenty[i] = push;
+    }
+    since += d.shares[i] - d.ten[i];
+  }
+  return d;
+}
+
+def checks() -> Result<Unit, String> {
+  assert(abs(bond(5.0, 5.0, 10, 0)) < 0.000001 && abs(bond(5.0, 4.0, 10, 0) - 0.0818) < 0.0001, "a bond at par, and what a point is worth on ten years");
+  let at = places([week.day_of("2026-10-29"), week.day_of("2026-10-30"), week.day_of("2026-11-02"), week.day_of("2026-11-03")]);
+  assert(at == [Place(2, 1), Place(1, 2), Place(0, 1), Place(0, 2)], "places in a month; the last month is not over");
+  assert(abs(moved(0.6, 0.1, 0.0) - 0.6226) < 0.0001, "the paper's own example");
+  assert(quarters(0.3, false) == 0.25 && quarters(1.7, false) == 1.0 && quarters(0.0 - 0.9, false) == 0.0 && quarters(0.0 - 0.9, true) == 0.0 - 1.0, "quarters");
+  for push in [0.0, 0.004] {
+    let d = made_up(push);
+    let p = places(d.day);
+    let l = on_account(d, pressure(d, p), false, true, 0, 99999);
+    let m = month_ends(d, p, d.twenty, 3, 0, 99999);
+    if (push > 0.0) {
+      assert(l.alpha_t > 3.0, "what is planted is found: " + fixed(l.alpha_t, 1));
+      assert(abs(money.mean(m) - (exp(3.0 * log(1.0 + push)) - 1.0 - 0.0003)) < 0.000001, "three sessions, less the bill");
+    } else {
+      assert(abs(l.alpha_t) < 2.5, "nothing planted: " + fixed(l.alpha_t, 1));
+    }
+  }
+  var prices: Map<Int, Float> = map();
+  var bill: Map<Int, Float> = map();
+  for i in 0 .. 60 {
+    let day = 12002 + i / 5 * 7 + i % 5;
+    prices[day] = exp(0.001 * float(i));
+    bill[day] = 3.65;
+  }
+  let ms = fund_months(prices, bill, 3, 0, 99999);
+  assert(len(ms) == 2 && ms[0].over_bill < exp(0.003) - 1.0 - 0.00029 && ms[0].over_bill > exp(0.003) - 1.0 - 0.00051, "a fund's month: three sessions, less the bill for the days between");
+  assert(ms[0].after < ms[0].over_bill - CFD_COSTS && ms[0].after > ms[0].over_bill - CFD_COSTS - 0.0004, "less a CFD's costs");
+  print("the month's end: OK");
+  return Ok();
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) == 1 && args[0] == "check") {
+    return checks();
+  }
+  if (len(args) > 2 && args[0] == "funds") {
+    return funds(args[1], slice(args, 2, len(args)));
+  }
+  if (len(args) == 2) {
+    return study(args[0], args[1]);
+  }
+  return Err("months SPX YIELDS | funds YIELDS NAME=PRICES ... | check");
+}

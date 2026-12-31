@@ -180,6 +180,11 @@ See [docs/week.md](docs/week.md).
 IBKR's headlines read by [Synaptic](https://github.com/svr-net/synaptic)'s own reader of English and judged on the stored prices: `news/run.sh EOD INTRADAY OUT`,
 with `SYNAPTIC` set to the folder it is built or installed in. `news/grammar.synaptic` learns by itself how such headlines are built, and what followed each of its phrases. Nothing trades on either. See [docs/edges.md](docs/edges.md).
 
+## The bars' grammar (`bars/`) and the index studies (`index/`)
+
+[Synaptic](https://github.com/svr-net/synaptic) on the price feeds themselves. `bars/grammar.synaptic` turns the daily and 5-minute open, high, low, close and volume into words, finds the phrases they make and asks whether they pay (they do not);
+`index/study.synaptic` and `index/months.synaptic` ask what more the index trade could do. Nothing trades on them. See [docs/edges.md](docs/edges.md).
+
 ## The trading desk (`web/`)
 
 The page is the trading desk alone (`web/index.html`): the IBKR account, each market's session and day, the next

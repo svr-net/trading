@@ -1,0 +1,1009 @@
+// Do prices have a grammar, and does it pay? Every bar's open, high, low, close and volume make one word; bars that stand together more
+// often than luck makes phrases, found by themselves in the first half of the sessions; what followed each phrase there is the forecast in the second half.
+//   grammar days EOD               the US shares' daily bars: bought at the next open, sold at that week's last close
+//   grammar halfhours EOD INTRADAY their 5-minute bars as half hours: bought 5 minutes later, sold at the session's close
+//   grammar indices INTRADAY       IBKR's index CFDs, day and night: bought 5 minutes later, sold 2 hours after
+//   grammar check                  on made-up bars; it stops at the first mistake
+import "../week/weeks.synaptic" as week;
+import "../week/rules.synaptic" as money;
+import "std:list";
+import "std:map";
+import "std:text";
+import "std:files";
+
+system {
+  threads: 4,
+}
+
+// ---- words
+const USUAL: Int = 20;
+// bars before, that say what is usual; the words there are; no word: a break nothing reaches over
+const WORDS: Int = 180;
+const BREAK: Int = -1;
+
+struct Seen {
+  move: Float,
+  gap: Float,
+  range: Float,
+  volume: Float,
+  at: Float,
+}
+
+// The bar as a word: how far it moved, where in its range it closed, a wide range, a heavy volume, a gap before it. `u` holds the usual sizes.
+def word(s: Seen, u: Seen) -> Int {
+  var move = 2;
+  let m = s.move / max(1.25 * u.move, 0.000001);
+  if (m < -1.5) {
+    move = 0;
+  } else if (m < -0.5) {
+    move = 1;
+  } else if (m > 1.5) {
+    move = 4;
+  } else if (m > 0.5) {
+    move = 3;
+  }
+  var gap = 1;
+  let g = s.gap / max(1.25 * u.gap, 0.000001);
+  if (g < -0.5) {
+    gap = 0;
+  } else if (g > 0.5) {
+    gap = 2;
+  }
+  var wide = 0;
+  if (s.range > 1.5 * u.range) {
+    wide = 1;
+  }
+  var heavy = 0;
+  if (s.volume > 1.5 * u.volume && u.volume > 0.0) {
+    heavy = 1;
+  }
+  return (((gap * 5 + move) * 3 + min(2, int(floor(3.0 * s.at)))) * 2 + wide) * 2 + heavy;
+}
+
+def said(w: Int) -> String {
+  let move = ["falls hard", "falls", "stays", "rises", "rises hard"];
+  let at = ["closing low", "closing mid", "closing high"];
+  let gap = ["gap down, ", "", "gap up, "];
+  var out = gap[w / 60] + move[w / 12 % 5] + ", " + at[w / 4 % 3];
+  if (w / 2 % 2 == 1) {
+    out += ", wide";
+  }
+  if (w % 2 == 1) {
+    out += ", heavy";
+  }
+  return out;
+}
+
+// The mean size of the last USUAL bars of a kind, kept as they come.
+struct Usual {
+  last: List<Seen>,
+  next: Int,
+}
+
+def usual_of(u: Usual) -> Seen {
+  var s = Seen(0.0, 0.0, 0.0, 0.0, 0.0);
+  let n = float(len(u.last));
+  for x in u.last {
+    s.move += abs(x.move) / n;
+    s.gap += abs(x.gap) / n;
+    s.range += x.range / n;
+    s.volume += x.volume / n;
+  }
+  return s;
+}
+
+def Usual.add(inout u: Usual, s: Seen) {
+  if (len(u.last) < USUAL) {
+    u.last.append(s);
+  } else {
+    u.last[u.next] = s;
+    u.next = (u.next + 1) % USUAL;
+  }
+}
+
+// ---- a feed: for each series its words in order, when each was said, and what a buy just after made (NONE: no such trade)
+const NONE: Float = -9.0;
+
+struct Series {
+  name: String,
+  words: List<Int>,
+  time: List<Int>,
+  made: List<Float>,
+}
+
+// ---- the daily bars
+struct Daily {
+  day: List<Int>,
+  open: List<Float>,
+  high: List<Float>,
+  low: List<Float>,
+  close: List<Float>,
+  volume: List<Float>,
+}
+
+// A move beyond this is a split, not a price.
+const SPLIT: Float = 0.6;
+
+def if_small(x: Float) -> Float {
+  if (abs(x) > SPLIT) {
+    return 0.0;
+  }
+  return x;
+}
+
+def ratio_of(high: Float, low: Float, close: Float) -> Float {
+  if (high > low) {
+    return (close - low) / (high - low);
+  }
+  return 0.5;
+}
+
+def daily_words(name: String, d: Daily) -> Series {
+  var out = Series(name, [], [], []);
+  let n = len(d.day);
+  // the last session of each session's week, from the end
+  var last = collect(d.day, fn(x) => 0);
+  for k in 0 .. n {
+    let i = n - 1 - k;
+    if (i + 1 < n && week.week_of(d.day[i + 1]) == week.week_of(d.day[i])) {
+      last[i] = last[i + 1];
+    } else {
+      last[i] = i;
+    }
+  }
+  var u = Usual([], 0);
+  for i in 1 .. n {
+    let before = d.close[i - 1];
+    let s = Seen(if_small(log(d.close[i] / before)), if_small(log(d.open[i] / before)), (d.high[i] - d.low[i]) / d.close[i], d.close[i] * d.volume[i], ratio_of(d.high[i], d.low[i], d.close[i]));
+    var w = BREAK;
+    if (len(u.last) == USUAL && d.day[i] - d.day[i - 1] <= 7) {
+      w = word(s, usual_of(u));
+    }
+    u.add(s);
+    var made = NONE;
+    if (i + 1 < n && d.day[i + 1] - d.day[i] <= 7) {
+      var sum = if_small(log(d.close[i + 1] / d.open[i + 1]));
+      for j in i + 2 .. last[i + 1] + 1 {
+        sum += if_small(log(d.close[j] / d.close[j - 1]));
+      }
+      made = exp(sum) - 1.0;
+    }
+    out.words.append(w);
+    out.time.append(d.day[i]);
+    out.made.append(made);
+  }
+  return out;
+}
+
+def read_daily(dir: String) -> Result<List<Series>, String> with io {
+  var at: Map<String, Int> = map();
+  var names: List<String> = [];
+  var all: List<Daily> = [];
+  for file in sorted(try list_dir(dir)) {
+    if (!ends_with(file, ".csv")) {
+      continue;
+    }
+    var date = "";
+    var day = 0;
+    for line in lines(text(try read_file(dir + "/" + file))) {
+      let f = split(line, ",");
+      if (len(f) < 7 || f[0] == "date") {
+        continue;
+      }
+      if (f[0] != date) {
+        date = f[0];
+        day = week.day_of(date);
+      }
+      let o = unwrap_or(parse_float(f[2]), 0.0);
+      let h = unwrap_or(parse_float(f[3]), 0.0);
+      let l = unwrap_or(parse_float(f[4]), 0.0);
+      let c = unwrap_or(parse_float(f[5]), 0.0);
+      if (o <= 0.0 || c <= 0.0 || l <= 0.0 || h < l) {
+        continue;
+      }
+      var k = 0;
+      match (at.get(f[1])) {
+        Some(x) => {
+          k = x;
+        }
+        None => {
+          k = len(all);
+          at[f[1]] = k;
+          names.append(f[1]);
+          all.append(Daily([], [], [], [], [], []));
+        }
+      }
+      all[k].day.append(day);
+      all[k].open.append(o);
+      all[k].high.append(h);
+      all[k].low.append(l);
+      all[k].close.append(c);
+      all[k].volume.append(unwrap_or(parse_float(f[6]), 0.0));
+    }
+  }
+  return Ok(par_collect_range(0, len(all), fn(k) => daily_words(names[k], all[k])));
+}
+
+// ---- the 5-minute bars: {"days":{"2026-09-01":[["09:30",high,low,close,open,volume],...],...}}
+struct Five {
+  day: List<Int>,
+  minute: List<Int>,
+  open: List<Float>,
+  high: List<Float>,
+  low: List<Float>,
+  close: List<Float>,
+  volume: List<Float>,
+}
+
+def digit(b: Bytes, i: Int) -> Int {
+  let d = int(b[i]) - 48;
+  if (d < 0 || d > 9) {
+    return -1;
+  }
+  return d;
+}
+
+struct Number {
+  value: Float,
+  after: Int,
+}
+
+// The number at `at`, and where it ends; one that is not written plainly is 0.
+def number(b: Bytes, at: Int) -> Number {
+  var i = at;
+  var whole = 0;
+  var scale = 1.0;
+  var point = false;
+  var plain = true;
+  while (i < len(b) && b[i] != 44 && b[i] != 93) {
+    let d = digit(b, i);
+    if (d >= 0) {
+      whole = whole * 10 + d;
+      if (point) {
+        scale *= 10.0;
+      }
+    } else if (b[i] == 46) {
+      point = true;
+    } else {
+      plain = false;
+    }
+    i += 1;
+  }
+  if (!plain) {
+    return Number(0.0, i);
+  }
+  return Number(float(whole) / scale, i);
+}
+
+def read_five(inout out: Five, b: Bytes) {
+  var day = 0;
+  var i = 0;
+  let n = len(b);
+  while (i + 12 < n) {
+    if (b[i] == 34 && b[i + 5] == 45 && b[i + 8] == 45 && b[i + 11] == 34) {
+      // "yyyy-mm-dd"
+      day = week.day_of(text(slice(b, i + 1, i + 11)));
+      i += 12;
+    } else if (b[i] == 91 && b[i + 1] == 34 && b[i + 4] == 58 && b[i + 7] == 34 && day > 0) {
+      // ["hh:mm",high,low,close,open,volume]
+      let minute = (digit(b, i + 2) * 10 + digit(b, i + 3)) * 60 + digit(b, i + 5) * 10 + digit(b, i + 6);
+      let high = number(b, i + 9);
+      let low = number(b, high.after + 1);
+      let close = number(b, low.after + 1);
+      let open = number(b, close.after + 1);
+      let volume = number(b, open.after + 1);
+      if (low.value > 0.0 && high.value >= low.value && close.value > 0.0 && open.value > 0.0) {
+        out.day.append(day);
+        out.minute.append(minute);
+        out.open.append(open.value);
+        out.high.append(high.value);
+        out.low.append(low.value);
+        out.close.append(close.value);
+        out.volume.append(volume.value);
+      }
+      i = volume.after + 1;
+    } else {
+      i += 1;
+    }
+  }
+}
+
+// Half hours of 5-minute bars as words. A run ends where 30 minutes or more are missing: a phrase stops there, and so does a trade. Bought at
+// the close of the first bar after the half hour, sold `hold` bars later or at the run's end, the sooner.
+def halfhour_words(name: String, bodies: List<Bytes>, hold: Int) -> Series {
+  var f = Five([], [], [], [], [], [], []);
+  for b in bodies {
+    read_five(inout f, b);
+  }
+  var out = Series(name, [], [], []);
+  let n = len(f.day);
+  let clock = collect(range(0, n), fn(i) => f.day[i] * 1440 + f.minute[i]);
+  var ends = collect(range(0, n), fn(i) => n - 1);
+  for k in 1 .. n {
+    let i = n - 1 - k;
+    if (clock[i + 1] - clock[i] >= 35) {
+      ends[i] = i;
+    } else {
+      ends[i] = ends[i + 1];
+    }
+  }
+  var usual: Map<Int, Usual> = map();
+  var before = 0.0;
+  var i = 0;
+  while (i < n) {
+    let slot = clock[i] / 30;
+    var j = i;
+    var high = f.high[i];
+    var low = f.low[i];
+    var volume = 0.0;
+    while (j < n && clock[j] / 30 == slot) {
+      high = max(high, f.high[j]);
+      low = min(low, f.low[j]);
+      volume += f.volume[j];
+      j += 1;
+    }
+    let close = f.close[j - 1];
+    let first = i == 0 || clock[i] - clock[i - 1] >= 35;
+    if (first && len(out.words) > 0) {
+      out.words.append(BREAK);
+      out.time.append(clock[i] / 30);
+      out.made.append(NONE);
+    }
+    if (before > 0.0) {
+      var s = Seen(if_small(log(close / before)), 0.0, (high - low) / close, close * volume, ratio_of(high, low, close));
+      if (first) {
+        s.gap = if_small(log(f.open[i] / before));
+      }
+      let kind = slot % 48;
+      var u = get_or(usual, kind, Usual([], 0));
+      var w = BREAK;
+      if (len(u.last) == USUAL) {
+        w = word(s, usual_of(u));
+      }
+      u.add(s);
+      usual[kind] = u;
+      var made = NONE;
+      if (j < n && ends[j] == ends[j - 1] && ends[j] > j) {
+        made = f.close[min(ends[j], j + hold)] / f.close[j] - 1.0;
+      }
+      out.words.append(w);
+      out.time.append(slot);
+      out.made.append(made);
+    }
+    before = close;
+    i = j;
+  }
+  return out;
+}
+
+def bodies_of(root: String, folders: List<String>) -> List<Bytes> with io {
+  var path: Map<String, String> = map();
+  for folder in folders {
+    if (is_dir(root + "/" + folder)) {
+      for file in unwrap_or(list_dir(root + "/" + folder), []) {
+        if (ends_with(file, ".json") && !has(path, file)) {
+          path[file] = root + "/" + folder + "/" + file;
+        }
+      }
+    }
+  }
+  var out: List<Bytes> = [];
+  for file in sorted(keys(path)) {
+    out.append(unwrap_or(read_file(path[file]), bytes("")));
+  }
+  return out;
+}
+
+// ---- the grammar
+const LONGEST: Int = 8;
+
+struct Grammar {
+  phrases: List<List<Int>>,
+  alone: Float,
+  bits: Float,
+}
+
+def bits_of(counts: List<Int>, total: Int) -> Float {
+  var sum = 0.0;
+  for c in counts {
+    if (c > 0) {
+      sum -= float(c) * log(float(c) / float(total));
+    }
+  }
+  return sum / log(2.0);
+}
+
+def weigh(n: Int) -> Float {
+  if (n <= 0) {
+    return 0.0;
+  }
+  return float(n) * log(float(n)) / log(2.0);
+}
+
+// The bits saved when a pair said n times, of words said a and b times among `total`, is one word: a pair of words that follow each other
+// by luck saves none, as every word that is left becomes the rarer for it. Of a word said twice running (`same`) at most every other pair is made.
+def saving(a: Int, b: Int, n: Int, total: Int, same: Bool) -> Float {
+  if (same) {
+    let m = min(n, a / 2);
+    return weigh(total) - weigh(a) - (weigh(total - m) - weigh(a - 2 * m) - weigh(m));
+  }
+  return weigh(total) - weigh(a) - weigh(b) - (weigh(total - n) - weigh(a - n) - weigh(b - n) - weigh(n));
+}
+
+struct Pair {
+  a: Int,
+  b: Int,
+  saved: Float,
+}
+
+// Two neighbours that save the most bits when they are said as one become a word, again and again. In one pass every pair that shares no word
+// with a better one is made.
+def learn(texts: List<List<Int>>, least: Int, most: Int) -> Grammar {
+  var t = texts;
+  var phrases: List<List<Int>> = collect(range(0, WORDS), fn(w) => [w]);
+  var alone = 0.0;
+  var bits = 0.0;
+  var written = 0.0;
+  while (true) {
+    var counts = collect(phrases, fn(p) => 0);
+    var total = 0;
+    var pairs: Map<Int, Int> = map();
+    for s in t {
+      for i in 0 .. len(s) {
+        if (s[i] >= 0) {
+          counts[s[i]] += 1;
+          total += 1;
+          if (i + 1 < len(s) && s[i + 1] >= 0) {
+            more(inout pairs, s[i] * 65536 + s[i + 1], 1);
+          }
+        }
+      }
+    }
+    bits = bits_of(counts, total);
+    if (alone == 0.0) {
+      alone = bits;
+    }
+    // writing a phrase down takes the names of its two parts
+    let rule = 2.0 * log(float(len(phrases))) / log(2.0);
+    var found: List<Pair> = [];
+    for k in keys(pairs) {
+      let n = pairs[k];
+      let a = k / 65536;
+      let b = k % 65536;
+      if (n >= least && len(phrases[a]) + len(phrases[b]) <= LONGEST) {
+        let saved = saving(counts[a], counts[b], n, total, a == b) - rule;
+        if (saved >= 50.0) {
+          found.append(Pair(a, b, saved));
+        }
+      }
+    }
+    if (len(found) == 0 || len(phrases) >= WORDS + most) {
+      let bars = float(sum_of(collect(range(0, len(phrases)), fn(k) => counts[k] * len(phrases[k]))));
+      return Grammar(phrases, alone / bars, (bits + written) / bars);
+    }
+    sort_by(inout found, fn(x, y) => x.saved > y.saved || x.saved == y.saved && x.a * 65536 + x.b < y.a * 65536 + y.b);
+    var used = collect(phrases, fn(p) => false);
+    var made: Map<Int, Int> = map();
+    for p in found {
+      if (!used[p.a] && !used[p.b] && len(phrases) < WORDS + most) {
+        used[p.a] = true;
+        used[p.b] = true;
+        made[p.a * 65536 + p.b] = len(phrases);
+        phrases.append(concat(phrases[p.a], phrases[p.b]));
+        written += rule;
+      }
+    }
+    let old = t;
+    t = par_collect_range(0, len(old), fn(k) => joined(old[k], made));
+  }
+  return Grammar(phrases, alone, bits);
+}
+
+// Adds to what a map has under a key, or begins it.
+def more<T: Number>(inout m: Map<Int, T>, k: Int, x: T) {
+  match (get(m, k)) {
+    Some(was) => {
+      m[k] = was + x;
+    }
+    None => {
+      m[k] = x;
+    }
+  }
+}
+
+def sum_of(xs: List<Int>) -> Int {
+  var n = 0;
+  for x in xs {
+    n += x;
+  }
+  return n;
+}
+
+def joined(s: List<Int>, made: Map<Int, Int>) -> List<Int> {
+  var out: List<Int> = [];
+  var i = 0;
+  while (i < len(s)) {
+    if (i + 1 < len(s) && s[i] >= 0 && s[i + 1] >= 0) {
+      let k = get_or(made, s[i] * 65536 + s[i + 1], -1);
+      if (k >= 0) {
+        out.append(k);
+        i += 2;
+        continue;
+      }
+    }
+    out.append(s[i]);
+    i += 1;
+  }
+  return out;
+}
+
+// ---- the phrases by their last word first, and what followed them
+struct Book {
+  next: List<Int>,
+  phrase: List<Int>,
+  n: List<Int>,
+  sum: List<Float>,
+  squares: List<Float>,
+}
+
+def book_of(g: Grammar) -> Book {
+  var b = Book([0; WORDS], [-1], [0], [0.0], [0.0]);
+  for k in 0 .. len(g.phrases) {
+    let p = g.phrases[k];
+    var at = 0;
+    for i in 0 .. len(p) {
+      let w = p[len(p) - 1 - i];
+      if (b.next[at * WORDS + w] == 0) {
+        b.next[at * WORDS + w] = len(b.phrase);
+        b.phrase.append(-1);
+        b.n.append(0);
+        b.sum.append(0.0);
+        b.squares.append(0.0);
+        for j in 0 .. WORDS {
+          b.next.append(0);
+        }
+      }
+      at = b.next[at * WORDS + w];
+    }
+    b.phrase[at] = k;
+  }
+  return b;
+}
+
+// The nodes of the phrases that end at bar i, the shortest first; node 0, any bar, before them.
+def ending(b: Book, words: List<Int>, i: Int) -> List<Int> {
+  var out: List<Int> = [0];
+  var at = 0;
+  var j = i;
+  while (j >= 0 && words[j] >= 0) {
+    at = b.next[at * WORDS + words[j]];
+    if (at == 0) {
+      break;
+    }
+    if (b.phrase[at] >= 0) {
+      out.append(at);
+    }
+    j -= 1;
+  }
+  return out;
+}
+
+def Book.count(inout b: Book, s: Series, from: Int, to: Int) {
+  for i in 0 .. len(s.words) {
+    if (s.words[i] >= 0 && s.made[i] != NONE && s.time[i] >= from && s.time[i] < to) {
+      for at in ending(b, s.words, i) {
+        b.n[at] += 1;
+        b.sum[at] += s.made[i];
+        b.squares[at] += s.made[i] * s.made[i];
+      }
+    }
+  }
+}
+
+def Book.empty(inout b: Book) {
+  for i in 0 .. len(b.n) {
+    b.n[i] = 0;
+    b.sum[i] = 0.0;
+    b.squares[i] = 0.0;
+  }
+}
+
+def forecast(b: Book, words: List<Int>, i: Int, k: Float) -> Float {
+  var f = 0.0;
+  for at in ending(b, words, i) {
+    f = (b.sum[at] + k * f) / (float(b.n[at]) + k);
+  }
+  return f;
+}
+
+// ---- the trades
+struct Chosen {
+  time: Int,
+  forecast: Float,
+  made: Float,
+}
+
+struct Judged {
+  over: List<Chosen>,
+  best: List<Chosen>,
+}
+
+// The bars of one moment's best forecasts, at most `places`.
+def judge(all: List<Series>, b: Book, from: Int, to: Int, k: Float, places: Int, cost: Float) -> Judged {
+  let each = par_collect(all, fn(s) => collect(filter_range(s, from, to), fn(i) => Chosen(s.time[i], forecast(b, s.words, i, k), s.made[i])));
+  var best: Map<Int, List<Chosen>> = map();
+  for cs in each {
+    for c in cs {
+      var now = get_or(best, c.time, []);
+      if (len(now) < places) {
+        now.append(c);
+        best[c.time] = now;
+      } else {
+        var low = 0;
+        for i in 1 .. len(now) {
+          if (now[i].forecast < now[low].forecast) {
+            low = i;
+          }
+        }
+        if (c.forecast > now[low].forecast) {
+          now[low] = c;
+          best[c.time] = now;
+        }
+      }
+    }
+  }
+  var out = Judged([], []);
+  for t in sorted(keys(best)) {
+    for c in best[t] {
+      out.best.append(c);
+      if (c.forecast > cost) {
+        out.over.append(Chosen(c.time, c.forecast, c.made - cost));
+      }
+    }
+  }
+  return out;
+}
+
+def filter_range(s: Series, from: Int, to: Int) -> List<Int> {
+  var out: List<Int> = [];
+  for i in 0 .. len(s.words) {
+    if (s.words[i] >= 0 && s.made[i] != NONE && s.time[i] >= from && s.time[i] < to) {
+      out.append(i);
+    }
+  }
+  return out;
+}
+
+// Each result less the mean of all series' at that moment.
+def beside_all(all: List<Series>) -> List<Series> {
+  var n: Map<Int, Int> = map();
+  var sum: Map<Int, Float> = map();
+  for s in all {
+    for i in 0 .. len(s.words) {
+      if (s.made[i] != NONE) {
+        more(inout n, s.time[i], 1);
+        more(inout sum, s.time[i], s.made[i]);
+      }
+    }
+  }
+  return par_collect(all, fn(s) => Series(s.name, s.words, s.time, collect(range(0, len(s.made)), fn(i) => less(s.made[i], n, sum, s.time[i]))));
+}
+
+def less(made: Float, n: Map<Int, Int>, sum: Map<Int, Float>, time: Int) -> Float {
+  if (made == NONE) {
+    return NONE;
+  }
+  return made - sum[time] / float(n[time]);
+}
+
+// A mean and how sure it is, week by week: trades of one week are one look.
+struct Told {
+  trades: Int,
+  weeks: Int,
+  mean: Float,
+  t: Float,
+}
+
+def told(xs: List<Chosen>, a_day: Int) -> Told {
+  var n: Map<Int, Int> = map();
+  var sum: Map<Int, Float> = map();
+  var all = 0.0;
+  for x in xs {
+    let w = week.week_of(x.time / a_day);
+    more(inout n, w, 1);
+    more(inout sum, w, x.made);
+    all += x.made;
+  }
+  let weekly = collect(sorted(keys(n)), fn(w) => sum[w] / float(n[w]));
+  var t = 0.0;
+  if (len(weekly) > 2) {
+    t = money.t_of(weekly);
+  }
+  return Told(len(xs), len(weekly), all / float(max(1, len(xs))), t);
+}
+
+def percent(x: Float) -> String {
+  let s = fixed(100.0 * x, 3) + "%";
+  if (x >= 0.0) {
+    return "+" + s;
+  }
+  return s;
+}
+
+def say(name: String, t: Told) {
+  print("  " + pad_right(name, 44, " "), str(t.trades), "trades in", str(t.weeks), "weeks:", percent(t.mean), "each (t " + fixed(t.t, 1) + ")");
+}
+
+// The words of each series in another order, breaks where they were.
+def shuffled(words: List<Int>, seed: Int) -> List<Int> {
+  var out = words;
+  let at: List<Int> = keep(range(0, len(words)), fn(i) => words[i] >= 0);
+  for k in 0 .. len(at) {
+    let j = len(at) - 1 - k;
+    let r = int(floor((noise(seed * 7919 + j) + 1.0) / 2.0 * float(j + 1)));
+    let x = out[at[j]];
+    out[at[j]] = out[at[min(r, j)]];
+    out[at[min(r, j)]] = x;
+  }
+  return out;
+}
+
+struct Rule {
+  name: String,
+  a_day: Int,
+  apart: Bool,
+  k: Float,
+  places: Int,
+  cost: Float,
+}
+
+struct Found {
+  over: Told,
+  early: Told,
+  late: Told,
+  best: Told,
+  phrases: Int,
+  luck: Int,
+}
+
+def study(raw: List<Series>, r: Rule, loud: Bool) -> Found {
+  var all = raw;
+  if (r.apart) {
+    all = beside_all(raw);
+  }
+  var moments: Map<Int, Int> = map();
+  for s in all {
+    for t in s.time {
+      more(inout moments, t / r.a_day, 1);
+    }
+  }
+  let day = sorted(keys(moments));
+  let half = day[len(day) / 2] * r.a_day;
+  let end = (day[len(day) - 1] + 1) * r.a_day;
+  let later = (half + end) / 2;
+  let texts = par_collect(all, fn(s) => collect(filter_time(s, half), fn(i) => s.words[i]));
+  let g = learn(texts, 200, 3000);
+  let luck = learn(par_collect_range(0, len(texts), fn(k) => shuffled(texts[k], k)), 200, 3000);
+  var b = book_of(g);
+  // a trade of the first half may last into the next week: nothing learnt from the half's last days
+  for s in all {
+    b.count(s, 0, half - 7 * r.a_day);
+  }
+  let j = judge(all, b, half, end, r.k, r.places, r.cost);
+  let out = Found(told(j.over, r.a_day), told(keep(j.over, fn(c) => c.time < later), r.a_day), told(keep(j.over, fn(c) => c.time >= later), r.a_day), told(j.best, r.a_day), len(g.phrases) - WORDS, len(luck.phrases) - WORDS);
+  if (!loud) {
+    return out;
+  }
+  print(r.name + ":", str(len(all)), "series,", str(sum_of(par_collect(all, fn(s) => len(keep(s.words, fn(w) => w >= 0))))), "words,", week.iso_day(day[0]), "to", week.iso_day(day[len(day) - 1]) + "; judged from", week.iso_day(half / r.a_day));
+  print("  the grammar:", str(out.phrases), "phrases, the longest", str(longest(g)), "bars;", fixed(g.alone, 3), "bits a bar by words,", fixed(g.bits, 3), "with phrases; in shuffled bars", str(out.luck), "phrases,", fixed(luck.alone, 3), "and", fixed(luck.bits, 3));
+  // the words that belong together most, as they were found
+  for p in slice(g.phrases, WORDS, min(WORDS + 6, len(g.phrases))) {
+    print("    said as one:", join(collect(p, fn(w) => said(w)), " | "));
+  }
+  say("over its cost of " + percent(r.cost) + ", after it", out.over);
+  say("  the first part of it", out.early);
+  say("  the second", out.late);
+  say("the best forecasts, before costs", out.best);
+  // the same phrases in the second half: do they keep their order?
+  let was = b;
+  b.empty();
+  for s in all {
+    b.count(s, half, end);
+  }
+  var first: List<Float> = [];
+  var second: List<Float> = [];
+  var strong: List<Pair> = [];
+  for at in 1 .. len(b.n) {
+    if (b.phrase[at] >= 0 && was.n[at] >= 200 && b.n[at] >= 200) {
+      let m = was.sum[at] / float(was.n[at]);
+      let sd = sqrt(max(0.0000000001, was.squares[at] / float(was.n[at]) - m * m));
+      first.append(m);
+      second.append(b.sum[at] / float(b.n[at]));
+      strong.append(Pair(at, 0, m / sd * sqrt(float(was.n[at]))));
+    }
+  }
+  print("  the order of", str(len(first)), "phrases kept in the second half:", fixed(same_order(first, second), 2), "(1 the same, 0 none)");
+  sort_by(inout strong, fn(x, y) => abs(x.saved) > abs(y.saved));
+  for p in slice(strong, 0, min(8, len(strong))) {
+    let at = p.a;
+    print("    " + percent(was.sum[at] / float(was.n[at])), "then", percent(b.sum[at] / float(b.n[at])), "(" + str(was.n[at]) + " and " + str(b.n[at]) + " times):", join(collect(g.phrases[b.phrase[at]], fn(w) => said(w)), " | "));
+  }
+  return out;
+}
+
+def longest(g: Grammar) -> Int {
+  var n = 0;
+  for p in g.phrases {
+    n = max(n, len(p));
+  }
+  return n;
+}
+
+def filter_time(s: Series, to: Int) -> List<Int> {
+  var out: List<Int> = [];
+  for i in 0 .. len(s.words) {
+    if (s.time[i] < to) {
+      out.append(i);
+    }
+  }
+  return out;
+}
+
+def ranks(xs: List<Float>) -> List<Float> {
+  var order = collect(range(0, len(xs)), fn(i) => i);
+  sort_by(inout order, fn(a, b) => xs[a] < xs[b]);
+  var out = collect(xs, fn(x) => 0.0);
+  for i in 0 .. len(order) {
+    out[order[i]] = float(i);
+  }
+  return out;
+}
+
+def same_order(xs: List<Float>, ys: List<Float>) -> Float {
+  let a = ranks(xs);
+  let b = ranks(ys);
+  let m = (float(len(a)) - 1.0) / 2.0;
+  var xy = 0.0;
+  var xx = 0.0;
+  for i in 0 .. len(a) {
+    xy += (a[i] - m) * (b[i] - m);
+    xx += (a[i] - m) * (a[i] - m);
+  }
+  return xy / max(xx, 0.0000000001);
+}
+
+def days() -> Rule {
+  return Rule("the US shares' days", 1, true, 500.0, 5, 0.0012);
+}
+
+def half_hours() -> Rule {
+  return Rule("the US shares' half hours", 48, true, 500.0, 3, 0.0012);
+}
+
+def indices() -> Rule {
+  return Rule("the index CFDs' half hours", 48, false, 200.0, 8, 0.0004);
+}
+
+def us_names(eod: String) -> List<String> with io {
+  var names: Map<String, Int> = map();
+  let dir = eod + "/ibkr/US/daily";
+  for file in unwrap_or(list_dir(dir), []) {
+    if (ends_with(file, ".csv")) {
+      for line in lines(text(unwrap_or(read_file(dir + "/" + file), bytes("")))) {
+        let f = split(line, ",");
+        if (len(f) > 6 && f[0] != "date") {
+          names[f[1]] = 1;
+        }
+      }
+    }
+  }
+  return sorted(keys(names));
+}
+
+def halfhours(root: String, folders: List<List<String>>, hold: Int) -> List<Series> with io {
+  var out: List<Series> = [];
+  var at = 0;
+  while (at < len(folders)) {
+    let to = min(len(folders), at + 16);
+    let bodies = collect(range(at, to), fn(k) => bodies_of(root, folders[k]));
+    let from = at;
+    out = concat(out, par_collect_range(0, len(bodies), fn(k) => halfhour_words(folders[from + k][0], bodies[k], hold)));
+    at = to;
+  }
+  return out;
+}
+
+// ---- made-up bars
+def noise(k: Int) -> Float {
+  let x = sin(float(k) * 12.9898 + 78.233) * 43758.5453;
+  return 2.0 * (x - floor(x)) - 1.0;
+}
+
+// Forty shares of 1,200 weekdays in words that follow none, but that word 7 is followed by 9 more often than not, and that `pay` is made after it.
+def made_up(pay: Float) -> List<Series> {
+  return par_collect_range(0, 40, fn(k) => made_up_share(k, pay));
+}
+
+def made_up_share(k: Int, pay: Float) -> Series {
+  var s = Series("S" + str(k), [], [], []);
+  for i in 0 .. 1200 {
+    var w = int(floor((noise(k * 5000 + 3 * i) + 1.0) * 6.0)) % 12;
+    if (i > 0 && s.words[i - 1] == 7 && noise(k * 5000 + 3 * i + 1) > -0.4) {
+      w = 9;
+    }
+    var made = 0.02 * noise(k * 5000 + 3 * i + 2);
+    if (i > 0 && s.words[i - 1] == 7 && w == 9) {
+      made += pay;
+    }
+    s.words.append(w);
+    s.time.append(12002 + i / 5 * 7 + i % 5);
+    s.made.append(made);
+  }
+  return s;
+}
+
+def checks() -> Result<Unit, String> {
+  assert(saving(10000, 10000, 1000, 100000, false) < 0.0 && saving(10000, 10000, 5000, 100000, false) > 1000.0, "a pair by luck saves nothing, one that belongs together does");
+  let u = Seen(0.01, 0.004, 0.02, 100.0, 0.0);
+  assert(said(word(Seen(-0.03, -0.004, 0.05, 200.0, 0.1), u)) == "gap down, falls hard, closing low, wide, heavy", said(word(Seen(-0.03, -0.004, 0.05, 200.0, 0.1), u)));
+  assert(said(word(Seen(0.01, 0.0, 0.02, 100.0, 1.0), u)) == "rises, closing high", said(word(Seen(0.01, 0.0, 0.02, 100.0, 1.0), u)));
+  // a session of 5-minute bars, two a line: 14 half hours of one, then the next day's
+  var body = "{\"days\":{";
+  for d in 0 .. 22 {
+    let day = week.iso_day(12002 + d / 5 * 7 + d % 5);
+    if (d > 0) {
+      body += ",";
+    }
+    body += "\"" + day + "\":[";
+    for m in 0 .. 18 {
+      if (m > 0) {
+        body += ",";
+      }
+      let minute = 570 + 5 * m;
+      let c = 100.0 + float(d) + 0.1 * float(m % 7);
+      body += "[\"" + pad_left(str(minute / 60), 2, "0") + ":" + pad_left(str(minute % 60), 2, "0") + "\"," + fixed(c + 0.5, 2) + "," + fixed(c - 0.5, 2) + "," + fixed(c, 2) + "," + fixed(c - 0.1, 2) + ",1000.0]";
+    }
+    body += "]";
+  }
+  body += "},\"source\":\"made up\"}";
+  let h = halfhour_words("X", [bytes(body)], 9999);
+  // the first half hour has none before it; a break before each later day; no trade after a day's last half hour
+  assert(len(h.words) == 2 + 21 * 4, str(len(h.words)));
+  assert(len(keep(h.words, fn(w) => w >= 0)) == 3 + 2, "words once 20 like bars are known: " + str(len(keep(h.words, fn(w) => w >= 0))));
+  let i = len(h.words) - 3;
+  assert(abs(h.made[i] - (100.0 + 21.0 + 0.3) / (100.0 + 21.0 + 0.6) + 1.0) < 0.000001, "bought at the next bar's close, sold at the day's: " + str(h.made[i]));
+  assert(h.made[len(h.made) - 1] == NONE, "nothing left to hold");
+  // two weeks of days: bought at the next open, sold at that week's last close
+  let d = daily_words("Y", Daily(collect(range(0, 10), fn(k) => 12002 + k / 5 * 7 + k % 5), [10.0, 10, 10, 10, 10, 12, 10, 10, 10, 10], [13.0; 10], [9.0; 10], [10.0, 10, 10, 10, 11, 10, 10, 10, 10, 13], [5.0; 10]));
+  assert(abs(d.made[1] - 0.1) < 0.000001 && abs(d.made[3] - (13.0 / 12.0 - 1.0)) < 0.000001 && d.made[8] == NONE, "a week's trade: " + str(d.made));
+  let r = Rule("made up", 1, false, 100.0, 5, 0.0012);
+  let paid = study(made_up(0.01), r, false);
+  let none = study(made_up(0.0), r, false);
+  assert(paid.phrases >= 1 && paid.luck == 0, "the planted phrase and no other: " + str(paid.phrases) + ", by luck " + str(paid.luck));
+  // 9 pays only after 7, but is known by itself too: some are bought for the company they keep
+  assert(paid.over.t > 5.0 && paid.over.mean > 0.003, "what it pays is found: " + percent(paid.over.mean));
+  assert(none.over.t < 2.5, "nothing planted: t " + fixed(none.over.t, 1));
+  print("the bars' grammar: OK");
+  return Ok();
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) == 1 && args[0] == "check") {
+    return checks();
+  }
+  if (len(args) == 2 && args[0] == "days") {
+    let found = study(try read_daily(args[1] + "/ibkr/US/daily"), days(), true);
+    return Ok();
+  }
+  if (len(args) == 3 && args[0] == "halfhours") {
+    let folders = collect(us_names(args[1]), fn(s) => ["NYSE/" + s, "NASDAQ/" + s]);
+    let found = study(halfhours(args[2], folders, 9999), half_hours(), true);
+    return Ok();
+  }
+  if (len(args) == 2 && args[0] == "indices") {
+    let folders = collect(sorted(try list_dir(args[1] + "/CFD")), fn(s) => ["CFD/" + s]);
+    let found = study(halfhours(args[1], folders, 24), indices(), true);
+    return Ok();
+  }
+  return Err("grammar days EOD | halfhours EOD INTRADAY | indices INTRADAY | check");
+}
