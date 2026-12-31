@@ -180,8 +180,8 @@ usual day; the index trade is choosier.) The share model has one too (`neural.hp
 
 ## Days like today
 
-The same question asked of a space: every session is a point, placed by the network's 8 inputs, and each
-session asks for the 100 most like it among those of earlier years. What followed them is the forecast:
+The same question asked of a Synaptic space: every session is a point, placed by the network's 8 inputs, and each
+session asks for the 100 most like it among those of earlier years (`nearest`). What followed them is the forecast:
 
 | After costs, a session | 1990-2008 | 2009-2026 |
 |---|---|---|
@@ -208,15 +208,15 @@ the numbers into words adds nothing to them, and throws some away. Words help wh
 
 ## The news, ready to be asked
 
-`news/` asks what companies and analysts say: IBKR's headlines (svr-net/eod `news/US`) are read into facts by
-[svr-net/synaptic](https://github.com/svr-net/synaptic)'s English reader, taught ten verbs of the trade; six stems decide (upgraded, downgraded, guidance raised or lowered, guided above or below
+`news/` asks what companies and analysts say, in Synaptic from end to end: IBKR's headlines (svr-net/eod `news/US`) are read by
+[Synaptic](https://github.com/svr-net/synaptic)'s own reader of English (`std:reading`, svr-net/meaning's until its release 14.0.0); six stems decide (upgraded, downgraded, guidance raised or lowered, guided above or below
 consensus; what is denied or only possible counts for nothing); bought 5 or 30 minutes later, sold at the week's last close, against shares that swing as much. All four rules were written down before a headline was in:
 
 1. good news bought, as above;
 2. a fall of over 2.5 usual weeks with **no** headline at all, bought back. The same fall without a results filing made +0.18% a trade in 2022-2026, too little for its costs; a real "nobody said anything" may be sharper;
-3. a price target raised by 10% or more, bought as in 1. `synaptic` says that an analyst firm spoke, a small rule takes the figures; the old target is the one the headline gives, or the same firm's last on the share. Smaller
+3. a price target raised by 10% or more, bought as in 1. the reader says that an analyst firm spoke, a small rule takes the figures; the old target is the one the headline gives, or the same firm's last on the share. Smaller
    raises and cuts stand beside it: do bigger changes move a share more?
-4. a comment on every share, every week (`news/comment.cpp`): "MU fell hard against shares like it on heavy trading, near its low of the year; nobody said why." The forecast is what followed the same comment
+4. a comment on every share, every week (`news/comment.synaptic`): "MU fell hard against shares like it on heavy trading, near its low of the year; nobody said why." The forecast is what followed the same comment
    before. The comments are written by rule, from what was known then: whoever comments on the past by hand knows how it went on.
 
 To pass: t 3 over like shares in the first half of the headlines' time, and over the costs in the second. A rehearsal on real prices with 20,000 made-up headlines at random times read 13,286 of 13,294
@@ -227,8 +227,8 @@ What followed them is the old reversal, before costs: rose hard -0.19% in the we
 
 A rehearsal of the targets with 24,000 made-up headlines found all 14,292 changes, and lost the costs, like the other.
 
-What `synaptic` misreads as it stands is put right in the text before it reads it (`plain` in `news/rules.hpp`), settled on made-up headlines before a real one was in: "won't" and
-"cannot" are written out, a headline with "may" or "could" is not taken as said outright, "to Buy" is a rating and not a purchase, and "B. Riley" ends no sentence.
+A headline In Title Case Or CAPITALS looks like names from end to end, so the trade's own words ("upgraded", "guidance", "to") are put in small letters before it is read (`plain` in `news/rules.synaptic`). That was
+settled on made-up headlines, before a real one was in. `read show WORDS FILE` tells how any headline is read.
 
 ## What the numbers leave out
 

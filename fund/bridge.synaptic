@@ -1,0 +1,35 @@
+// The world fund's rules and the share books' loss budget as C calls them: `synaptic build --lib fund/bridge.synaptic` gives
+// the bridge its library.
+import "rules.synaptic";
+import "books.synaptic";
+
+// What to do now, as "buy|124|why", "sell|26|why", "keep|0|why" or "wait|0|why" (asked again soon). Pounds; quotes in pence.
+export def fund_move(worth: Float, everything: Float, fund: Float, shares: Int, ask: Float, bid: Float, buying: Bool, traded: Bool) -> String {
+  return match (decide(Seen(worth, everything, fund, shares, ask, bid, buying, traded))) {
+    Buy(n, why) => "buy|" + str(n) + "|" + why,
+    Sell(n, why) => "sell|" + str(n) + "|" + why,
+    Keep(why) => "keep|0|" + why,
+    Wait(why) => "wait|0|" + why,
+  };
+}
+
+// The most an order to buy pays, and the least one to sell takes, in pence.
+export def fund_dearest(ask: Float) -> Float {
+  return dearest(Seen(0.0, 0.0, 0.0, 0, ask, 0.0, true, false));
+}
+
+export def fund_cheapest(bid: Float) -> Float {
+  return cheapest(Seen(0.0, 0.0, 0.0, 0, 0.0, bid, true, false));
+}
+
+// Why a market buys no new shares now ("": it buys): what its shares and every market's made in the last books_days() days.
+export def books_paused(market: Float, together: Float, worth: Float) -> String {
+  return match (verdict(Sold(market, together, worth))) {
+    Buying => "",
+    Paused(why) => why,
+  };
+}
+
+export def books_days() -> Int {
+  return DAYS;
+}

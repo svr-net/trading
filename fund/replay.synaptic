@@ -1,0 +1,81 @@
+// What the world fund's rule would have made on the stored prices, with the index trade beside it.
+//   replay EOD [FROM: 2019-01-01] [START: pounds, 50000]
+import "rules.synaptic";
+import "days.synaptic";
+import "std:list";
+import "std:text";
+import "std:time";
+
+def signed(x: Float) -> String {
+  if (x >= 0.0) {
+    return "+" + percent(x);
+  }
+  return percent(x);
+}
+
+def year(day: Int) -> String {
+  return slice(iso_of_unix(day * 86400), 0, 4);
+}
+
+struct Stops {
+  lost: Int,
+  halted: Int,
+}
+
+// The account's risk limits (config/risk.json) on the way: the days it lost 1%, and the times it stood 8% under its highest
+// value, counted afresh after each.
+def stops(worth: List<Float>) -> Stops {
+  var lost = 0;
+  var halted = 0;
+  var peak = worth[0];
+  for i in 1 .. len(worth) {
+    if (worth[i] <= worth[i - 1] * 0.99) {
+      lost = lost + 1;
+    }
+    peak = max(peak, worth[i]);
+    if (worth[i] <= peak * 0.92) {
+      halted = halted + 1;
+      peak = worth[i];
+    }
+  }
+  return Stops(lost, halted);
+}
+
+def said(name: String, days: List<Day>, p: Played, start: Float) {
+  let n = len(days);
+  let years = float(days[n - 1].day - days[0].day) / 365.25;
+  var by = "";
+  var before = start;
+  for i in 0 .. n {
+    if (i == n - 1 || year(days[i].day) != year(days[i + 1].day)) {
+      by = by + " " + slice(year(days[i].day), 2, 4) + ":" + signed(p.worth[i] / before - 1.0);
+      before = p.worth[i];
+    }
+  }
+  let at = stops(p.worth);
+  print(pad_right(name, 34, " "), signed(exp(log(p.worth[n - 1] / start) / years) - 1.0), "a year, worst fall", signed(worst(p.worth)) + ",", p.orders, "orders, costs", signed(p.costs / start), "in all;", at.lost, "days down 1%,", at.halted, "times 8% under |" + by);
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) < 1) {
+    return Err("replay EOD [FROM 2019-01-01] [START 50000]");
+  }
+  var from = day_of("2019-01-01");
+  var start = 50000.0;
+  if (len(args) > 1) {
+    from = day_of(args[1]);
+  }
+  if (len(args) > 2) {
+    start = unwrap_or(parse_float(args[2]), start);
+  }
+  let days = keep(try read_fund(args[0] + "/store/LSE/SWDA.json"), fn(d) => d.day >= from);
+  if (len(days) < 2) {
+    return Err("no days of the fund from then on");
+  }
+  let trades = try read_trades(args[0] + "/research/index-trades.csv");
+  let days_said = iso_of_unix(days[0].day * 86400);
+  print(len(days), "days from", slice(days_said, 0, 10), "to", slice(iso_of_unix(days[len(days) - 1].day * 86400), 0, 10));
+  said("the fund at a quarter, alone", days, played(days, [], start), start);
+  said("and the index trade", days, played(days, trades, start), start);
+  return Ok();
+}

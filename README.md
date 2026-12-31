@@ -77,7 +77,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **The account's risk limits (`config/risk.json`, `include/bridge/risk.hpp`):** one check before any order leaves for IBKR:
   a kill switch, the day's loss, the fall from the highest value, the most in one share, no margin, never sold short, a
   paper account only ([docs/ibkr.md](docs/ibkr.md), 2e1).
-- **The share books' loss budget (`include/bridge/books_rules.hpp`, `include/bridge/books.hpp`):** a market whose shares lost 0.5% of the
+- **The share books' loss budget (`fund/books.synaptic`, `include/bridge/books.hpp`):** a market whose shares lost 0.5% of the
   account after fees in 90 days buys no new ones until the loss is that old; all of them together pause at 1%.
 - **The index trade (`include/bridge/dip.hpp`, INDEX's):** IBKR gives this account no 5-minute prices of Xetra's funds, so
   INDEX trades the Nasdaq-100 through one index CFD (IBUST100): bought just after New York's close when QQQ ended the day
@@ -87,8 +87,8 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   years before. Its state is `dip.json` beside the history. The evidence for it, and the 37 other rules tried beside it:
   [docs/edges.md](docs/edges.md).
 - **The world fund (`fund/`, `include/bridge/fund.hpp`):** a quarter of the account in one fund of the developed world's
-  shares, held past Friday: the market's return beside the index trade. Its rules (`include/bridge/fund_rules.hpp`) are asked by the bridge
-  and by their replay alike ([docs/ibkr.md](docs/ibkr.md), 2e3). Switched off since 30 December 2026.
+  shares, held past Friday: the market's return beside the index trade. Its rules are in Synaptic, asked by the bridge and
+  by their replay alike ([docs/ibkr.md](docs/ibkr.md), 2e3). Switched off since 30 December 2026.
 - **Backtest:** walk-forward, after IBKR's costs (the commission plan the account's fills show, stamp duty on non-AIM UK shares, taxes, fees).
 - **Actors and kernels:** each share's learner is an actor of its own (its scratch, its days, read only): every
   share learns its trades on every day it is tradable at once, before the day loop, through the back end; the
@@ -171,15 +171,14 @@ Its parts run apart, so a change or a failure in one leaves the others working:
 
 ## The week's rules (`week/`)
 
-Shares held for a week at most: the rules, and a replay of them over the stored prices that says in which market they may have money (today: none). Nothing runs them on the account.
+Shares held for a week at most, in [Synaptic](https://github.com/svr-net/synaptic): the rules, and a replay of them over the
+stored prices that says in which market they may have money (today: none). Nothing runs them on the account.
 See [docs/week.md](docs/week.md).
 
 ## The news (`news/`)
 
-IBKR's headlines read by [svr-net/synaptic](https://github.com/svr-net/synaptic) and judged on the stored prices: `news/run.sh EOD INTRADAY OUT`,
-with `SYNAPTIC`, `COMPUTE` and `STORE` set to the folders svr-net/synaptic, compute and store are checked out in. The last two are
-private, so GitHub's checks here do not build the reader (`news/run.sh check OUT` does, on `news/sample.txt`); all the rest they do.
-Nothing trades on it. See [docs/edges.md](docs/edges.md).
+IBKR's headlines read by [Synaptic](https://github.com/svr-net/synaptic)'s own reader of English and judged on the stored prices: `news/run.sh EOD INTRADAY OUT`,
+with `SYNAPTIC` set to the folder it is built or installed in. Nothing trades on it. See [docs/edges.md](docs/edges.md).
 
 ## The trading desk (`web/`)
 

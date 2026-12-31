@@ -1,0 +1,42 @@
+// What the share books may lose, once: a market's shares are bought until what it sold in the last DAYS days lost too much
+// of the account after fees; then that market alone pauses, and buys again when the loss is that old. All the share books
+// together have a limit of their own. What is held is sold as planned, and the index trade and the world fund go on.
+import "std:text";
+
+const DAYS: Int = 90;
+// Of the account's value, after every fee: one market's shares, and all the markets' together.
+const ONE: Float = 0.005;
+const ALL: Float = 0.01;
+
+// Made (a loss under 0) by the shares sold in the last DAYS days, in the account's currency.
+struct Sold {
+  market: Float,
+  together: Float,
+  worth: Float,
+}
+
+enum Verdict {
+  Buying,
+  Paused(String),
+}
+
+def lost(made: Float, worth: Float, most: Float) -> String {
+  return "lost " + fixed(-100.0 * made / worth, 1) + "% of the account in " + str(DAYS) + " days (" + fixed(100.0 * most, 1) + "% at most)";
+}
+
+// Not a number fails every comparison, so each is asked for what it must be: what is not known buys nothing.
+def verdict(s: Sold) -> Verdict {
+  if (!(s.worth > 0.0)) {
+    return Paused("the account's value is not known");
+  }
+  if (!(abs(s.market) >= 0.0) || !(abs(s.together) >= 0.0)) {
+    return Paused("what its shares made is not known");
+  }
+  if (s.market <= -ONE * s.worth) {
+    return Paused("its shares " + lost(s.market, s.worth, ONE));
+  }
+  if (s.together <= -ALL * s.worth) {
+    return Paused("the markets' shares together " + lost(s.together, s.worth, ALL));
+  }
+  return Buying;
+}

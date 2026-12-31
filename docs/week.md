@@ -1,20 +1,20 @@
 # The week's rules
 
 Shares only, in every market; a check every five minutes; held five sessions at most; everything sold at the week's last
-close. They are written once (`week/rules.hpp`), as functions that
+close. They are written once, in [Synaptic](https://github.com/svr-net/synaptic) (`week/rules.synaptic`), as functions that
 read no file and no clock, so that whatever trades them asks the same functions the replay did. **Nothing trades them now**:
 the replay says no.
 
 | File | What it is |
 |---|---|
-| `week/rules.hpp` | the choice, a check of a share (wait, buy, hold, sell), the costs, and whether the rule may have money |
-| `week/weeks.hpp` | the stored prices, and the weeks replayed on them |
-| `week/replay.cpp` | the program: each market's result and its verdict |
-| `week/check.cpp` | its checks, on made-up prices |
+| `week/rules.synaptic` | the choice, a check of a share (wait, buy, hold, sell), the costs, and whether the rule may have money |
+| `week/weeks.synaptic` | the stored prices, and the weeks replayed on them |
+| `week/replay.synaptic` | the program: each market's result and its verdict |
+| `week/check.synaptic` | its checks, on made-up prices |
 
 ```
-g++ -std=c++20 -O2 -pthread week/replay.cpp -o replay
-./replay ../eod ../eod-intraday            # every market, a few seconds
+synaptic build week/replay.synaptic -o replay
+./replay ../eod ../eod-intraday            # every market, about ten seconds
 ./replay ../eod ../eod-intraday 2026-07-01 0 US,UK,EU,APAC web/data/week.json   # and the desk page's file (Weekly rules)
 ```
 

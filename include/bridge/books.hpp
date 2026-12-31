@@ -1,5 +1,7 @@
-// The share books' loss budget (its rule: books_rules.hpp): which markets' share buying is paused now, and why. What each market's
-// shares made is IBKR's own realised result after fees, from the history's reports (history.jsonl); the account's value and the currencies' rates are those of its last read (risk-state.json).
+// The share books' loss budget (fund/books.synaptic, in the same library as the world fund's rules): which markets' share
+// buying is paused now, and why. What each market's shares made is IBKR's own realised result after fees, from the history's
+// reports (history.jsonl); the account's value and the currencies' rates are those of its last read (risk-state.json).
+// The library starts at its first call: only in a step's own process (bridge/isolate.hpp), never in the bridge's.
 #pragma once
 
 #include <algorithm>
@@ -13,10 +15,10 @@
 #include <utility>
 #include <vector>
 
-#include "bridge/books_rules.hpp"
 #include "bridge/calendar.hpp"
 #include "bridge/csv.hpp"
 #include "bridge/dip.hpp"
+#include "bridge/fund.hpp"
 #include "bridge/risk.hpp"
 
 namespace bridge::books {
@@ -49,7 +51,7 @@ inline std::map<std::string, double> madeIn(const ojson& report) {
 inline std::map<std::string, std::string> paused(const std::filesystem::path& dir, const std::string& today, const std::vector<std::string>& markets) {
   const ojson account = risk::kept(dir);
   const double worth = account.is_object() && has(account, "last") ? num(account, "last") : NAN;
-  const std::string from = since(today, kDays, risk::limits(dir / "risk.json").resumed);
+  const std::string from = since(today, fund::answered(books_days()), risk::limits(dir / "risk.json").resumed);
   std::map<std::pair<std::string, std::string>, ojson> reports;  // a day's last report of a market holds the whole day
   std::ifstream f(dir / "history.jsonl");
   for (std::string line; std::getline(f, line);) {
@@ -69,7 +71,8 @@ inline std::map<std::string, std::string> paused(const std::filesystem::path& di
   if (reports.empty()) return r;  // nothing sold since: nothing lost
   for (const auto& m : markets) {
     if (m == dip::kMarket) continue;
-    if (std::string why = whyPaused(made[m], together, worth); !why.empty()) r[m] = std::move(why);
+    const auto n = fund::answered(books_paused(made[m], together, worth));
+    if (n > 0) r[m] = std::string(static_cast<const char*>(synaptic_result()), std::size_t(n));
   }
   return r;
 }
