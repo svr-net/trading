@@ -320,6 +320,8 @@ await step('a market that buys nothing: its card says why, and when it next can'
   plan('uk'), plan('eu', { orders: [order('EEA', true, 60)] }), plan('us', { near }), plan('apac'), plan('index');
   mine['bridge/cloud/account.json'] = JSON.stringify({ ...JSON.parse(files['bridge/cloud/account.json']), positions: [] });
   await own.route('**/*', serve(mine, plans));
+  // a browser that puts a comma after the weekday ('Mon, 4 Jan'), as some versions do
+  await own.addInitScript(() => { const f = Intl.DateTimeFormat.prototype, get = Object.getOwnPropertyDescriptor(f, 'format').get; Object.defineProperty(f, 'format', { configurable: true, get() { const g = get.call(this); return (d) => g(d).replace(/^([A-Z][a-z]{2}),? (?=\d)/, '$1, '); } }); });
   const cards = async (at) => {
     const p = await own.newPage();
     p.on('pageerror', (e) => errors.push(e.message));

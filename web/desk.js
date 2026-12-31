@@ -51,6 +51,8 @@ function log(text, ok) {
   $('log').prepend(li);
 }
 
+// a day in words, 'Mon 4 Jan' in every browser (some put a comma after the weekday)
+const dayName = (d, zone = 'UTC') => new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short' }).format(d).replace(',', '');
 // ---- the markets' clocks: the market's own time, and its session from the bridge's calendar (bridge/calendar.hpp; its
 // /trades sessions, each its open and its close in UTC, an early close's): open now, or when it opens next
 function session(m, now = new Date()) {
@@ -61,8 +63,7 @@ function session(m, now = new Date()) {
   const opens = new Date(s.opens), closes = new Date(s.closes);
   const span = (ms) => { const x = Math.ceil(ms / 60000); return x >= 60 ? `${Math.floor(x / 60)} h ${x % 60} min` : `${x} min`; };
   if (now >= opens) return { time, isOpen: true, note: `closes in ${span(closes - now)}`, gone: (now - opens) / (closes - opens) };
-  const day = new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short' }).format(opens);
-  return { time, isOpen: false, note: opens - now < 864e5 ? `opens in ${span(opens - now)}` : `opens ${day}` };
+  return { time, isOpen: false, note: opens - now < 864e5 ? `opens in ${span(opens - now)}` : `opens ${dayName(opens, zone)}` };
 }
 // The next session's orders as the bridge has them: none when the market has no money; each placed 5 minutes after the open while
 // the market's money lasts (in rank order, no margin) or waiting for money to free up (the scan marks which).
@@ -107,7 +108,7 @@ function idle(m, now = new Date()) {
   if (t.stopped) return { why: `No new buys in any market: ${t.stopped}.`, when: '' };
   const left = (state.sessions[at] || []).filter((s) => new Date(s.closes) > now), open = left[0] && new Date(left[0].opens) <= now;
   const last = (s) => { const n = left[left.indexOf(s) + 1]; return n ? week(n.day) !== week(s.day) : new Date(s.day).getUTCDay() === 5; };  // the week's last session: no buy near its close
-  const on = (s, how) => (s ? { when: `${s.day === marketDay(at) ? 'today' : new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(s.day))}, ${how}`, at: s.day } : { when: '' });
+  const on = (s, how) => (s ? { when: `${s.day === marketDay(at) ? 'today' : dayName(new Date(s.day))}, ${how}`, at: s.day } : { when: '' });
   const evening = left.find((s) => !last(s)), ix = t.index, resting = open && last(left[0]);
   if (ix?.test) {
     if (!ix.weak) return { why: 'No rule makes money in its test, so nothing is bought.', when: '' };
