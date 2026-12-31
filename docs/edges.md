@@ -257,8 +257,8 @@ One slip in the first run: a single Dow Jones line from July 2025 made the scrip
 
 The wires reach back six months, and are kept every Saturday since ([ibkr.md](ibkr.md)). With another year of them rules 2, 3 and 4 can be judged as they stand.
 
-The first fetch left at least one hole, found after these results: NVDA's wires from July to early October 2026, where IBKR stopped answering half way (Briefing's lines on it are whole). One share of 616; the
-fetch now asks again and keeps no part that would hide a hole.
+The first fetch left a hole, found after these results: NVDA's wires from July to early October 2026. It was filled the same day (2,137 lines) and all four tests run again, unchanged: no verdict changed, no figure above by more than
+0.01 points (one more trade in rule 1), so the table stands as first run. The fetch now asks again and keeps no part that would hide a hole.
 
 ## Paid for carrying a risk: no longer
 
@@ -286,8 +286,24 @@ No forecast in it: its 163 trades, drawn again in blocks of 10, against the acco
 | two, 84% | +7.7% | -14.4% | 18% | 29% |
 | three, 126% | +11.5% | -21.1% | 51% | 63% |
 
-One it stays. More would sooner stop the engine than make it rich, and the edge is not proven: how sure it is decides all else. It was found on 2017-2026; the bridge can now fetch the fund's days from 1999
-(`bars` with `symbols`, [ibkr.md](ibkr.md)), and the test on the years before 2017 is written down: the rule as it is, over 0 with t 2 and over 0 in both halves, or it is counted at half, or at nothing.
+One it stays. More would sooner stop the engine than make it rich, and the edge is only half proven: next.
+
+## The index trade before the engine found it
+
+The rule was found on 2017-2026, so those years flatter it. IBKR has the fund's days since March 1999 (`bars` with `symbols`, [ibkr.md](ibkr.md)): 18 years the engine never saw. The test was written down before a price came: over 0 with
+t 2 and over 0 in both halves, in the form it runs in and learnt again each year on the years before; one of the two alone, and it is counted at half. After costs of 0.04% and the financing:
+
+| 1999-2016 | Nasdaq-100 | S&P 500 | US smaller companies | US middle-sized | Dow |
+|---|---|---|---|---|---|
+| **as it runs** (lowest 10%, stop at 4 days' swing) | +0.35% a trade, t 2.3 | +0.31%, t 2.9 | +0.33%, t 2.5 | +0.34%, t 3.2 | +0.19%, t 1.7 |
+| learnt again each year | +0.24%, t 1.6 | +0.22%, t 2.3 | +0.35%, t 3.3 | +0.35%, t 3.4 | +0.12%, t 1.3 |
+
+- **Not luck, but smaller than its test.** All ten are over 0. On the Nasdaq, the judge, the form it runs in passes (+0.24% a trade to 2007, +0.49% from 2008) and the learnt one does not. So it is **counted at half**: about +0.23% a trade, some
+  2% of the account a year at one CFD, not the +3.9% of 2019-2026.
+- **It can lose for years.** One CFD in the crash of 2000-2002: 15.6% down as it runs, 25.1% learnt. That is over the account's own stop of new buys at 8%. As it runs, 3 of the 18 years lost, 2000 the most (-7.8%).
+- **The rule is as it was.** Learnt on all 27 years it still buys the lowest 10%, each year since 2013.
+- The old files hold misprints (the Dow fund at 100,000 one day) and the small companies' fund its split of 2005 as a fall of half. Mended by one rule for all five, fixed before its result: a day's high or low over 5% beyond its open and
+  close, and over 3 times as far as the five funds' median that day, is put back to them. Unmended, the Nasdaq says the same (t 2.4 and 1.7).
 
 ## What the numbers leave out
 
