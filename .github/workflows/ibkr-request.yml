@@ -7,7 +7,11 @@
 #   spreads   the markets' quoted spreads over the last `days` sessions (their whole pools)
 #   backfill  the markets' 5-minute bars (config/intraday-backfill.json); `repeat` more runs after this one
 #   news      the headlines of `symbols` (none given: the markets' shares in config/intraday-backfill.json) over the last
-#             `days` days, into svr-net/eod news/<MARKET>/<share>.csv; a share the store holds: those since
+#             `days` days, into svr-net/eod news/<MARKET>/<share>.csv; a share the store holds: those since, unless it was
+#             named in `symbols`: then all of the days again, which fills a hole
+#             Every Saturday by itself for the US list: IBKR gives Dow Jones' wires about six months back, so what is not
+#             kept in time is gone. It looks at the last fetch too (news/US.json), and fails, so that GitHub writes to the
+#             owner, when that is over 8 days old, left a share short or had no answer for one share in twenty
 #   place     the markets' orders placed now (the day's placing again; buys already working kept)
 #   sell      the named positions sold at the next price (`symbols`)
 #   liquidate the markets' multi-day books' positions from an earlier day sold (their brackets cancelled first); with
@@ -16,6 +20,8 @@
 #   test      each market's placing as a dry run, its IBKR data (type, quote, daily and bid/ask bars), a test order
 name: IBKR request
 on:
+  schedule:
+    - cron: '23 10 * * 6'   # UTC, Saturday: every market shut, IBKR's own weekend restart (to 08:00 UTC) over
   workflow_dispatch:
     inputs:
       kind:
@@ -48,10 +54,11 @@ jobs:
       - name: The request into svr-net/eod (bridge/requests/)
         env:
           GH_TOKEN: ${{ secrets.EOD_TOKEN }}
-          KIND: ${{ inputs.kind }}
-          MARKETS: ${{ inputs.markets }}
+          # on Saturday's schedule there are no inputs: the US list's news
+          KIND: ${{ inputs.kind || 'news' }}
+          MARKETS: ${{ github.event_name == 'schedule' && 'US' || inputs.markets }}
           SYMBOLS: ${{ inputs.symbols }}
-          DAYS: ${{ inputs.days }}
+          DAYS: ${{ github.event_name == 'schedule' && '3650' || inputs.days }}
           REPEAT: ${{ inputs.repeat }}
           AFTER: ${{ inputs.after }}
         run: |
@@ -81,3 +88,17 @@ jobs:
           case "$KIND" in backfill|news) mins=340;; test|sell|place) mins=20;; *) mins=90;; esac
           gh api -X POST "repos/${{ github.repository }}/actions/workflows/bridge-gateway.yml/dispatches" -f ref=main -f "inputs[requests]=true" -f "inputs[minutes]=$mins"
           echo "no gateway run up: one started for it ($mins minutes outside the trading windows)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The last weekly news fetch, looked at
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.EOD_TOKEN }}
+        run: |
+          last=$(gh api "repos/${{ github.repository_owner }}/eod/contents/news/US.json" -H 'Accept: application/vnd.github.raw' 2>/dev/null) || last='{}'
+          wrong=$(jq -r --argjson now "$(date +%s)" '
+            if (.at // "") == "" then "no record of a fetch (news/US.json in the store)"
+            elif $now - (.at | fromdate) > 8 * 86400 then "the last whole fetch ended \(.at), over 8 days ago"
+            elif (.short // []) | length > 0 then "stopped short for \(.short | join(", ")): ask for them by name (kind news, symbols, days 200)"
+            elif .answered < 0.95 * .shares then "IBKR answered for \(.answered) of \(.shares) shares only"
+            else empty end' <<< "$last" 2>/dev/null) || wrong="news/US.json in the store cannot be read"
+          if [ -n "$wrong" ]; then echo "::error::the weekly news: $wrong"; exit 1; fi
+          echo "the last weekly news: $(jq -r '"\(.answered) of \(.shares) shares, \(.headlines) new headlines, \(.at)"' <<< "$last")" | tee -a "$GITHUB_STEP_SUMMARY"

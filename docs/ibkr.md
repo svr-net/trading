@@ -187,7 +187,12 @@ The bridge also collects data for improving the model; it places nothing.
   and market columns and Dow Jones' newsletters are free), as far back as IBKR has them, on request (the IBKR request
   workflow, `news`, with `symbols` or the market's whole list) into `news/<MARKET>/<share>.csv` in the private store
   (IBKR's "start" is where the newest is taken from, back in time: the bridge walks back from now, 300 a request):
-  time (as IBKR gives it), provider, id, headline. A share asked again gets those since its newest. Nothing trades on them; they are
+  time (as IBKR gives it), provider, id, headline. A share asked again gets those since its newest; one asked by name gets
+  all of the `days` again beside them. **Every Saturday at 10:23 UTC the US list is asked by itself**: Dow Jones' wires go back about
+  six months, and what is not kept in time is gone. A page IBKR does not answer is asked three times; when a share's new
+  headlines still cannot be joined to the store's, none of them are kept and the next fetch begins at the same place, so no hole
+  is left unseen. `news/US.json` is the record of the last whole fetch; the next Saturday's run looks at it and fails (GitHub
+  writes to the owner) when it is over 8 days old, left a share short or had too few answers. Nothing trades on them; they are
   to test whether what analysts and companies say pays where prices alone did not ([edges.md](edges.md)), read into facts
   by [Synaptic](https://github.com/svr-net/synaptic)'s reader (who upgrades what, who raises or lowers its guidance, what is denied).
 
