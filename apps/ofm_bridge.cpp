@@ -801,8 +801,8 @@ class Bridge {
     }
   }
 
-  // the shares' headlines of the last `days` days at IBKR; one fetch a market at a time
-  Done fetchNews(const std::string& m, int days, const std::vector<std::string>& list) {
+  // the shares' headlines of the last `days` days at IBKR (`whole`: all of them again); one fetch a market at a time
+  Done fetchNews(const std::string& m, int days, bool whole, const std::vector<std::string>& list) {
     if (!claim(newsing, m)) return {false, "waiting: the market's news fetching already"};
     struct Release {
       Bridge* b;
@@ -811,7 +811,7 @@ class Bridge {
     } released{this, m};
     try {
       rec::pause().clearIfFree();
-      const auto r = rec::news(m, list, days, [](const std::string& x) { err(x); });
+      const auto r = rec::news(m, list, days, whole, [](const std::string& x) { err(x); });
       return {r.code == 0, r.last};
     } catch (const std::exception& e) {
       return {false, m + " news: " + e.what()};
@@ -1525,14 +1525,15 @@ class Bridge {
       rec::pause().release();
       return reply(200, d);
     }
-    if (r.path == "/news") {  // {"days": calendar days back (3650), "tickers": [...]}
+    if (r.path == "/news") {  // {"days": calendar days back (3650), "tickers": [...], "whole": all of them again, not only those since the store's newest}
       const int nDays = body.contains("days") && body["days"].is_number() ? std::max(1, std::min(3650, body["days"].get<int>())) : 3650;
       std::vector<std::string> given;
       if (body.contains("tickers") && body["tickers"].is_array())
         for (const auto& t : body["tickers"])
           if (t.is_string() && !t.get<std::string>().empty()) given.push_back(t.get<std::string>());
-      std::thread([this, m, nDays, given] {
-        const Done d = fetchNews(m, nDays, given);
+      const bool whole = body.contains("whole") && body["whole"].is_boolean() && body["whole"].get<bool>();
+      std::thread([this, m, nDays, whole, given] {
+        const Done d = fetchNews(m, nDays, whole, given);
         log(m, "news", d.ok, d.summary, false);
       }).detach();
       return reply(202, {{"ok", true}, {"log", m + ": fetching " + std::to_string(nDays) + " days of news from IBKR in the background (" + std::to_string(given.size()) + " shares)"}});

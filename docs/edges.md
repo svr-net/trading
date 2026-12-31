@@ -255,7 +255,10 @@ Briefing's lines that say so in plain words it read 2,754 of 2,755 upgrades and 
 One slip in the first run: a single Dow Jones line from July 2025 made the script date the wires' beginning a year early. It moved only the two lines that show rule 2 before and since the wires, not a trade of it;
 `news/run.sh` now asks for a day with 100 lines (6 July 2026).
 
-The wires reach back six months. With another year of them rules 2, 3 and 4 can be judged as they stand.
+The wires reach back six months, and are kept every Saturday since ([ibkr.md](ibkr.md)). With another year of them rules 2, 3 and 4 can be judged as they stand.
+
+The first fetch left at least one hole, found after these results: NVDA's wires from July to early October 2026, where IBKR stopped answering half way (Briefing's lines on it are whole). One share of 616; the
+fetch now asks again and keeps no part that would hide a hole.
 
 ## What the numbers leave out
 

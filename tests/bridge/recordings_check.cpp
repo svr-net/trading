@@ -60,18 +60,31 @@ int main() {
       int k = 20;
       while (k > 0 && !before.empty() && h(k).time.substr(0, 19) >= before) --k;
       for (; k > 0 && v.size() < 3; --k) v.push_back(h(k));
-      return std::pair{v, k > 0};
+      return rec::NewsPage{v, k > 0};
     };
     const auto w = rec::walkNews("2026-12-10 10:00:00.0", 60, ask);
     expect(w.all.size() == 10 && w.all.begin()->second.id == "id11" && !w.more && w.requests == 5 && w.gaps == 0 && asked[0].empty() && asked[1] == "2026-12-18 10:00:01",
            "the news: walked back from now to the day asked, never from it, each headline once");
-    const auto holed = rec::walkNews("", 2, [&](const std::string& before) { return before.empty() ? std::pair{std::vector<Headline>{h(9)}, true} : std::pair{std::vector<Headline>{h(5)}, false}; });
+    const auto holed = rec::walkNews("", 2, [&](const std::string& before) { return before.empty() ? rec::NewsPage{{h(9)}, true} : rec::NewsPage{{h(5)}, false}; });
     expect(holed.gaps == 1 && holed.all.size() == 2 && rec::secondAfter("2026-12-31 23:59:59.0") == "2027-01-01 00:00:00", "the news: a page that does not join the one before it is said to leave a gap");
     const auto two = rec::walkNews("", 2, ask);
     expect(two.requests == 2 && two.more && two.all.size() == 5, "the news: stopped at the pages allowed, older ones said to be left");
     int same = 0;
-    const auto stuck = rec::walkNews("", 60, [&](const std::string&) { return ++same, std::pair{std::vector<Headline>{h(5)}, true}; });
+    const auto stuck = rec::walkNews("", 60, [&](const std::string&) { return ++same, rec::NewsPage{{h(5)}, true}; });
     expect(same == 2 && stuck.all.size() == 1, "the news: an answer with nothing new ends it");
+    // a page IBKR does not answer: asked again; twice more in vain, the walk is broken off
+    int no = 0;
+    const auto again = rec::walkNews("2026-12-10 10:00:00.0", 60, [&](const std::string& before) { return !before.empty() && ++no <= 2 ? rec::NewsPage{{}, false, true} : ask(before); });
+    expect(again.all.size() == 10 && !again.shortOf() && again.requests == 7, "the news: a page not answered is asked again, and nothing is missing");
+    auto broken = rec::walkNews("2026-12-10 10:00:00.0", 60, [&](const std::string& before) { return before.empty() ? ask(before) : rec::NewsPage{{}, false, true}; });
+    expect(broken.broken && broken.shortOf() && broken.all.size() == 3 && broken.requests == 4, "the news: not answered three times, the walk is broken off");
+    // the store's newest is 10 December: kept, 18 to 20 would hide 11 to 17 for good
+    auto fresh = broken;
+    rec::withoutHole(broken, "2026-12-10 10:00:00.0"), rec::withoutHole(fresh, "");
+    auto reached = w;
+    rec::withoutHole(reached, "2026-12-10 10:00:00.0");
+    expect(broken.all.empty() && fresh.all.size() == 3 && reached.all.size() == 10, "the news: a walk short of the store's newest leaves no hole behind it; a share the store has none of keeps what came");
+    expect(rec::newsRecord("2027-01-02T12:00:00Z", 618, 616, 7000, {"NVDA"}) == "{\"at\":\"2027-01-02T12:00:00Z\",\"shares\":618,\"answered\":616,\"headlines\":7000,\"short\":[\"NVDA\"]}\n", "the news: the record of a whole list's fetch");
     const std::string a = rec::mergeNews(std::nullopt, two.all), b = rec::mergeNews(a, w.all);
     expect(csv::parse(b).size() == 11 && csv::parse(b)[1] == Row{h(11).time, "P", "id11", "a, \"b\" 11"} && rec::newestNews(b, "X+P") == h(20).time && rec::newestNews(b, "X").empty() && rec::newestNews(std::nullopt, "P").empty() && rec::mergeNews(b, {}) == b,
            "the news: merged with the store's by time and id, read back as written");

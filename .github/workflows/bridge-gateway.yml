@@ -238,7 +238,7 @@ jobs:
                           if [ -n "$job" ]; then echo "$m: $(postd /intraday "$job" | said)"; else echo "$m: not in config/intraday-backfill.json"; fi
                         done;;
               news) for m in $ms; do
-                      job=$(jq -c --arg m "$m" --argjson r "$r" '{market: $m, days: ($r.days | tonumber? // 3650), tickers: (if ($r.symbols // []) | length > 0 then $r.symbols else .markets[$m].tickers // [] end)}' backfill.json 2>/dev/null)
+                      job=$(jq -c --arg m "$m" --argjson r "$r" '{market: $m, days: ($r.days | tonumber? // 3650), tickers: (if ($r.symbols // []) | length > 0 then $r.symbols else .markets[$m].tickers // [] end), whole: (($r.symbols // []) | length > 0)}' backfill.json 2>/dev/null)
                       if [ -n "$job" ]; then echo "$m: $(postd /news "$job" | said)"; else echo "$m: no list of shares"; fi
                     done;;
               place) for m in $ms; do echo "$m: $(post /place "{\"market\": \"$m\"}" | said)"; done;;
