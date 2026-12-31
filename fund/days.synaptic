@@ -1,5 +1,5 @@
 // The world fund's rules over the stored prices (svr-net/eod's store/LSE/SWDA.json): the account's value each day.
-import "rules.conforma";
+import "rules.synaptic";
 import "std:json";
 import "std:list";
 import "std:files";

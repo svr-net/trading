@@ -1,4 +1,4 @@
-// What a headline says of the share it is filed under, from the facts svr-net/meaning reads in it, and
+// What a headline says of the share it is filed under, from the facts Synaptic's reader finds in it, and
 // when it may be acted on. Written down before a headline was read (docs/edges.md): six stems, no list of words to tune. Nothing
 // here reads a file, a clock or a price of its own.
 import "std:list";
@@ -32,6 +32,13 @@ def measured(name: String) -> Bool {
 }
 
 // One fact by itself.
+// Whether a kind ends in its preposition: "be raised to", "lower by"; not "raise", "will raise".
+def with_place(kind: String) -> Bool {
+  let ws = split(kind, " ");
+  let last = ws[len(ws) - 1];
+  return !starts_with(last, "raise") && !starts_with(last, "lower");
+}
+
 def told(f: Fact) -> Said {
   if (!f.sure) {
     return Nothing;
@@ -42,7 +49,8 @@ def told(f: Fact) -> Said {
   if (begins(f.kind, "downgrad")) {
     return Bad("downgraded");
   }
-  if (forward(f.object) || forward(f.subject) && begins(f.kind, "be")) {
+  // "Micron raises guidance"; "guidance raised to ..."; not "the target is raised on its guidance"
+  if (with_place(f.kind) && forward(f.subject) || !with_place(f.kind) && forward(f.object)) {
     if (begins(f.kind, "raise")) {
       return Good("guidance raised");
     }
@@ -110,8 +118,125 @@ def said(facts: List<Fact>, shares: Int) -> Said {
   return Nothing;
 }
 
+// ---- an analyst's price target
+// The figure after "target" (or "tgt", "PT"), and the one it was before, where the headline gives it (0: it does not).
+struct Target {
+  new: Float,
+  old: Float,
+}
+
+def figure(w: String) -> Option<Float> {
+  // "1,175.50", "$175;", "60.00/Share"
+  var s = replace(replace(split(w, "/")[0], ",", ""), "$", "");
+  while (ends_with(s, ".") || ends_with(s, ";") || ends_with(s, ")")) {
+    s = slice(s, 0, len(s) - 1);
+  }
+  match (parse_float(s)) {
+    Some(x) if x > 0.0 => {
+      return Some(x);
+    }
+    _ => {
+      return None;
+    }
+  }
+}
+
+def target_in(headline: String) -> Option<Target> {
+  let ws = keep(split(lower(headline), " "), fn(w) => w != "");
+  var t = Target(0.0, 0.0);
+  var near = 0;
+  for i in 0 .. len(ws) {
+    if (starts_with(ws[i], "target") || starts_with(ws[i], "tgt") || ws[i] == "pt") {
+      t = Target(0.0, 0.0);
+      near = 8;
+      continue;
+    }
+    near -= 1;
+    if (near <= 0) {
+      continue;
+    }
+    match (figure(ws[i])) {
+      Some(x) => {
+        if (ws[i - 1] == "from") {
+          t.old = x;
+        } else if (t.new == 0.0) {
+          t.new = x;
+        }
+      }
+      None => {
+      }
+    }
+    if (ends_with(ws[i], ";") || ends_with(ws[i], ".")) {
+      near = 0;
+    }
+  }
+  if (t.new == 0.0) {
+    return None;
+  }
+  return Some(t);
+}
+
+// What an analyst does to a share.
+// A name that may be an analyst's: "price target | be raised at | UBS" has one, and the target is not it.
+def a_name(s: String) -> Bool {
+  return s != "" && !any(["target", "tgt", "pt", "coverage", "rating"], fn(stem) => begins(s, stem));
+}
+
+def by_analyst(f: Fact) -> Bool {
+  return f.sure && any(["upgrad", "downgrad", "reiterat", "initiat", "maintain", "raise", "lower", "cut"], fn(stem) => begins(f.kind, stem));
+}
+
+// The book a change of target goes in ("": none; beyond 60% it is a split or a slip).
+def book_of(t: Target) -> String {
+  if (t.old <= 0.0 || t.new == t.old || abs(t.new / t.old - 1.0) > 0.6) {
+    return "";
+  }
+  let change = t.new / t.old - 1.0;
+  if (change >= 0.0999) {
+    return "up 10% or more";
+  }
+  if (change <= -0.0999) {
+    return "down 10% or more";
+  }
+  if (change > 0.0) {
+    return "up less";
+  }
+  return "down less";
+}
+
 // ---- the text a headline is read as
 // IBKR puts what it knows of a headline before it ("{A:800015:L:en:K:n/a:C:0.97}!Micron raises ..."): taken off, and a stop put after it.
+// The words of the trade, which a headline In Title Case Or CAPITALS makes look like names.
+const TRADE: List<String> = [
+  "upgrad", "downgrad", "reiterat", "initiat", "reaffirm", "maintain", "raise", "raising", "lower",
+  "cut", "guid", "outlook", "forecast", "consensus", "estimate", "target", "tgt", "coverage"
+];
+const SMALL: List<String> = [
+  "to", "from", "at", "on", "by", "with", "for", "its", "the", "a", "an", "and", "of", "in", "as",
+  "after", "above", "below", "not", "does", "can", "cannot", "could", "might", "would", "should",
+  "won't", "can't", "doesn't", "isn't"
+];
+
+def of_the_trade(word: String) -> Bool {
+  return any(TRADE, fn(stem) => starts_with(word, stem));
+}
+
+// Those words in small letters; "May" and "Will" only before one of them ("Nike May Lower ...", not "due 14 May").
+def in_small_letters(headline: String) -> String {
+  let ws = keep(split(headline, " "), fn(w) => w != "");
+  let low = collect(ws, fn(w) => lower(w));
+  var out: List<String> = [];
+  for i in 0 .. len(ws) {
+    let held = (low[i] == "may" || low[i] == "will") && i + 1 < len(ws) && of_the_trade(low[i + 1]);
+    if (held || of_the_trade(low[i]) || contains(SMALL, low[i])) {
+      out.append(low[i]);
+    } else {
+      out.append(ws[i]);
+    }
+  }
+  return join(out, " ");
+}
+
 def plain(headline: String) -> String {
   var s = trim(headline);
   while (starts_with(s, "{")) {
@@ -127,6 +252,8 @@ def plain(headline: String) -> String {
   while (starts_with(s, "!") || starts_with(s, "*")) {
     s = trim(slice(s, 1, len(s)));
   }
+  // "target to 175" is read, "to $175" is not
+  s = in_small_letters(replace(replace(s, "$", ""), "’", "'"));
   if (s == "" || ends_with(s, ".") || ends_with(s, "?") || ends_with(s, "!")) {
     return s;
   }

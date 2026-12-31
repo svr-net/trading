@@ -63,11 +63,11 @@ RUN set -e; mkdir -p /tmp/tw /opt/twsapi-lib; cd /opt/twsapi-client; \
     ls *.cpp protobufUnix/*.cc | xargs -P "$(nproc)" -I{} sh -c \
       'g++ -std=gnu++17 -O3 -DNDEBUG -w -I. -IprotobufUnix -I/opt/pb/include -c "$1" -o "/tmp/tw/$(echo "$1" | tr / _).o"' _ {}; \
     ar rcs /opt/twsapi-lib/libtwsapi.a /tmp/tw/*.o && rm -rf /tmp/tw
-# Conforma (the language of the world fund's rules, fund/), the exact commit ci.yml's `week` job checks them with
-ARG CONFORMA=d5a5bcff0364fe45a4e53b1dbb4c38f8357f35dc
-RUN set -e; mkdir -p /tmp/cf /opt/conforma; curl -fsSL "https://github.com/svr-net/conforma/archive/$CONFORMA.tar.gz" | tar xz -C /tmp/cf --strip-components 1; \
-    cmake -S /tmp/cf -B /tmp/cf-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCONFORMA_TESTS=OFF > /dev/null; cmake --build /tmp/cf-build > /dev/null; \
-    cp -r /tmp/cf/include /tmp/cf-build/conforma /tmp/cf-build/libconforma.a /opt/conforma/ && rm -rf /tmp/cf /tmp/cf-build
+# Synaptic (the language of the world fund's rules, fund/), the exact commit ci.yml's `week` job checks them with
+ARG SYNAPTIC=281b80302e9f98b55835b9b3c0c79aefe76312d9
+RUN set -e; mkdir -p /tmp/cf /opt/synaptic; curl -fsSL "https://github.com/svr-net/synaptic/archive/$SYNAPTIC.tar.gz" | tar xz -C /tmp/cf --strip-components 1; \
+    cmake -S /tmp/cf -B /tmp/cf-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSYNAPTIC_TESTS=OFF > /dev/null; cmake --build /tmp/cf-build > /dev/null; \
+    cp -r /tmp/cf/include /tmp/cf-build/synaptic /tmp/cf-build/libsynaptic.a /opt/synaptic/ && rm -rf /tmp/cf /tmp/cf-build
 
 FROM cppdeps AS cppbridge
 WORKDIR /src
@@ -87,7 +87,7 @@ COPY tests/bridge/ tests/bridge/
 # Built dynamically, glibc from the gateway's own system (a static glibc would not resolve github.com there); every
 # other library beside them in /out/lib (their rpath), checked in the gateway's slim system below.
 RUN cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DOFM_BRIDGE_ONLY=ON -DTWSAPI_DIR=/opt/twsapi-client \
-      -DTWSAPI_LIB=/opt/twsapi-lib/libtwsapi.a -DPROTOBUF_DIR=/opt/pb -DBID_LIB=/opt/bid/libbid.a -DCONFORMA_DIR=/opt/conforma -DBRIDGE_BUNDLE=ON > /dev/null \
+      -DTWSAPI_LIB=/opt/twsapi-lib/libtwsapi.a -DPROTOBUF_DIR=/opt/pb -DBID_LIB=/opt/bid/libbid.a -DSYNAPTIC_DIR=/opt/synaptic -DBRIDGE_BUNDLE=ON > /dev/null \
  && cmake --build build --target ofm_bridge eod_git ofm_strategy eod_git_check bridge_ib_check bridge_holds_check bridge_steps_check bridge_schedule_check \
       bridge_recordings_check bridge_isolate_check bridge_rescan_check bridge_dip_check bridge_risk_check bridge_fund_check bridge_store_check bridge_mirror_check \
  && build/bridge_ib_check && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check \

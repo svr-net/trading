@@ -1,5 +1,5 @@
-// The week's rules and the replay on made-up prices: `conforma run week/check.conforma`; it stops at the first mistake.
-import "weeks.conforma";
+// The week's rules and the replay on made-up prices: `synaptic run week/check.synaptic`; it stops at the first mistake.
+import "weeks.synaptic";
 
 const DIR: String = "week-check";
 

@@ -1,6 +1,6 @@
 // The world fund at IBKR: one index fund of the developed world's shares (iShares Core MSCI World, in London), kept at a
-// quarter of the account's value beside the index trade and the share books, and held past Friday. Its rules are Conforma's
-// (fund/rules.conforma, built into the bridge as a library): what is bought or sold, and when nothing is, they alone say;
+// quarter of the account's value beside the index trade and the share books, and held past Friday. Its rules are Synaptic's
+// (fund/rules.synaptic, built into the bridge as a library): what is bought or sold, and when nothing is, they alone say;
 // this reads the account and the quotes for them, and places the order. One look a day (bridge/schedule.hpp's `fund`).
 // Its orders' references (ofm-UKF-<day>) are no share book's: neither the UK's record nor the costs it learns count them.
 // The library starts at its first call: only in a step's own process (bridge/isolate.hpp), never in the bridge's.
@@ -18,7 +18,7 @@
 #include "bridge/csv.hpp"
 #include "bridge/holds.hpp"
 #include "bridge/risk.hpp"
-#include "fund_rules.h"  // made by `conforma build --lib` (CMakeLists.txt)
+#include "fund_rules.h"  // made by `synaptic build --lib` (CMakeLists.txt)
 
 namespace bridge::fund {
 
@@ -34,12 +34,12 @@ struct Move {
 // The rules' answer to a call; an error of theirs is thrown.
 template <class T>
 T answered(T x) {
-  if (const char* e = conforma_error()) throw std::runtime_error(std::string("the fund's rules: ") + e);
+  if (const char* e = synaptic_error()) throw std::runtime_error(std::string("the fund's rules: ") + e);
   return x;
 }
 inline Move decide(double worth, double everything, double value, double shares, double ask, double bid, bool buying, bool traded) {
   const auto n = answered(fund_move(worth, everything, value, std::llround(shares), ask, bid, buying, traded));
-  const std::string s(static_cast<const char*>(conforma_result()), n);
+  const std::string s(static_cast<const char*>(synaptic_result()), n);
   const auto a = s.find('|'), b = s.find('|', a + 1);
   if (a == std::string::npos || b == std::string::npos) throw std::runtime_error("the fund's rules answered \"" + s + "\"");
   return {s.substr(0, a), s.substr(b + 1), std::stod(s.substr(a + 1, b - a - 1))};

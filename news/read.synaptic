@@ -1,0 +1,134 @@
+// What the stored headlines say of their shares, read by Synaptic's own reader of English (std:reading): each headline by itself, so
+// that the same said twice counts twice (`read_into` keeps a fact once).
+//   read EOD WORDS OUT       the headlines in EOD/news/US; WORDS: Synaptic's folder grammar/ (en.grammar, en.words); OUT: a folder,
+//                            for said.csv (unix,share,good, bad or other,why) and targets.csv (unix,share,how far a price target moved)
+//   read check WORDS         news/sample.txt says what it should
+//   read show WORDS FILE     each line of the file as it is read, what it says of its share, and the facts in it
+import "judge.synaptic";
+import "rules.synaptic";
+import "std:list";
+import "std:text";
+import "std:files";
+import "std:links";
+import "std:reading.facts" as reading;
+import "std:reading.language" as language;
+
+system {
+  threads: 4,
+}
+
+def name_of(e: reading.End) -> String {
+  match (e) {
+    Name(s, _) => {
+      return lower(s);
+    }
+    _ => {
+      return "";
+    }
+  }
+}
+
+def facts(reader: LinkReader, s: String) -> List<Fact> {
+  return collect(reading.read_facts(reader, s), fn(f) => Fact(name_of(f.s), !f.neg && !f.hedged, lower(f.kind.words), name_of(f.o)));
+}
+
+// What each text says, the same text read once.
+def readings(texts: List<String>, folder: String) -> Result<Map<String, List<Fact>>, String> with actor_io, io {
+  try language.know(try read_file(folder + "/en.grammar"), try read_file(folder + "/en.words"));
+  var had: Map<String, Bool> = map();
+  for t in texts {
+    had[t] = true;
+  }
+  let all = keys(had);
+  var reader = try links_reader();
+  reader.meet(all);
+  let read = par_collect(all, fn(t) => facts(reader, t));
+  var out: Map<String, List<Fact>> = map();
+  for i in 0 .. len(all) {
+    out[all[i]] = read[i];
+  }
+  return Ok(out);
+}
+
+// news/sample.txt: good news, bad news and neither, each under its own line ("# good").
+def the_sample(folder: String) -> Result<Unit, String> with actor_io, io {
+  let sample = keep(lines(text(try read_file("news/sample.txt"))), fn(l) => l != "");
+  let read = try readings(collect(sample, fn(l) => plain(l)), folder);
+  var want = "";
+  var n: Map<String, Int> = map();
+  for l in sample {
+    if (starts_with(l, "# ")) {
+      want = slice(l, 2, len(l));
+      n[want] = 0;
+      continue;
+    }
+    var got = "neither";
+    match (said(read[plain(l)], 1)) {
+      Good(_) => {
+        got = "good";
+      }
+      Bad(_) => {
+        got = "bad";
+      }
+      Nothing => {
+      }
+    }
+    assert(got == want, "read as " + got + ", not " + want + ": " + plain(l));
+    n[want] += 1;
+  }
+  print("the sample:", n["good"], "good,", n["bad"], "bad,", n["neither"], "neither: OK");
+  return Ok();
+}
+
+def show(folder: String, file: String) -> Result<Unit, String> with actor_io, io {
+  let all = keep(collect(lines(text(try read_file(file))), fn(l) => plain(l)), fn(l) => l != "");
+  let read = try readings(all, folder);
+  for s in all {
+    print(s);
+    match (said(read[s], 1)) {
+      Good(why) => {
+        print("  good:", why);
+      }
+      Bad(why) => {
+        print("  bad:", why);
+      }
+      Nothing => {
+      }
+    }
+    match (target_in(s)) {
+      Some(t) => {
+        print("  target:", t.new, "from", t.old);
+      }
+      None => {
+      }
+    }
+    for f in read[s] {
+      print("    " + f.subject, "|", f.kind, "|", f.object, "|", f.sure);
+    }
+  }
+  return Ok();
+}
+
+def books(lines_: List<String>, book: String) -> Int {
+  return count(lines_, fn(s) => contains(split(s, ","), book));
+}
+
+def main(args: List<String>) -> Result<Unit, String> with actor_io, io {
+  if (len(args) == 2 && args[0] == "check") {
+    return the_sample(args[1]);
+  }
+  if (len(args) == 3 && args[0] == "show") {
+    return show(args[1], args[2]);
+  }
+  if (len(args) != 3) {
+    return Err("read EOD WORDS OUT | check WORDS | show WORDS FILE");
+  }
+  let hs = try headlines(args[0] + "/news/US");
+  let read = try readings(collect(hs, fn(h) => h.text), args[1]);
+  let out = collect(hs, fn(h) => written(h, said(read[h.text], h.shares)));
+  let moved = targets(hs, read);
+  try write_file(args[2] + "/said.csv", bytes(join(out, "")));
+  try write_file(args[2] + "/targets.csv", bytes(join(moved, "")));
+  print(len(hs), "headlines,", len(read), "different;", books(out, "good"), "good,", books(out, "bad"), "bad;", len(moved), "price targets moved");
+  return Ok();
+}

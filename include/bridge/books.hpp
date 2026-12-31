@@ -1,4 +1,4 @@
-// The share books' loss budget (fund/books.conforma, in the same library as the world fund's rules): which markets' share
+// The share books' loss budget (fund/books.synaptic, in the same library as the world fund's rules): which markets' share
 // buying is paused now, and why. What each market's shares made is IBKR's own realised result after fees, from the history's
 // reports (history.jsonl); the account's value and the currencies' rates are those of its last read (risk-state.json).
 // The library starts at its first call: only in a step's own process (bridge/isolate.hpp), never in the bridge's.
@@ -72,7 +72,7 @@ inline std::map<std::string, std::string> paused(const std::filesystem::path& di
   for (const auto& m : markets) {
     if (m == dip::kMarket) continue;
     const auto n = fund::answered(books_paused(made[m], together, worth));
-    if (n > 0) r[m] = std::string(static_cast<const char*>(conforma_result()), std::size_t(n));
+    if (n > 0) r[m] = std::string(static_cast<const char*>(synaptic_result()), std::size_t(n));
   }
   return r;
 }

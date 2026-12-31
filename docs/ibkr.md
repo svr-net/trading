@@ -96,7 +96,7 @@ Every order, whichever step or request asks for it, passes one check before it l
   After money is taken out of the account, set `resumed` to the day's date: the values are counted afresh.
 - The page says why the buys are stopped; the account's watch lists it with a position sold short.
 
-**The share books' loss budget** (`fund/books.conforma`, read by `include/bridge/books.hpp`). A market keeps buying shares until
+**The share books' loss budget** (`fund/books.synaptic`, read by `include/bridge/books.hpp`). A market keeps buying shares until
 what it sold in the last 90 days lost 0.5% of the account after fees; then that market alone pauses, and buys again by itself
 when the loss is 90 days old. All the markets' shares together pause at 1%. The results are IBKR's own, from the history's
 reports, counted from 31 December 2026 (or from `resumed`, when it is later). What is held is sold as planned; the index trade
@@ -130,7 +130,7 @@ One index fund of the developed world's shares (iShares Core MSCI World, `SWDA` 
 account's value, beside the index trade and the share books. It is the market's return, not an edge: it falls when the
 markets fall. It is held past Friday and has no stop, unlike every share.
 
-- **The rules** are written once, in Conforma (`fund/rules.conforma`): under 20% of the account it is bought up to 25%, over
+- **The rules** are written once, in Synaptic (`fund/rules.synaptic`): under 20% of the account it is bought up to 25%, over
   30% sold back to 25%, between them left alone. One order a day at most, a limit at most 0.5% past the quote, only the
   account's own money. When something cannot be read (the account's value, a price in pence, what is held) nothing is done.
   A case left out does not compile.
@@ -141,17 +141,17 @@ markets fall. It is held past Friday and has no stop, unlike every share.
 - **The switch** is `"FUND": true` in `config/buys.json`, off since 30 December 2026 (the fund sold). Anything else buys none of it; a fund over 30% is still sold back.
   To sell all of it, take the switch out first, then `/flatten` with `SWDA`.
 - Its orders are `ofm-UKF-<day>`, in no share book's record. Its state is `fund.json`, beside the history.
-- **The replay** (`fund/replay.conforma`) asks the same rules over the stored prices, with the index trade's own trades beside
+- **The replay** (`fund/replay.synaptic`) asks the same rules over the stored prices, with the index trade's own trades beside
   them (svr-net/eod: `store/LSE/SWDA.json`, `research/index-trades.csv`). Since 2019: +7.3% a year, worst fall 8.8%; the
   fund's quarter alone +3.6%, 6.3%. On the way the account stood 8% under its highest value twice (October 2022, April 2025),
   where `drawdown` stops the new buys until a person looks; it never stood 10% under.
 
 ```bash
-conforma run fund/check.conforma
+synaptic run fund/check.synaptic
 ```
 
 ```bash
-conforma build fund/replay.conforma -o replay && ./replay ../eod
+synaptic build fund/replay.synaptic -o replay && ./replay ../eod
 ```
 
 ## 2f. History of orders and fills
@@ -185,10 +185,11 @@ The bridge also collects data for improving the model; it places nothing.
 
 - **News**: the headlines IBKR gives by its API, from every provider the account may read (Briefing.com's analyst actions
   and market columns and Dow Jones' newsletters are free), as far back as IBKR has them, on request (the IBKR request
-  workflow, `news`, with `symbols` or the market's whole list) into `news/<MARKET>/<share>.csv` in the private store:
+  workflow, `news`, with `symbols` or the market's whole list) into `news/<MARKET>/<share>.csv` in the private store
+  (IBKR's "start" is where the newest is taken from, back in time: the bridge walks back from now, 300 a request):
   time (as IBKR gives it), provider, id, headline. A share asked again gets those since its newest. Nothing trades on them; they are
   to test whether what analysts and companies say pays where prices alone did not ([edges.md](edges.md)), read into facts
-  by [meaning](https://github.com/svr-net/meaning) (who upgrades what, who raises or lowers its guidance, what is denied).
+  by [Synaptic](https://github.com/svr-net/synaptic)'s reader (who upgrades what, who raises or lowers its guidance, what is denied).
 
 The first two need the exchange's real-time data on the account (for the UK: the LSE level 1 subscription,
 a few pounds a month; a paper account shares the live account's subscriptions). Without it the

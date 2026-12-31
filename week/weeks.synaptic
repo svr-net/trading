@@ -1,6 +1,6 @@
 // The week's rules over the stored prices: svr-net/eod's daily bars choose the shares, svr-net/eod-intraday's 5-minute
 // bars are the checks (a share or a week without them: the day's open and the week's last close).
-import "rules.conforma";
+import "rules.synaptic";
 import "std:list";
 import "std:text";
 import "std:files";

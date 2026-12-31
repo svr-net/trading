@@ -1,7 +1,7 @@
 // What the week's rules would have made in each market, and whether they may have money there.
 //   replay EOD INTRADAY [FROM: the first day kept aside, 2026-07-01] [STOP: usual days, 0] [MARKETS: US,UK,EU,APAC]
 //     [OUT: the desk page's file, web/data/week.json]
-import "weeks.conforma";
+import "weeks.synaptic";
 
 system {
   threads: 4,

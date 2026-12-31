@@ -51,43 +51,37 @@ jobs:
           cache-to: type=registry,ref=ghcr.io/svr-net/trading-ibkr:buildcache,mode=max,ignore-error=true
           push: false
 
-  # The rules in Conforma, the week's (week/, docs/week.md) and the world fund's (fund/, docs/ibkr.md): Conforma built from
+  # The rules in Synaptic, the week's (week/, docs/week.md) and the world fund's (fund/, docs/ibkr.md): Synaptic built from
   # the commit named here (the bridge image's too: docker/ibkr/Dockerfile.ibkr), then the rules and the replays checked, in
   # their usual form, and their checks run compiled.
   week:
     runs-on: ubuntu-24.04
     env:
-      CONFORMA: d5a5bcff0364fe45a4e53b1dbb4c38f8357f35dc  # 6.1.1
-      MEANING: 2e44fb90c5121acf3c37f9bea9512ff77b4e597f  # 13.0.0
+      SYNAPTIC: 281b80302e9f98b55835b9b3c0c79aefe76312d9  # 14.0.0 and what followed it on main to 31 December 2026
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
-        id: conforma
+        id: synaptic
         with:
-          path: ~/conforma
-          key: conforma-${{ env.CONFORMA }}-ubuntu-24.04
-      - name: Conforma
-        if: steps.conforma.outputs.cache-hit != 'true'
+          path: ~/synaptic
+          key: synaptic-${{ env.SYNAPTIC }}-ubuntu-24.04
+      - name: Synaptic
+        if: steps.synaptic.outputs.cache-hit != 'true'
         run: |
-          git init -q /tmp/conforma && cd /tmp/conforma
-          git fetch -q --depth 1 https://github.com/svr-net/conforma "$CONFORMA" && git checkout -q FETCH_HEAD
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCONFORMA_TESTS=OFF > /dev/null
+          git init -q /tmp/synaptic && cd /tmp/synaptic
+          git fetch -q --depth 1 https://github.com/svr-net/synaptic "$SYNAPTIC" && git checkout -q FETCH_HEAD
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSYNAPTIC_TESTS=OFF > /dev/null
           cmake --build build -j "$(nproc)" > /dev/null
-          mkdir -p ~/conforma/grammar && cp -r include build/conforma build/libconforma.a ~/conforma/ && cp grammar/en.grammar ~/conforma/grammar/
+          mkdir -p ~/synaptic/grammar && cp -r include build/synaptic build/libsynaptic.a ~/synaptic/ && cp grammar/en.grammar grammar/en.words ~/synaptic/grammar/
       - name: The rules and the replay
         run: |
-          for f in week/*.conforma fund/*.conforma net/*.conforma; do ~/conforma/conforma check --strict "$f"; ~/conforma/conforma fmt "$f" --check; done
-          grep -q "ARG CONFORMA=$CONFORMA\$" docker/ibkr/Dockerfile.ibkr || { echo "the bridge image builds another Conforma"; exit 1; }
-          for r in week fund; do for p in check replay; do ~/conforma/conforma build "$r/$p.conforma" --runtime ~/conforma -o "$r.$p"; done; ./$r.check; done
-          for p in net alike; do ~/conforma/conforma build net/$p.conforma --runtime ~/conforma -o $p.run && ./$p.run check; done
-      - name: The news, read by svr-net/meaning
+          for f in week/*.synaptic fund/*.synaptic news/*.synaptic; do ~/synaptic/synaptic check --strict "$f"; ~/synaptic/synaptic fmt "$f" --check; done
+          grep -q "ARG SYNAPTIC=$SYNAPTIC\$" docker/ibkr/Dockerfile.ibkr || { echo "the bridge image builds another Synaptic"; exit 1; }
+          for r in week fund; do for p in check replay; do ~/synaptic/synaptic build "$r/$p.synaptic" --runtime ~/synaptic -o "$r.$p"; done; ./$r.check; done
+      - name: The news
         run: |
-          git init -q .meaning && cd .meaning && git fetch -q --depth 1 https://github.com/svr-net/meaning "$MEANING" && git checkout -q FETCH_HEAD && cd ..
-          for f in news/*.conforma; do ~/conforma/conforma fmt "$f" --check; done
-          for p in rules judge check replay; do ~/conforma/conforma check --strict "news/$p.conforma"; done
-          for p in read check replay; do ~/conforma/conforma build "news/$p.conforma" --runtime ~/conforma -o "news.$p"; done
-          mkdir words && cp ~/conforma/grammar/en.grammar .meaning/grammar/en.words words/
-          ./news.check && ./news.read check words
+          for p in read check replay comment; do ~/synaptic/synaptic build "news/$p.synaptic" --runtime ~/synaptic -o "news.$p"; done
+          ./news.check && ./news.comment check && ./news.read check ~/synaptic/grammar
 
   e2e:
     runs-on: ubuntu-24.04

@@ -1,4 +1,4 @@
-// The week's rules, once: the replay (replay.conforma) and the bridge ask the same functions, so what was tested is what
+// The week's rules, once: the replay (replay.synaptic) and the bridge ask the same functions, so what was tested is what
 // trades. Shares only; a check every five minutes; bought in the week's first session, held five sessions at most,
 // everything sold at the close of the week's last session. Nothing here reads a file, a clock or a price of its own.
 import "std:list";

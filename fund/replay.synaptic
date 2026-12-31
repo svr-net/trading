@@ -1,7 +1,7 @@
 // What the world fund's rule would have made on the stored prices, with the index trade beside it.
 //   replay EOD [FROM: 2019-01-01] [START: pounds, 50000]
-import "rules.conforma";
-import "days.conforma";
+import "rules.synaptic";
+import "days.synaptic";
 import "std:list";
 import "std:text";
 import "std:time";

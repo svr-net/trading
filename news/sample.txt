@@ -1,30 +1,30 @@
+# good
 Morgan Stanley upgraded Micron to Overweight from Equal Weight.
-
 Micron upgraded to Overweight from Equal Weight at Morgan Stanley.
-
 Raymond James upgrades Apple to Outperform.
-
 Micron raises Q2 revenue guidance.
-
 Micron guides Q2 revenue above consensus.
-
 Micron raised its outlook for the year.
+Micron upgraded to Buy from Hold at Citigroup; tgt raised to $175
+Morgan Stanley Upgrades Micron To Overweight
+Micron Guidance Raised to $9 Billion
+MICRON RAISES Q2 REVENUE GUIDANCE
 
+# bad
 Goldman Sachs downgraded Intel (INTC) to Sell from Neutral with target $18.
-
 Intel downgraded at Goldman Sachs.
-
 Nike lowers FY25 outlook.
-
 Nike guides FY25 EPS below consensus.
-
 Nike lowered its forecast.
+Nike downgraded to Hold from Buy at B. Riley; tgt lowered to $60
+Intel Outlook Lowered by the Company
 
+# neither
 Boeing does not raise its guidance.
-
+Boeing won't raise its guidance.
+Nike may lower its outlook.
+Will Nike lower its outlook?
 Deutsche Bank reiterated Apple coverage with Hold and target $175.
-
 Intel reaffirms FY25 guidance.
-
 Barclays raises Nvidia price target to $200.
-
+Nike target raised to $90 on strong guidance

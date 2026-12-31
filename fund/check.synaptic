@@ -1,7 +1,7 @@
-// The world fund's rules and its replay on made-up numbers: `conforma run fund/check.conforma`; it stops at the first mistake.
-import "rules.conforma";
-import "books.conforma";
-import "days.conforma";
+// The world fund's rules and its replay on made-up numbers: `synaptic run fund/check.synaptic`; it stops at the first mistake.
+import "rules.synaptic";
+import "books.synaptic";
+import "days.synaptic";
 
 const NAN: Float = 0.0 / 0.0;
 

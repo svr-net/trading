@@ -124,16 +124,16 @@ endif()
 set(TWSAPI_DIR "" CACHE PATH "IBKR's C++ client sources (cppclient/client)")
 set(PROTOBUF_DIR "" CACHE PATH "protobuf 3.12: include/ and lib/libprotobuf.a")
 set(BID_LIB "" CACHE FILEPATH "Intel's decimal library (libbid.a)")
-# Conforma (github.com/svr-net/conforma), built: its command, include/ and libconforma.a. The world fund's rules (fund/) are
+# Synaptic (github.com/svr-net/synaptic), built: its command, include/ and libsynaptic.a. The world fund's rules (fund/) are
 # written in it; they become a C library the bridge and their check link.
-set(CONFORMA_DIR "" CACHE PATH "Conforma built (conforma, include/, libconforma.a): the world fund's rules")
-if(CONFORMA_DIR AND nlohmann_json_FOUND AND LIBGIT2_FOUND)
+set(SYNAPTIC_DIR "" CACHE PATH "Synaptic built (synaptic, include/, libsynaptic.a): the world fund's rules")
+if(SYNAPTIC_DIR AND nlohmann_json_FOUND AND LIBGIT2_FOUND)
   find_package(Threads REQUIRED)
   set(FUND_RULES ${CMAKE_BINARY_DIR}/fund/fund_rules)
   file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/fund)
   add_custom_command(OUTPUT ${FUND_RULES}.a ${FUND_RULES}.h
-    COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} ${CONFORMA_DIR}/conforma build --lib ${CMAKE_SOURCE_DIR}/fund/bridge.conforma --runtime ${CONFORMA_DIR} -o ${FUND_RULES}
-    DEPENDS ${CMAKE_SOURCE_DIR}/fund/bridge.conforma ${CMAKE_SOURCE_DIR}/fund/rules.conforma ${CMAKE_SOURCE_DIR}/fund/books.conforma VERBATIM)
+    COMMAND ${CMAKE_COMMAND} -E env CXX=${CMAKE_CXX_COMPILER} ${SYNAPTIC_DIR}/synaptic build --lib ${CMAKE_SOURCE_DIR}/fund/bridge.synaptic --runtime ${SYNAPTIC_DIR} -o ${FUND_RULES}
+    DEPENDS ${CMAKE_SOURCE_DIR}/fund/bridge.synaptic ${CMAKE_SOURCE_DIR}/fund/rules.synaptic ${CMAKE_SOURCE_DIR}/fund/books.synaptic VERBATIM)
   add_custom_target(fund_rules_built DEPENDS ${FUND_RULES}.a ${FUND_RULES}.h)
   add_library(fund_rules INTERFACE)
   add_dependencies(fund_rules fund_rules_built)
@@ -149,7 +149,7 @@ endif()
 set(TWSAPI_LIB "" CACHE FILEPATH "IBKR's C++ client built (libtwsapi.a), its headers in TWSAPI_DIR")
 if(TWSAPI_DIR AND PROTOBUF_DIR AND BID_LIB AND nlohmann_json_FOUND)
   if(NOT TARGET fund_rules)
-    message(FATAL_ERROR "the bridge needs Conforma built for the world fund's rules: CONFORMA_DIR")
+    message(FATAL_ERROR "the bridge needs Synaptic built for the world fund's rules: SYNAPTIC_DIR")
   endif()
   if(TWSAPI_LIB)
     add_library(twsapi STATIC IMPORTED)

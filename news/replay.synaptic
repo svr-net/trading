@@ -1,0 +1,44 @@
+// What buying on the news would have made, over the stored prices: what the headlines said (read.synaptic) bought WAIT minutes after
+// good news, sold at the week's last close. news/run.sh does both.
+//   replay news|targets SAID EOD INTRADAY [WAIT 5]     news: said.csv, good news bought; targets: targets.csv, a price target raised by 10% or more
+import "judge.synaptic";
+import "../week/weeks.synaptic" as week;
+import "std:list";
+import "std:text";
+import "std:files";
+
+system {
+  threads: 4,
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) < 4) {
+    return Err("replay news|targets SAID EOD INTRADAY [WAIT 5]");
+  }
+  let m = week.markets()[0];
+  let shares = try week.read_days(args[2] + "/ibkr/US/daily");
+  var ids: Map<String, Int> = map();
+  for i in 0 .. len(shares) {
+    ids[shares[i].name] = i;
+  }
+  let es = keep(events(text(try read_file(args[1])), ids), fn(e) => e.book != "other");
+  var spread: Map<String, Float> = map();
+  let dir = args[2] + "/spreads/US";
+  for file in unwrap_or(list_dir(dir), []) {
+    spread = spreads(text(try read_file(dir + "/" + file)));
+  }
+  var wait = 5;
+  if (len(args) > 4) {
+    wait = unwrap_or(parse_int(args[4]), 5);
+  }
+  let ds = judge(es, shares, week.sessions(shares), spread, args[3], m, wait);
+  if (len(ds) == 0) {
+    return Err("no news with prices to judge it on");
+  }
+  if (args[0] == "targets") {
+    report(ds, wait, "up 10% or more", [], ["up less", "down less", "down 10% or more"]);
+  } else {
+    report(ds, wait, "good", ["upgraded", "guidance raised"], ["bad"]);
+  }
+  return Ok();
+}

@@ -1,7 +1,7 @@
-// The world fund's rules and the share books' loss budget as C calls them: `conforma build --lib fund/bridge.conforma` gives
+// The world fund's rules and the share books' loss budget as C calls them: `synaptic build --lib fund/bridge.synaptic` gives
 // the bridge its library.
-import "rules.conforma";
-import "books.conforma";
+import "rules.synaptic";
+import "books.synaptic";
 
 // What to do now, as "buy|124|why", "sell|26|why", "keep|0|why" or "wait|0|why" (asked again soon). Pounds; quotes in pence.
 export def fund_move(worth: Float, everything: Float, fund: Float, shares: Int, ask: Float, bid: Float, buying: Bool, traded: Bool) -> String {

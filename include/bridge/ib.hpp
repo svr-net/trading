@@ -86,8 +86,8 @@ class Ib : public Broker {
   std::vector<Bar> quoteBars(const Share& s, const std::string& duration, int seconds);
   // The codes of the news providers this account may read by the API, or none (barsError says why).
   std::vector<std::string> newsProviders();
-  // The share's headlines after `since` and up to `end` ("" now), the newest 300 of them, and whether IBKR has more.
-  std::pair<std::vector<Headline>, bool> news(const Share& s, const std::string& providers, const std::string& since, const std::string& end);
+  // The share's newest 300 headlines from before `before` ("" now; yyyy-mm-dd hh:mm:ss), and whether IBKR has more.
+  std::pair<std::vector<Headline>, bool> news(const Share& s, const std::string& providers, const std::string& before);
   // The calling thread's last bars or news request's IBKR error (code: message), "" when it had an answer.
   static std::string& barsError();
   // a bars request IBKR did not answer in its time (not refused: no answer at all)

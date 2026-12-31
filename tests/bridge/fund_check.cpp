@@ -1,5 +1,5 @@
 // The world fund (bridge/fund.hpp) against the stand-in IBKR, every order through the account's risk limits as at IBKR: its
-// rules answer as Conforma's own check says; bought to a quarter, left alone, sold back; no order on what cannot be read, with
+// rules answer as Synaptic's own check says; bought to a quarter, left alone, sold back; no order on what cannot be read, with
 // buying off or on margin; an order that does not fill is taken back, a part of one is not bought again the same day; the
 // UK's record never counts it; the rules answer in a step's own process. And the share books' loss budget (bridge/books.hpp)
 // on the history's reports: which markets pause, when they buy again, and what is not counted.
@@ -251,7 +251,7 @@ int main() {
     expect(paused({sold("2027-01-05", "UK", "GBP", -900)}).empty(), "looked at by a person (\"resumed\"): counted from that day");
     fs::remove(dir / "history.jsonl");
   }
-  conforma_close();
+  synaptic_close();
   fs::remove_all(dir);
   std::cout << (bad ? "FAILED" : "the world fund: every check OK") << "\n";
   return bad != 0;

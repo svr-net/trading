@@ -773,29 +773,38 @@ inline Result spreads(const std::string& market, const std::vector<std::string>&
 }
 
 // --- IBKR's news: the shares' headlines
-// A share's headlines after `since`, walked back from now: each request ends where the one before it stopped, until IBKR
-// has no more, one brings nothing new, or `pages` were asked. By time, then id; its requests; whether older ones are left.
-//   ask(end): the headlines up to `end` ("" now), and whether IBKR has more
+// A share's headlines after `since`, walked back from now: each request asks for those before the oldest so far (a second
+// more, so that the oldest comes again: a page without it left a gap), until IBKR has no more, one brings nothing new, or
+// `pages` were asked. By time, then id; its requests; the gaps; whether older ones are left.
+//   ask(before): the newest headlines before `before` ("" now), and whether IBKR has more
 struct NewsWalk {
   std::map<std::pair<std::string, std::string>, Headline> all;
-  int requests = 0;
+  int requests = 0, gaps = 0;
   bool more = false;
 };
+inline std::string secondAfter(const std::string& at) {  // yyyy-mm-dd hh:mm:ss[.f]
+  std::tm t{};
+  if (std::sscanf(at.c_str(), "%d-%d-%d %d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) != 6) return at;
+  t.tm_year -= 1900, t.tm_mon -= 1;
+  return std::format("{:%Y-%m-%d %H:%M:%S}", std::chrono::sys_seconds(std::chrono::seconds(timegm(&t) + 1)));
+}
 inline NewsWalk walkNews(const std::string& since, int pages, const std::function<std::pair<std::vector<Headline>, bool>(const std::string&)>& ask) {
   NewsWalk w;
-  std::string end;
+  std::string oldest;
   while (w.requests < pages) {
-    const auto [got, more] = ask(end);
+    const auto [got, more] = ask(oldest.empty() ? "" : secondAfter(oldest));
     ++w.requests;
-    std::size_t before = w.all.size();
-    std::string oldest = end;
+    const std::string last = oldest;
+    const std::size_t before = w.all.size();
+    bool joined = last.empty();
     for (const auto& h : got) {
+      joined = joined || h.time == last;
       if (oldest.empty() || h.time < oldest) oldest = h.time;
       if (h.time > since) w.all.insert({{h.time, h.id}, h});
     }
+    if (!got.empty() && !joined) ++w.gaps;
     w.more = more && oldest > since;
     if (!w.more || w.all.size() == before) break;
-    end = oldest;
   }
   return w;
 }
@@ -813,16 +822,17 @@ inline std::string mergeNews(const std::optional<std::string>& old, const std::m
   }
   return out;
 }
-// The newest time the store's headlines of a share have ("" none).
-inline std::string newestNews(const std::optional<std::string>& old) {
+// The newest time the store's headlines of a share from these providers ("+" between them) have ("" none).
+inline std::string newestNews(const std::optional<std::string>& old, const std::string& providers) {
   std::string t;
   if (old)
     for (const auto& r : csv::parse(*old))
-      if (r.size() == 4 && r[0] != "time") t = std::max(t, r[0]);
+      if (r.size() == 4 && r[0] != "time" && ("+" + providers + "+").find("+" + r[1] + "+") != std::string::npos) t = std::max(t, r[0]);
   return t;
 }
 // The shares' headlines of the last `days` days into the store, from every provider this account may read (the free ones:
-// Briefing.com's analyst actions and market columns, Dow Jones' newsletters); a share the store holds: those since.
+// Briefing.com's analyst actions and market columns, Dow Jones' newsletters; the news wires); a share the store holds: those
+// since. The wires are asked on their own, so that their many headlines do not hide how far back the others go.
 inline Result news(const std::string& market, const std::vector<std::string>& tickers, int days, const std::function<void(const std::string&)>& progress = {}) {
   Pause& p = pause();
   while (p.on()) p.ack(true), sleepFor(2);
@@ -831,7 +841,9 @@ inline Result news(const std::string& market, const std::vector<std::string>& ti
   std::mutex m;
   std::map<std::string, int> why;
   std::vector<std::pair<std::string, std::optional<std::string>>> waiting;
-  std::string from, first;
+  std::string from, first, newest, slow, wires;
+  std::map<std::string, int> by;
+  std::atomic<int> gaps{0};
   const auto keep = [&](bool all) {  // 20 shares a commit; the caller holds m
     if (waiting.empty() || (!all && waiting.size() < 20)) return;
     try {
@@ -843,7 +855,11 @@ inline Result news(const std::string& market, const std::vector<std::string>& ti
   };
   try {
     auto ib = Ib::connect(clientId(market) + 8);
-    for (const auto& c : ib->newsProviders()) from += (from.empty() ? "" : "+") + c;
+    for (const auto& c : ib->newsProviders()) {
+      std::string& to = c == "BRFG" || c == "BRFUPDN" || c == "DJNL" ? slow : wires;
+      to += (to.empty() ? "" : "+") + c;
+      from += (from.empty() ? "" : "+") + c;
+    }
     if (from.empty()) return {1, market + " news: " + Ib::barsError()};
     const auto start = std::format("{:%Y-%m-%d %H:%M:%S}.0", std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()) - std::chrono::days(days));
     parallel(tickers.size(), p, [&](std::size_t k) {
@@ -855,19 +871,25 @@ inline Result news(const std::string& market, const std::vector<std::string>& ti
       const auto old = store::get(path);
       if (!q.valid()) reason = "not found at IBKR";
       else {
-        const std::string since = std::max(start, newestNews(old));
-        w = walkNews(since, 60, [&](const std::string& end) {
-          pace();
-          return ib->news(q, from, since, end);
-        });
+        for (const auto& [codes, pages] : {std::pair{slow, 60}, std::pair{wires, 20}}) {
+          if (codes.empty()) continue;
+          auto some = walkNews(std::max(start, newestNews(old, codes)), pages, [&, &codes = codes](const std::string& before) {
+            pace();
+            return ib->news(q, codes, before);
+          });
+          w.all.merge(some.all);
+          w.requests += some.requests, w.gaps += some.gaps, w.more = w.more || some.more;
+        }
         if (w.all.empty()) reason = Ib::barsError().empty() ? "no news" : Ib::barsError().substr(0, 80);
       }
-      requests += w.requests;
+      requests += w.requests, gaps += w.gaps;
       std::lock_guard<std::mutex> l(m);
       if (w.all.empty()) ++none, ++why[reason];
       else {
         ++got, lines += int(w.all.size()), cut += w.more;
         if (first.empty() || w.all.begin()->first.first < first) first = w.all.begin()->first.first;
+        newest = std::max(newest, w.all.rbegin()->first.first);
+        for (const auto& one : w.all) ++by[one.second.provider];
         waiting.emplace_back(path, mergeNews(old, w.all));
         keep(false);
       }
@@ -879,12 +901,13 @@ inline Result news(const std::string& market, const std::vector<std::string>& ti
     return {1, market + " news: " + e.what()};
   }
   keep(true);
-  std::string w;
+  std::string w, sources;
   for (const auto& [k, v] : why) w += (w.empty() ? "" : ", ") + k + "=" + std::to_string(v);
+  for (const auto& [k, v] : by) sources += (sources.empty() ? "" : ", ") + k + " " + std::to_string(v);
   return {got > 0 || tickers.empty() ? 0 : 1,
           market + " news from " + from + ": " + std::to_string(got) + " of " + std::to_string(tickers.size()) + " shares, " + std::to_string(lines.load()) + " headlines" +
-              (first.empty() ? "" : " from " + first.substr(0, 10)) + ", " + std::to_string(requests.load()) + " requests" +
-              (cut > 0 ? "; older ones left for " + std::to_string(cut) : "") + (none > 0 ? "; none for " + std::to_string(none) : "") + (w.empty() ? "" : " {" + w + "}")};
+              (first.empty() ? "" : " from " + first + " to " + newest + " (" + sources + ")") + ", " + std::to_string(requests.load()) + " requests" +
+              (gaps > 0 ? "; " + std::to_string(gaps.load()) + " gaps" : "") + (cut > 0 ? "; older ones left for " + std::to_string(cut) : "") + (none > 0 ? "; none for " + std::to_string(none) : "") + (w.empty() ? "" : " {" + w + "}")};
 }
 
 // --- the IBKR check and the watchdog's ping
