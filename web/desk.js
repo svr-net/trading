@@ -94,8 +94,37 @@ function nextOf(m) {
 }
 // the market's day at a glance, as the bridge worked it out (its /trades: day; the counts alone)
 function dayOf(m) {
-  const t = state.trades[m], d = t?.day || {}, nx = nextOf(m);
-  return { bought: d.bought || 0, held: d.held || 0, n: nx?.placed || 0, w: nx?.waiting || 0, known: Boolean(t?.day) };
+  const t = state.trades[m], d = t?.day || {}, nx = nextOf(m), placed = t?.buys !== false && t?.buys !== 'near';  // else its orders are not placed
+  return { bought: d.bought || 0, held: d.held || 0, n: placed ? nx?.placed || 0 : 0, w: placed ? nx?.waiting || 0 : 0, known: Boolean(t?.day) };
+}
+// Why a market that bought nothing, holds nothing and has no order waiting does not buy, and when it next can: { why, when, at }
+// (`at` a day to sort by, none when it hangs on the market and not on a day). From the bridge's state and the evening's plan.
+const week = (day) => Math.floor((Date.parse(day) / 864e5 + 3) / 7);  // Monday to Sunday
+function idle(m, now = new Date()) {
+  const t = state.trades[m], nx = nextOf(m), d = dayOf(m), at = SESSIONS[m][2] || m;
+  if (!t || (t.error && !t.last) || d.bought || d.held || d.n || t.kept || (t.held || []).length) return null;
+  if (t.buys === false) return { why: 'New buys are switched off here.', when: '' };
+  if (t.stopped) return { why: `No new buys in any market: ${t.stopped}.`, when: '' };
+  const left = (state.sessions[at] || []).filter((s) => new Date(s.closes) > now), open = left[0] && new Date(left[0].opens) <= now;
+  const last = (s) => { const n = left[left.indexOf(s) + 1]; return n ? week(n.day) !== week(s.day) : new Date(s.day).getUTCDay() === 5; };  // the week's last session: no buy near its close
+  const on = (s, how) => (s ? { when: `${s.day === marketDay(at) ? 'today' : new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(s.day))}, ${how}`, at: s.day } : { when: '' });
+  const evening = left.find((s) => !last(s)), ix = t.index, resting = open && last(left[0]);
+  if (ix?.test) {
+    if (!ix.weak) return { why: 'No rule makes money in its test, so nothing is bought.', when: '' };
+    return { why: resting ? 'Nothing is bought on the week\'s last session.' : `Buys only when the Nasdaq-100 closes in the lowest ${prob(ix.weak)} of its day.${ix.day?.at != null ? ` The last close was at ${prob(ix.day.at)}.` : ''}`, ...on(evening, 'after the close') };
+  }
+  if (t.paused) return { why: 'Paused by the loss budget.', when: '' };
+  if (!nx) return null;
+  const near = nx.near?.after > 0 ? nx.near : null, fund = near?.under?.fund.endsWith(':SXR8') ? 'the S&P 500' : 'its index fund';
+  if (t.buys === 'near') {
+    if (!near) return { why: 'Its rule makes no money in its test, so nothing is bought.', when: '' };
+    if (near.under && !near.under.now) return { why: `Buys only while ${fund} is below its 200-day average. It last closed above it.`, when: `once ${fund} closes below it` };
+    return { why: resting ? 'Nothing is bought on the week\'s last session.' : 'Buys one share a day at most, near the close, if it should pay its costs.', ...on(evening, 'near the close') };
+  }
+  if (!nx.money) return { why: 'Its shares get no money while their record is weak.', when: '' };
+  // the 5-minute checks search the whole market while it is open (holds.hpp), until 30 minutes before its close
+  const search = left.find((s) => new Date(s.closes) - now > 30 * 60e3);
+  return { why: 'No share is expected to gain more than its costs.', ...(search && new Date(search.opens) <= now ? { when: 'today, searched every 5 minutes', at: search.day } : on(search, 'from the open')) };
 }
 function renderMarkets() {
   const box = $('markets');
@@ -122,6 +151,9 @@ function renderMarkets() {
     bar.style.width = `${Math.round(100 * (s.gone || 0))}%`;
     b.children[3].append(bar);
     [...(d.known ? [[d.bought, 'bought today'], [d.held, 'held']] : []), [d.n, 'next'], ...(d.w ? [[d.w, 'waiting']] : [])].forEach(([n, says], i) => b.children[4].append(i ? ' · ' : '', el(n ? 'b' : 'span', String(n)), ` ${says}`));
+    const why = idle(m);
+    if (why) b.append(el('div', why.why, 'why'));
+    if (why?.when) { const w = el('div', null, 'when'); w.append('Next chance: ', el('b', why.when)); b.append(w); }
     b.children[0].append(el('span', m, 'name'), el('span', s.time, 'clock'));
     b.children[2].append(el('span', s.isOpen ? 'open' : 'closed', `sess ${s.isOpen ? 'open' : 'closed'}`), el('span', s.note, 'pnl'));
     b.title = s.note;
@@ -193,6 +225,11 @@ function little(m, symbol) {
   put('circle', { cx: x(v.length - 1).toFixed(1), cy: y(last).toFixed(1), r: 3.5 });
   return svg;
 }
+// the first day a market can buy again, said where nothing is held
+function soonest() {
+  const next = MARKETS.map((m) => idle(m)).filter((x) => x?.at).sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0))[0];
+  return next ? ` The next chance to buy: ${next.when.split(',')[0]}.` : '';
+}
 function renderPositions() {
   const p = state.portfolio;
   const rows = (p?.positions || []).slice().sort((a, b) => (b.ret || 0) - (a.ret || 0));
@@ -201,7 +238,7 @@ function renderPositions() {
       const [m, h] = heldOfPosition(r);
       return [[r.symbol, '', () => openChart([m], r.symbol, h ? { takeRel: h.takeRel, stopRel: h.stopRel } : null)], [chip(r.ret), 'num'], [little(m, r.symbol), 'little'], [m], [h?.since || '–'], [h?.session || '–', 'num'],
         [move(h?.stopRel), 'num'], [move(h?.takeRel), 'num'], [prob(h?.p), 'num'], [h ? h.status : 'not in a book', `under ${h && !h.protected ? 'neg' : ''}`]];
-    }), p ? 'No positions: everything is in cash.' : 'Reading the account…');
+    }), p ? `No positions: everything is in cash.${soonest()}` : 'Reading the account…');
   $('pos-note').textContent = p ? `${rows.length} position${rows.length === 1 ? '' : 's'} in all markets${p.age != null && !Number.isNaN(p.age) ? ` · read ${p.age < 120 ? `${p.age} s` : `${Math.round(p.age / 60)} min`} ago` : ''}` : '';
 }
 function renderAlerts() {
@@ -628,7 +665,7 @@ async function refreshTrades(m) {
     if (!changed(`trades-${m}`, s)) { renderConn(); return; }
     const was = state.trades[m]?.checks?.last;
     if (s?.sessions) state.sessions[m] = s.sessions;  // the calendar's, fresh whatever day the read is
-    state.trades[m] = s && s.date === marketDay(m) ? s : { buys: s?.buys, stopped: s?.stopped, paused: s?.paused, shares: [], error: s ? `Nothing read for today yet (last: ${s.date}).` : 'Nothing read for this market yet.' };
+    state.trades[m] = s && s.date === marketDay(m) ? s : { last: s?.date, buys: s?.buys, stopped: s?.stopped, paused: s?.paused, index: s?.index, kept: (s?.held || []).length, shares: [], error: s ? `Nothing read for today yet (last: ${s.date}).` : 'Nothing read for this market yet.' };
     const ck = state.trades[m].checks;
     if (was && ck?.last && ck.last > was && (ck.acted || ck.ok === false)) log(`${new Date(ck.last).toLocaleString('en-GB')} · 5-minute check ${m}: ${ck.ok === false ? 'FAILED' : ck.acted || 'OK'} (${ck.count} today)`, ck.ok !== false);
   } catch (e) { state.trades[m] = { error: e.message, shares: [] }; }
@@ -638,7 +675,7 @@ async function refreshNext() {
   await Promise.all(MARKETS.map(async (m) => {
     try { state.next[m] = await fetch(`data/${m.toLowerCase()}.json`, { cache: 'no-cache' }).then((r) => r.json()); } catch { state.next[m] = { orders: [] }; }
   }));
-  renderMarkets(); renderMarket();
+  renderMarkets(); renderPositions(); renderMarket();
 }
 function refreshAll() {
   refreshRuns(); refreshAccount(); refreshNext();
