@@ -1,0 +1,536 @@
+// Two ways to make more of the index trade (include/bridge/dip.hpp), judged on all the years IBKR has of five US index funds:
+//   study EOD        the trade as it runs; the S&P 500 bought when the Nasdaq is silent; one forecast in place of the threshold
+//   study check      the rule and the forecast on made-up days; it stops at the first mistake
+import "../week/weeks.synaptic" as week;
+import "../week/rules.synaptic" as money;
+import "std:list";
+import "std:text";
+import "std:files";
+
+system {
+  threads: 4,
+}
+
+// A fund's sessions, oldest first.
+struct Fund {
+  name: String,
+  day: List<Int>,
+  open: List<Float>,
+  high: List<Float>,
+  low: List<Float>,
+  close: List<Float>,
+  vol: List<Float>,
+}
+
+struct Trade {
+  fund: Int,
+  from: Int,
+  to: Int,
+  made: Float,
+  next: Int,
+}
+
+const COSTS: Float = 0.0004;
+// a round trip's commission and spread; a year's financing of the CFD; the stop, in daily volatilities; a position, of the account
+const FINANCING: Float = 0.055;
+const STOP: Float = 4.0;
+const SIZE: Float = 0.42;
+const NAMES: List<String> = ["QQQ", "SPY", "DIA", "IWM", "MDY"];
+
+// ---- the prices
+def read_fund(eod: String, name: String) -> Result<Fund, String> with io {
+  var f = Fund(name, [], [], [], [], [], []);
+  let split_ = week.day_of("2005-06-09");
+  for line in lines(text(try read_file(eod + "/long/US/" + name + ".csv"))) {
+    let p = split(line, ",");
+    if (len(p) < 5 || p[0] == "date") {
+      continue;
+    }
+    var by = 1.0;
+    let day = week.day_of(p[0]);
+    // the small companies' fund was split in two: its older prices are not mended by IBKR
+    if (name == "IWM" && day < split_) {
+      by = 0.5;
+    }
+    let v = collect(slice(p, 1, 5), fn(x) => by * unwrap_or(parse_float(x), 0.0));
+    if (any(v, fn(x) => x <= 0.0)) {
+      continue;
+    }
+    f.day.append(day);
+    f.open.append(v[0]);
+    f.high.append(v[1]);
+    f.low.append(v[2]);
+    f.close.append(v[3]);
+  }
+  return Ok(f);
+}
+
+def median(xs: List<Float>) -> Float {
+  let s = sorted(xs);
+  let n = len(s);
+  return (s[(n - 1) / 2] + s[n / 2]) / 2.0;
+}
+
+// A misprint: a high or low over 5% beyond the day's open and close, and over 3 times as far as the five funds' median that day.
+def mended(fs: List<Fund>) -> List<Fund> {
+  var ups: Map<Int, List<Float>> = map();
+  var downs: Map<Int, List<Float>> = map();
+  for f in fs {
+    for i in 0 .. len(f.day) {
+      let d = f.day[i];
+      if (!has(ups, d)) {
+        ups[d] = [];
+        downs[d] = [];
+      }
+      ups[d].append(f.high[i] / max(f.open[i], f.close[i]) - 1.0);
+      downs[d].append(1.0 - f.low[i] / min(f.open[i], f.close[i]));
+    }
+  }
+  var out: List<Fund> = [];
+  for f in fs {
+    var g = f;
+    for i in 0 .. len(f.day) {
+      let a = max(f.open[i], f.close[i]);
+      let b = min(f.open[i], f.close[i]);
+      let up = f.high[i] / a - 1.0;
+      let down = 1.0 - f.low[i] / b;
+      if (up > 0.05 && up > 3.0 * median(ups[f.day[i]])) {
+        g.high[i] = a;
+      }
+      if (down > 0.05 && down > 3.0 * median(downs[f.day[i]])) {
+        g.low[i] = b;
+      }
+    }
+    out.append(g);
+  }
+  return out;
+}
+
+// The daily volatility on the last 20 moves (0: too few).
+def with_vol(f: Fund) -> Fund {
+  var g = f;
+  g.vol = par_collect_range(0, len(f.day), fn(i) => swing(f.close, i, 20));
+  return g;
+}
+
+def swing(close: List<Float>, i: Int, n: Int) -> Float {
+  if (i < n) {
+    return 0.0;
+  }
+  var s = 0.0;
+  for k in i + 1 - n .. i + 1 {
+    let m = log(close[k] / close[k - 1]);
+    s += m * m;
+  }
+  return sqrt(s / float(n));
+}
+
+// The sessions two or more funds share, so that one place is one day in all of them.
+def together(fs: List<Fund>, days: List<Int>) -> List<Fund> {
+  return collect(fs, fn(f) => only(f, days));
+}
+
+def only(f: Fund, days: List<Int>) -> Fund {
+  var g = Fund(f.name, [], [], [], [], [], []);
+  for d in days {
+    let i = week.before(f.day, d + 1);
+    g.day.append(d);
+    g.open.append(f.open[i]);
+    g.high.append(f.high[i]);
+    g.low.append(f.low[i]);
+    g.close.append(f.close[i]);
+    g.vol.append(f.vol[i]);
+  }
+  return g;
+}
+
+def shared(a: Fund, b: Fund) -> List<Int> {
+  var in_b: Map<Int, Bool> = map();
+  for d in b.day {
+    in_b[d] = true;
+  }
+  return keep(a.day, fn(d) => has(in_b, d));
+}
+
+def week_ends(day: List<Int>, i: Int) -> Bool {
+  return i + 1 < len(day) && week.week_of(day[i + 1]) != week.week_of(day[i]);
+}
+
+// ---- one trade: bought at session i's close; the stop's worst case inside a session is its high first, then its low
+def next_after(j: Int, at_close: Bool) -> Int {
+  if (at_close) {
+    return j;
+  }
+  // stopped inside the session: nothing is bought at its close
+  return j + 1;
+}
+
+def held(f: Fund, i: Int, out_at_close: Fn(Int) -> Bool) -> Option<Trade> {
+  let under = 1.0 - STOP * f.vol[i];
+  var top = f.close[i];
+  for j in i + 1 .. len(f.day) - 1 {
+    var sold = 0.0;
+    if (f.open[j] <= top * under) {
+      sold = f.open[j];
+    } else if (f.low[j] <= max(top, f.high[j]) * under) {
+      sold = max(top, f.high[j]) * under;
+    } else if (week_ends(f.day, j) || out_at_close(j)) {
+      sold = f.close[j];
+    }
+    if (sold > 0.0) {
+      return Some(Trade(0, i, j, sold / f.close[i] - 1.0 - COSTS - FINANCING * float(f.day[j] - f.day[i]) / 365.0, next_after(j, sold == f.close[j])));
+    }
+    top = max(top, f.high[j]);
+  }
+  return None;
+}
+
+def weak(f: Fund, i: Int) -> Bool {
+  return f.high[i] > f.low[i] && (f.close[i] - f.low[i]) / (f.high[i] - f.low[i]) < 0.1;
+}
+
+// The rule as it runs on the first fund; with `beside`, the second fund bought by the same rule at a close the first gives no buy and nothing is held.
+def by_rule(fs: List<Fund>, beside: Bool) -> List<Trade> {
+  var out: List<Trade> = [];
+  var i = 20;
+  let day = fs[0].day;
+  while (i + 2 < len(day)) {
+    var k = 0 - 1;
+    if (!week_ends(day, i)) {
+      if (weak(fs[0], i)) {
+        k = 0;
+      } else if (beside && weak(fs[1], i)) {
+        k = 1;
+      }
+    }
+    if (k < 0) {
+      i += 1;
+      continue;
+    }
+    let f = fs[k];
+    match (held(f, i, fn(j) => f.close[j] > f.high[j - 1])) {
+      None => {
+        break;
+      }
+      Some(t) => {
+        out.append(Trade(k, t.from, t.to, t.made, t.next));
+        i = t.next;
+      }
+    }
+  }
+  return out;
+}
+
+// ---- the forecast
+const HISTORY: Int = 250;
+
+// What is known at session i's close, eight numbers.
+def known(f: Fund, i: Int) -> List<Float> {
+  let v = max(f.vol[i], 0.001);
+  var place = 0.0;
+  if (f.high[i] > f.low[i]) {
+    place = 2.0 * (f.close[i] - f.low[i]) / (f.high[i] - f.low[i]) - 1.0;
+  }
+  var least = f.low[i];
+  for k in i - 9 .. i + 1 {
+    least = min(least, f.low[k]);
+  }
+  let usual = money.mean(slice(f.close, i - 199, i + 1));
+  var last_night = 0.0;
+  if (week_ends(f.day, i + 1)) {
+    last_night = 1.0;
+  }
+  return [place, log(f.close[i] / f.close[i - 1]) / v, log(f.close[i] / f.close[i - 2]) / (v * sqrt(2.0)), log(f.close[i] / f.close[i - 5]) / (v * sqrt(5.0)), log(f.close[i] / least) / (v * sqrt(10.0)), log(f.close[i] / usual) / (v * sqrt(200.0)), log(v / max(swing(f.close, i, HISTORY), 0.001)), last_night];
+}
+
+struct Row {
+  day: Int,
+  x: List<Float>,
+  y: Float,
+}
+
+// What followed, in usual moves; no night over a weekend.
+def rows_of(f: Fund) -> List<Row> {
+  let at = keep(par_collect_range(0, len(f.day) - 2, fn(i) => i), fn(i) => i >= HISTORY && !week_ends(f.day, i));
+  return par_collect(at, fn(i) => Row(f.day[i + 1], known(f, i), min(5.0, max(0.0 - 5.0, log(f.close[i + 1] / f.close[i]) / max(f.vol[i], 0.001)))));
+}
+
+struct Model {
+  mean: List<Float>,
+  spread: List<Float>,
+  usual: Float,
+  weight: List<Float>,
+}
+
+def solve(m: List<List<Float>>, b: List<Float>) -> List<Float> {
+  var a = m;
+  var y = b;
+  let n = len(b);
+  for i in 0 .. n {
+    // the penalty on the diagonal keeps every pivot over 0
+    for r in i + 1 .. n {
+      let q = a[r][i] / a[i][i];
+      for c in i .. n {
+        a[r][c] -= q * a[i][c];
+      }
+      y[r] -= q * y[i];
+    }
+  }
+  var x = collect(b, fn(z) => 0.0);
+  for k in 0 .. n {
+    let i = n - 1 - k;
+    var s = y[i];
+    for c in i + 1 .. n {
+      s -= a[i][c] * x[c];
+    }
+    x[i] = s / a[i][i];
+  }
+  return x;
+}
+
+def fitted(rows: List<Row>) -> Model {
+  let n = float(len(rows));
+  let k = len(rows[0].x);
+  var mean = collect(rows[0].x, fn(z) => 0.0);
+  var square = mean;
+  var usual = 0.0;
+  for r in rows {
+    usual += r.y / n;
+    for i in 0 .. k {
+      mean[i] += r.x[i] / n;
+      square[i] += r.x[i] * r.x[i] / n;
+    }
+  }
+  var spread = mean;
+  for i in 0 .. k {
+    spread[i] = max(sqrt(max(square[i] - mean[i] * mean[i], 0.0)), 0.000001);
+  }
+  var a: List<List<Float>> = [];
+  var b = collect(mean, fn(z) => 0.0);
+  for i in 0 .. k {
+    a.append(collect(mean, fn(z) => 0.0));
+    a[i][i] = 0.01 * n;
+  }
+  for r in rows {
+    var z = r.x;
+    for i in 0 .. k {
+      z[i] = (r.x[i] - mean[i]) / spread[i];
+    }
+    for i in 0 .. k {
+      b[i] += z[i] * (r.y - usual);
+      for j in 0 .. k {
+        a[i][j] += z[i] * z[j];
+      }
+    }
+  }
+  return Model(mean, spread, usual, solve(a, b));
+}
+
+def forecast(m: Model, x: List<Float>) -> Float {
+  var s = m.usual;
+  for i in 0 .. len(x) {
+    s += m.weight[i] * (x[i] - m.mean[i]) / m.spread[i];
+  }
+  return s;
+}
+
+struct Learnt {
+  trades: List<Trade>,
+  last: Model,
+}
+
+// Each January learnt on every fund's sessions before it, then a year of the first two funds: the higher forecast in per cent that pays its costs.
+def by_forecast(all: List<Fund>, fs: List<Fund>, from_year: Int) -> Learnt {
+  var rows: List<Row> = [];
+  for f in all {
+    rows = concat(rows, rows_of(f));
+  }
+  let day = fs[0].day;
+  let last_year = year_of(day[len(day) - 1]);
+  var models: List<Model> = [];
+  for y in from_year .. last_year + 1 {
+    let cut = days_from_date(y, 1, 1);
+    models.append(fitted(keep(rows, fn(r) => r.day < cut)));
+  }
+  let night = FINANCING / 365.0;
+  var see: List<List<Float>> = [];
+  for f in fs {
+    see.append(par_collect_range(0, len(day), fn(i) => seen(f, i, models, from_year)));
+  }
+  var out: List<Trade> = [];
+  var i = HISTORY;
+  while (i + 2 < len(day)) {
+    var k = 0 - 1;
+    var best = COSTS + night;
+    if (year_of(day[i]) >= from_year && !week_ends(day, i)) {
+      for f in 0 .. len(fs) {
+        if (see[f][i] > best) {
+          best = see[f][i];
+          k = f;
+        }
+      }
+    }
+    if (k < 0) {
+      i += 1;
+      continue;
+    }
+    let mine = see[k];
+    match (held(fs[k], i, fn(j) => mine[j] <= night)) {
+      None => {
+        break;
+      }
+      Some(t) => {
+        out.append(Trade(k, t.from, t.to, t.made, t.next));
+        i = t.next;
+      }
+    }
+  }
+  return Learnt(out, models[len(models) - 1]);
+}
+
+def seen(f: Fund, i: Int, models: List<Model>, from_year: Int) -> Float {
+  let y = year_of(f.day[i]) - from_year;
+  if (y < 0 || i < HISTORY || i + 2 >= len(f.day)) {
+    return 0.0;
+  }
+  return f.vol[i] * forecast(models[y], known(f, i));
+}
+
+def year_of(day: Int) -> Int {
+  return unwrap_or(parse_int(slice(week.iso_day(day), 0, 4)), 0);
+}
+
+// ---- what it made
+struct Made {
+  trades: Int,
+  each: Float,
+  t: Float,
+  a_year: Float,
+  worst: Float,
+}
+
+def made(ts: List<Trade>, day: List<Int>, from: Int, to: Int) -> Made {
+  let mine = keep(ts, fn(t) => year_of(day[t.from]) >= from && year_of(day[t.from]) < to);
+  if (len(mine) == 0) {
+    return Made(0, 0.0, 0.0, 0.0, 0.0);
+  }
+  var weeks: List<Float> = [];
+  var of = 0;
+  var worth = 1.0;
+  var top = 1.0;
+  var worst = 0.0;
+  for t in mine {
+    let w = week.week_of(day[t.from]);
+    if (w != of) {
+      weeks.append(0.0);
+      of = w;
+    }
+    weeks[len(weeks) - 1] += t.made;
+    worth *= 1.0 + SIZE * t.made;
+    top = max(top, worth);
+    worst = min(worst, worth / top - 1.0);
+  }
+  return Made(len(mine), money.mean(collect(mine, fn(t) => t.made)), money.t_of(weeks), exp(log(worth) / float(to - from)) - 1.0, worst);
+}
+
+def percent(x: Float, places: Int) -> String {
+  let s = fixed(100.0 * x, places) + "%";
+  if (x >= 0.0) {
+    return "+" + s;
+  }
+  return s;
+}
+
+def say(name: String, ts: List<Trade>, day: List<Int>, parts: List<Int>) {
+  for p in 0 .. len(parts) - 1 {
+    let m = made(ts, day, parts[p], parts[p + 1]);
+    print("  " + pad_right(name, 34, " "), str(parts[p]) + "-" + str(parts[p + 1] - 1) + ":", pad_left(str(m.trades), 4, " "), "trades of", percent(m.each, 2), "(t " + fixed(m.t, 1) + "); the account", percent(m.a_year, 1), "a year, worst fall", percent(m.worst, 1));
+  }
+}
+
+def study(eod: String) -> Result<Unit, String> with io {
+  var all: List<Fund> = [];
+  for n in NAMES {
+    all.append(try read_fund(eod, n));
+  }
+  all = collect(mended(all), fn(f) => with_vol(f));
+  let fs = together([all[0], all[1]], shared(all[0], all[1]));
+  let day = fs[0].day;
+  let eras: List<Int> = [1999, 2008, 2017, 2027];
+  let now = by_rule([all[0]], false);
+  print("the Nasdaq-100 and the S&P 500,", week.iso_day(day[0]), "to", week.iso_day(day[len(day) - 1]));
+  say("as it runs, the fund's own days", now, all[0].day, eras);
+  let alone = by_rule(fs, false);
+  let both = by_rule(fs, true);
+  say("as it runs", alone, day, [1999, 2017, 2027]);
+  say("and the S&P when it is silent", both, day, [1999, 2017, 2027]);
+  say("  of these the S&P's", keep(both, fn(t) => t.fund == 1), day, eras);
+  say("  of these the S&P's", keep(both, fn(t) => t.fund == 1), day, [1999, 2027]);
+  let l = by_forecast(all, fs, 2003);
+  say("one forecast", l.trades, day, [2003, 2015, 2027]);
+  say("as it runs, the same years", alone, day, [2003, 2015, 2027]);
+  print("  the forecast's weights:", join(collect(l.last.weight, fn(w) => fixed(w, 3)), " "), "usual", fixed(l.last.usual, 3));
+  return Ok();
+}
+
+// ---- made-up days
+def noise(k: Int) -> Float {
+  let x = sin(float(k) * 12.9898 + 78.233) * 43758.5453;
+  return 2.0 * (x - floor(x)) - 1.0;
+}
+
+// 2,500 weekdays that swing 1%; after a close near the low the next session gains `back`.
+def made_up(seed: Int, back: Float) -> Fund {
+  var f = Fund("made up", [], [], [], [], [], []);
+  var close = 100.0;
+  var place = 0.5;
+  for i in 0 .. 2500 {
+    let open = close;
+    var move = 0.01 * noise(seed + 3 * i);
+    if (place < 0.1) {
+      move += back;
+    }
+    close = open * exp(move);
+    f.day.append(12002 + i / 5 * 7 + i % 5);
+    f.open.append(open);
+    f.high.append(max(open, close) * (1.0 + 0.002 * abs(noise(seed + 3 * i + 1))));
+    f.low.append(min(open, close) * (1.0 - 0.002 * abs(noise(seed + 3 * i + 2))));
+    f.close.append(close);
+    place = (close - f.low[i]) / (f.high[i] - f.low[i]);
+  }
+  return with_vol(f);
+}
+
+def checks() -> Result<Unit, String> {
+  assert(solve([[2.0, 1.0], [1.0, 3.0]], [5.0, 10.0]) == [1.0, 3.0], "two equations");
+  assert(median([3.0, 1.0, 2.0]) == 2.0 && median([1.0, 2.0, 4.0, 9.0]) == 3.0, "the middle one");
+  assert(week.week_of(12002) == week.week_of(12006) && week.week_of(12006) != week.week_of(12009), "the made-up weeks are Monday to Friday");
+  var gain: List<Float> = [];
+  for back in [0.0, 0.006] {
+    let a = made_up(1, back);
+    let b = made_up(70001, back);
+    let from = year_of(a.day[0]) + 3;
+    let to = year_of(a.day[len(a.day) - 1]) + 1;
+    let rule = made(by_rule([a, b], true), a.day, from, to);
+    let seen_ = made(by_forecast([a, b], [a, b], from).trades, a.day, from, to);
+    for t in by_rule([a, b], true) {
+      assert(week.week_of(a.day[t.from]) == week.week_of(a.day[t.to]) && t.to > t.from, "sold in the week it is bought");
+    }
+    gain.append(rule.t);
+    gain.append(seen_.t);
+  }
+  assert(gain[0] < 2.0 && gain[1] < 2.0, "nothing planted, nothing made: " + fixed(gain[0], 1) + ", " + fixed(gain[1], 1));
+  assert(gain[2] > 3.0 && gain[3] > 3.0, "what is planted is found: " + fixed(gain[2], 1) + ", " + fixed(gain[3], 1));
+  print("the index study: OK");
+  return Ok();
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) == 1 && args[0] == "check") {
+    return checks();
+  }
+  if (len(args) == 1) {
+    return study(args[0]);
+  }
+  return Err("study EOD | check");
+}

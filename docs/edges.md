@@ -206,6 +206,23 @@ five are a sentence, and the forecast is what followed the same sentence before,
 It fails. In shares it reads something, about +0.13% a week in both halves, which is what a round trip costs. It can learn (a planted pattern of two words is found, none where none is): turning
 the numbers into words adds nothing to them, and throws some away. Words help where something new is said, which is the next section.
 
+## The bars' own grammar
+
+That test was told what a sentence is, and read closes and volumes alone. `bars/grammar.synaptic` reads the whole bar, daily and 5-minute, and finds the phrases itself. A bar's open, high, low, close and volume make one word of 180: a gap
+before it, how far it moved, where in its range it closed, a wide range, a heavy volume, all against the 20 like bars before it. Two neighbours that take fewer bits said as one become a new word, again and again, up to 8 bars. The
+grammar and what followed each phrase are learnt in the first half of the sessions, and judged in the second. Written down before a result was seen (31 December 2026); to pass: t 2.5 by week after costs, and over 0 in both parts of the second half.
+
+| Feed | words | phrases found (in shuffled bars) | the best forecasts, before costs | after costs | |
+|---|---|---|---|---|---|
+| daily bars, 618 US shares since 2017: bought at the next open, sold at the week's end | 1.45 million | 1 (0) | +0.012% a trade over like shares (t 0.1) | -0.108% (t -2.4) | fails |
+| their 5-minute bars as half hours since August 2023: bought 5 minutes later, sold at the close | 5.18 million | 144 (0) | +0.004% (t 0.3) | no forecast was over the cost of 0.12% | fails |
+| 5-minute bars of IBKR's 8 index CFDs as half hours since October 2023, day and night: sold 2 hours later | 0.25 million | 3 (0) | +0.004% (t 1.2) | -0.072%, 27 trades (t -1.4) | fails |
+
+- **Days hold next to no grammar:** one phrase in 727,000 days. Half hours hold some, busy bars that follow busy ones first of all ("falls hard, closing low, wide, heavy", twice running), but it saves 0.6% of the bits, and it speaks of how much prices move more than of where they go: the order of what
+  followed the phrases in the first half is not the order in the second (0.10 for days, 0.02 for half hours, 0.24 for the indices, where 1 is the same and 0 none).
+- **The program can learn:** a phrase planted in made-up bars is found, and what it pays with it; shuffled bars give none.
+- Its first run counted a pair's saving by a formula that was too kind and made 294 phrases of the days (283 when shuffled). Counted exactly, as was written down, it is 1. The result was the same: -0.124% a trade then.
+
 ## The news, asked: nothing
 
 `news/` asks what companies and analysts say, in Synaptic from end to end: IBKR's headlines (svr-net/eod `news/US`) are read by
@@ -336,6 +353,26 @@ t 2 and over 0 in both halves, in the form it runs in and learnt again each year
 - **The rule is as it was.** Learnt on all 27 years it still buys the lowest 10%, each year since 2013.
 - The old files hold misprints (the Dow fund at 100,000 one day) and the small companies' fund its split of 2005 as a fall of half. Mended by one rule for all five, fixed before its result: a day's high or low over 5% beyond its open and
   close, and over 3 times as far as the five funds' median that day, is put back to them. Unmended, the Nasdaq says the same (t 2.4 and 1.7).
+
+## More from the index trade, and two month-end effects
+
+Five rules, each written down before its result (31 December 2026), all in Synaptic: `index/study.synaptic` on IBKR's long histories, `index/months.synaptic` on the S&P 500 and the Treasury's yields since 1975.
+
+- **The S&P 500 when the Nasdaq is silent,** by the same rule: 176 more trades since 1999 made +0.05% each (t 0.3), and -0.42% in 2008-2016. Fails. It adds trades, not profit.
+- **A forecast in place of the threshold,** learnt again each January from eight facts of the close on five US funds: over twice the trades at +0.18% each after costs (t 1.8 in 2003-2014, 1.9 in 2015-2026) and a worst fall of 13 to 15%. The rule as it runs
+  made +0.50% and +0.46% (t 3.3, 3.1) with 5 to 7% in the same years. Fails. The rule stays.
+- **Funds that must rebalance** ([Harvey, Mazzoleni and Melone](https://www.nber.org/papers/w33554)): when shares have outrun bonds in a month, 60/40 funds sell shares in its last days. As they trade it, it made 7.7% a year before costs in their years
+  (t 3.1 beyond the market's own). As this account could, in the S&P alone, bought only and flat over weekends, it made 1.1% a year of the account beyond the market to March 2023 (t 2.5, the bar was 3) and nothing since. Fails.
+- **Treasuries over a month's last three sessions** ([Hartley and Schwarz](https://rodneywhitecenter.wharton.upenn.edu/wp-content/uploads/2019/12/17-19.Schwarz.pdf)), over the bill:
+
+| | 1990-2018, their years | 2019-2026 | after a London fund's 0.15% |
+|---|---|---|---|
+| 20 years | +0.33% a month (t 5.4) | +0.17% (t 1.5) | +0.02% |
+| 10 years | +0.21% (t 5.0) | +0.18% (t 2.5) | +0.03% |
+
+  The 20-year was the one judged: fails. The 10-year is still there before costs, but a London fund's costs take it.
+- **The 10-year by a cheaper way,** a New York fund (IEF, 7 to 10 years) as a CFD, at IBKR's own closes: +0.17% a month before costs in 2019-2026, as the yields say, and +0.12% after them (96 months, t 1.7; the bar was 2). It is fading: +0.20% to 2022,
+  +0.04% since. IBKR's prices of it begin in August 2017, so the years before 2019 could not be judged. Fails. Shorter and longer Treasuries beside it (SHY, IEI, TLT) do no better: t -0.4, 1.8 and 0.9.
 
 ## What the numbers leave out
 
