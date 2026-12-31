@@ -8,8 +8,9 @@ root=$(cd "$(dirname "$0")/.." && pwd); eod=$1 intraday=$2 out=$3
 [ -n "$out" ] && [ -x "$SYNAPTIC/synaptic" ] || { sed -n '2,3p' "$0"; exit 2; }
 mkdir -p "$out/briefing/news/US"
 for p in read replay comment quiet; do "$SYNAPTIC/synaptic" build "$root/news/$p.synaptic" --runtime "$SYNAPTIC" -o "$out/$p" & done; wait
-first() { cat "$eod"/news/US/*.csv | awk -F, -v of="$1" '$2 ~ of { print substr($1, 1, 10) }' | sort | head -1; }
-from=$(first '^BRFUPDN$') wires=$(first '^DJ-')
+# A source begins on the first day it has this many lines: a stray one can stand a year before the rest.
+first() { cat "$eod"/news/US/*.csv | awk -F, -v of="$1" -v least="$2" '$2 ~ of && ++n[substr($1, 1, 10)] == least { print substr($1, 1, 10) }' | sort | head -1; }
+from=$(first '^BRFUPDN$' 1) wires=$(first '^DJ-' 100)
 gzip -dc "$eod/research/us-announcements.csv.gz" > "$out/filings.csv"
 for f in "$eod"/news/US/*.csv; do awk -F, -v from="$from" '$2 ~ /^BRF/ && $1 >= from' "$f" > "$out/briefing/news/US/${f##*/}"; done
 "$out/read" "$eod" "$SYNAPTIC/grammar" "$out" &
