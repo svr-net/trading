@@ -356,7 +356,7 @@ t 2 and over 0 in both halves, in the form it runs in and learnt again each year
 
 ## More from the index trade, and two month-end effects
 
-Four rules, each written down before its result (31 December 2026), all in Synaptic: `index/study.synaptic` on IBKR's long histories, `index/months.synaptic` on the S&P 500 and the Treasury's yields since 1975.
+Five rules, each written down before its result (31 December 2026), all in Synaptic: `index/study.synaptic` on IBKR's long histories, `index/months.synaptic` on the S&P 500 and the Treasury's yields since 1975.
 
 - **The S&P 500 when the Nasdaq is silent,** by the same rule: 176 more trades since 1999 made +0.05% each (t 0.3), and -0.42% in 2008-2016. Fails. It adds trades, not profit.
 - **A forecast in place of the threshold,** learnt again each January from eight facts of the close on five US funds: over twice the trades at +0.18% each after costs (t 1.8 in 2003-2014, 1.9 in 2015-2026) and a worst fall of 13 to 15%. The rule as it runs
@@ -371,6 +371,8 @@ Four rules, each written down before its result (31 December 2026), all in Synap
 | 10 years | +0.21% (t 5.0) | +0.18% (t 2.5) | +0.03% |
 
   The 20-year was the one judged: fails. The 10-year is still there before costs, but a London fund's costs take it.
+- **The 10-year by a cheaper way,** a New York fund (IEF, 7 to 10 years) as a CFD, at IBKR's own closes: +0.17% a month before costs in 2019-2026, as the yields say, and +0.12% after them (96 months, t 1.7; the bar was 2). It is fading: +0.20% to 2022,
+  +0.04% since. IBKR's prices of it begin in August 2017, so the years before 2019 could not be judged. Fails. Shorter and longer Treasuries beside it (SHY, IEI, TLT) do no better: t -0.4, 1.8 and 0.9.
 
 ## What the numbers leave out
 

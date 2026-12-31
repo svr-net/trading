@@ -113,6 +113,17 @@ struct Place {
   from_start: Int,
 }
 
+// A month is over once no weekday of it is left after the last session known.
+def month_over(day: Int) -> Bool {
+  let weekday = (day + 3) % 7;
+  // Monday is 0
+  var next = day + 1;
+  if (weekday >= 4) {
+    next = day + 7 - weekday;
+  }
+  return month_of(next) != month_of(day);
+}
+
 def places(day: List<Int>) -> List<Place> {
   let m = par_collect(day, fn(d) => month_of(d));
   var out = collect(day, fn(d) => Place(0, 0));
@@ -125,7 +136,7 @@ def places(day: List<Int>) -> List<Place> {
     out[i].from_start = n;
   }
   n = 0;
-  var over = false;
+  var over = len(day) > 0 && month_over(day[len(day) - 1]);
   for k in 0 .. len(day) {
     let i = len(day) - 1 - k;
     if (i + 1 < len(day) && m[i] != m[i + 1]) {
@@ -334,7 +345,7 @@ def funds(yields: String, named: List<String>) -> Result<Unit, String> with io {
       let before = collect(ms, fn(m) => m.over_bill);
       let after = collect(ms, fn(m) => m.after);
       if (len(ms) > 3) {
-        print("  " + pad_right(p[0], 5, " "), era[0], "to", era[1] + ":", str(len(ms)), "months,", percent(money.mean(before), 2), "before costs (t " + fixed(money.t_of(before), 1) + "),", percent(money.mean(after), 2), "after (t " + fixed(money.t_of(after), 1) + "), worst", percent(min_of(after), 1));
+        print("  " + pad_right(p[0], 5, " "), era[0], "to", era[1] + ":", str(len(ms)), "months,", percent(money.mean(before), 2), "before costs (t " + fixed(money.t_of(before), 2) + "),", percent(money.mean(after), 2), "after (t " + fixed(money.t_of(after), 2) + "), worst", percent(min_of(after), 1));
       }
     }
   }
@@ -430,6 +441,7 @@ def checks() -> Result<Unit, String> {
       assert(abs(l.alpha_t) < 2.5, "nothing planted: " + fixed(l.alpha_t, 1));
     }
   }
+  assert(month_over(week.day_of("2026-12-31")) && month_over(week.day_of("2026-10-30")) && !month_over(week.day_of("2026-12-30")) && !month_over(week.day_of("2027-01-22")), "a month with no weekday left is over");
   var prices: Map<Int, Float> = map();
   var bill: Map<Int, Float> = map();
   for i in 0 .. 60 {
@@ -438,7 +450,8 @@ def checks() -> Result<Unit, String> {
     bill[day] = 3.65;
   }
   let ms = fund_months(prices, bill, 3, 0, 99999);
-  assert(len(ms) == 2 && ms[0].over_bill < exp(0.003) - 1.0 - 0.00029 && ms[0].over_bill > exp(0.003) - 1.0 - 0.00051, "a fund's month: three sessions, less the bill for the days between");
+  assert(len(ms) == 3, "the months of 11 November 2002 to 31 January 2003, the last one over too");
+  assert(ms[0].over_bill < exp(0.003) - 1.0 - 0.00029 && ms[0].over_bill > exp(0.003) - 1.0 - 0.00051, "a fund's month: three sessions, less the bill for the days between");
   assert(ms[0].after < ms[0].over_bill - CFD_COSTS && ms[0].after > ms[0].over_bill - CFD_COSTS - 0.0004, "less a CFD's costs");
   print("the month's end: OK");
   return Ok();
