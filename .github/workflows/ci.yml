@@ -80,8 +80,8 @@ jobs:
           for r in week fund; do for p in check replay; do ~/synaptic/synaptic build "$r/$p.synaptic" --runtime ~/synaptic -o "$r.$p"; done; ./$r.check; done
       - name: The news
         run: |
-          for p in read check replay comment; do ~/synaptic/synaptic build "news/$p.synaptic" --runtime ~/synaptic -o "news.$p"; done
-          ./news.check && ./news.comment check && ./news.read check ~/synaptic/grammar
+          for p in read check replay comment quiet; do ~/synaptic/synaptic build "news/$p.synaptic" --runtime ~/synaptic -o "news.$p"; done
+          ./news.check && ./news.comment check && ./news.quiet check && ./news.read check ~/synaptic/grammar
 
   e2e:
     runs-on: ubuntu-24.04

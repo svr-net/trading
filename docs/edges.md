@@ -213,11 +213,14 @@ the numbers into words adds nothing to them, and throws some away. Words help wh
 consensus; what is denied or only possible counts for nothing); bought 5 or 30 minutes later, sold at the week's last close, against shares that swing as much. All four rules were written down before a headline was in:
 
 1. good news bought, as above;
-2. a fall of over 2.5 usual weeks with **no** headline at all, bought back. The same fall without a results filing made +0.18% a trade in 2022-2026, too little for its costs; a real "nobody said anything" may be sharper;
+2. a fall of over 2.5 usual weeks with **no** headline and no filing at all, bought back (`news/quiet.synaptic`), at the close it is seen at, 20 a week at most. The same fall without a results filing made +0.18% a trade in 2022-2026, too little for its costs; a real "nobody said anything" may be sharper;
 3. a price target raised by 10% or more, bought as in 1. the reader says that an analyst firm spoke, a small rule takes the figures; the old target is the one the headline gives, or the same firm's last on the share. Smaller
    raises and cuts stand beside it: do bigger changes move a share more?
 4. a comment on every share, every week (`news/comment.synaptic`): "MU fell hard against shares like it on heavy trading, near its low of the year; nobody said why." The forecast is what followed the same comment
    before. The comments are written by rule, from what was known then: whoever comments on the past by hand knows how it went on.
+
+The sources begin at different times: Briefing.com's analyst lines in January 2025, Dow Jones' wires in July 2026. "Nobody" means less before the wires, so rule 2 is shown before and since them, and the comments
+learn from Briefing's headlines alone, with all of them beside it. Settled before a price after any headline was looked at.
 
 To pass: t 3 over like shares in the first half of the headlines' time, and over the costs in the second. A rehearsal on real prices with 20,000 made-up headlines at random times read 13,286 of 13,294
 as they were meant (the other eight are repeats left out), and lost what the costs are (-0.11% to -0.24% a trade over like shares), as it should: the test does not flatter.

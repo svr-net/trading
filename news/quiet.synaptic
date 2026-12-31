@@ -1,0 +1,281 @@
+// A US share that fell hard while nobody said anything of it: does it come back? Bought at the close it is seen at (not a week's last), sold
+// at the week's last. Beside it, not traded: the same falls with a headline, with bad news, with a filing alone.
+//   quiet check                                  a gain planted after the quiet falls is found, and none where none is
+//   quiet judge EOD SAID FILINGS FROM WIRES      SAID: said.csv (read.synaptic); FILINGS: eod's research/us-announcements.csv, unpacked;
+//                                                FROM: the first day with analysts' lines; WIRES: the first with the news wires
+import "judge.synaptic";
+import "../week/weeks.synaptic" as week;
+import "../week/rules.synaptic" as money;
+import "std:list";
+import "std:text";
+import "std:files";
+
+system {
+  threads: 4,
+}
+
+const HARD: Float = -2.5;
+const PLACES: Int = 20;
+const QUIET: String = "nobody said anything";
+
+// What was said of a share, by the day at whose close it was known.
+struct Heard {
+  days: List<Int>,
+  books: List<String>,
+}
+
+struct Fall {
+  share: Int,
+  hard: Float,
+  book: String,
+  made: Float,
+  own: Float,
+}
+
+// After 16:00 in New York: the day after.
+def known(unix: Int) -> Int {
+  let c = clock_of(unix);
+  if (c.minute > 960) {
+    return c.day + 1;
+  }
+  return c.day;
+}
+
+def by_share(es: List<Event>, shares: Int) -> List<Heard> {
+  var out: List<Heard> = collect(range(0, shares), fn(i) => Heard([], []));
+  for e in es {
+    out[e.share].days.append(known(e.unix));
+    out[e.share].books.append(e.book);
+  }
+  return out;
+}
+
+// The book of a fall, from what was known after the close of `since` up to the close of `day`.
+def book_of_fall(h: Heard, since: Int, day: Int) -> String {
+  var filed = false;
+  var said_ = false;
+  for i in week.before(h.days, since + 1) + 1 .. len(h.days) {
+    if (h.days[i] > day) {
+      break;
+    }
+    if (h.books[i] == "bad") {
+      return "bad news";
+    }
+    if (h.books[i] == "filed") {
+      filed = true;
+    } else {
+      said_ = true;
+    }
+  }
+  if (said_) {
+    return "a headline, not bad";
+  }
+  if (filed) {
+    return "a filing alone";
+  }
+  return QUIET;
+}
+
+// ticker,cik,form,accepted,items,period: the 8-Ks of the shares, and which shares have any filing there
+def filings(body: String, ids: Map<String, Int>, inout has_any: Map<Int, Bool>) -> List<Event> {
+  var out: List<Event> = [];
+  for l in lines(body) {
+    let f = split(l, ",");
+    if (len(f) < 4 || !has(ids, f[0])) {
+      continue;
+    }
+    has_any[ids[f[0]]] = true;
+    if (starts_with(f[2], "8-K")) {
+      match (unix_of(f[3])) {
+        Some(at) => {
+          out.append(Event(at, ids[f[0]], "filed", ""));
+        }
+        None => {
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// What a share made from the close of `day` to the close of `last` (None: not traded on both).
+def close_to_close(s: week.Share, day: Int, last: Int) -> Option<Float> {
+  let a = week.before(s.day, day + 1);
+  let b = week.before(s.day, last + 1);
+  if (a < 0 || s.day[a] != day || s.day[b] != last) {
+    return None;
+  }
+  return Some(exp(s.level[b] - s.level[a]) - 1.0);
+}
+
+// The hard falls seen at the close of `day`, the hardest first; `next` is the session after it.
+def falls_at(shares: List<week.Share>, heard: List<Heard>, there: Map<Int, Bool>, day: Int, next: Int, last: Int, from: Int, m: money.Market) -> List<Fall> {
+  let looks = par_collect_range(0, len(shares), fn(k) => week.look(shares[k], next));
+  let moves = par_collect_range(0, len(shares), fn(k) => close_to_close(shares[k], day, last));
+  var ids: List<Int> = [];
+  var ls: List<money.Look> = [];
+  for k in 0 .. len(shares) {
+    match (looks[k]) {
+      Some(l) if money.tradeable(l, m) && is_some(moves[k]) => {
+        ids.append(k);
+        ls.append(l);
+      }
+      _ => {
+      }
+    }
+  }
+  let made = collect(ids, fn(k) => unwrap_or(moves[k], 0.0));
+  var out: List<Fall> = [];
+  for q in 0 .. len(ids) {
+    let l = ls[q];
+    // left behind by its like is no fall
+    if (l.week > 0.0) {
+      continue;
+    }
+    let like = keep(range(0, len(ids)), fn(o) => abs(log(ls[o].vol / l.vol)) < 0.15);
+    let hard = (l.week - money.mean(collect(like, fn(o) => ls[o].week))) / (l.vol * sqrt(5.0));
+    let s = shares[ids[q]];
+    let since = s.day[week.before(s.day, day + 1) - 5];
+    if (hard < HARD && since >= from && has(there, ids[q])) {
+      out.append(Fall(ids[q], hard, book_of_fall(heard[ids[q]], since, day), made[q], made[q] - money.mean(collect(like, fn(o) => made[o]))));
+    }
+  }
+  return sorted_by(out, fn(a, b) => a.hard < b.hard);
+}
+
+def falls(shares: List<week.Share>, heard: List<Heard>, there: Map<Int, Bool>, spread: Map<String, Float>, from: Int, wires: Int, m: money.Market) -> List<Done> {
+  let days = week.sessions(shares);
+  var out: List<Done> = [];
+  var held: Map<String, Bool> = map();
+  var places: Map<Int, Int> = map();
+  for i in week.before(days, from) + 1 .. len(days) {
+    let end = week_end(days, i);
+    // seen at a week's last close, or a week not over yet
+    if (end == i || end + 1 >= len(days) && (days[end] + 3) % 7 < 3) {
+      continue;
+    }
+    let w = week.week_of(days[i]);
+    if (!has(places, w)) {
+      places[w] = 0;
+    }
+    for f in falls_at(shares, heard, there, days[i], days[i + 1], days[end], from, m) {
+      let key = str(f.share) + " " + str(w) + f.book;
+      if (has(held, key) || f.book == QUIET && places[w] >= PLACES) {
+        continue;
+      }
+      held[key] = true;
+      if (f.book == QUIET) {
+        places[w] += 1;
+      }
+      var cost = money.round_trip(m);
+      if (has(spread, shares[f.share].name)) {
+        cost += spread[shares[f.share].name];
+      }
+      var why = "before the news wires";
+      if (days[i] >= wires) {
+        why = "since the news wires";
+      }
+      out.append(Done(days[i], f.book, why, f.made - cost, f.own - cost, false));
+    }
+  }
+  return out;
+}
+
+// ---- can it find it
+def noise(k: Int) -> Float {
+  let x = sin(float(k) * 12.9898 + 78.233) * 43758.5453;
+  return 2.0 * (x - floor(x)) - 1.0;
+}
+
+// 80 made-up shares over four years. In a week of ten one falls hard on a Tuesday; half the time it is said why. Where it is not, `back` a day after.
+def planted(back: Float) -> List<Done> {
+  let start = week.day_of("2021-01-04");
+  let days = keep(range(start, start + 1460), fn(d) => (d + 3) % 7 < 5);
+  var shares: List<week.Share> = [];
+  var es: List<Event> = [];
+  var there: Map<Int, Bool> = map();
+  for k in 0 .. 80 {
+    there[k] = true;
+    var s = week.Share("S" + str(k), [], [], [], [], []);
+    var level = 4.0;
+    for d in days {
+      let w = week.week_of(d);
+      let falling = noise(k * 101 + w * 53) > 0.8;
+      let told = noise(k * 31 + w * 17) > 0.0;
+      s.opened.append(level);
+      level += 0.02 * noise(k * 7919 + d * 13);
+      if (falling && (d + 3) % 7 == 1) {
+        level -= 0.12;
+        if (told) {
+          es.append(Event(d * 86400 + 50400, k, "other", ""));
+        }
+      }
+      if (falling && !told && (d + 3) % 7 > 1) {
+        level += back;
+      }
+      s.day.append(d);
+      s.level.append(level);
+      s.close.append(exp(level));
+      s.traded.append(100000000.0);
+    }
+    shares.append(s);
+  }
+  let heard = by_share(sorted_by(es, fn(a, b) => a.unix < b.unix), 80);
+  return falls(shares, heard, there, map(), start + 400, start + 900, week.markets()[0]);
+}
+
+def check() -> Result<Unit, String> {
+  let h = Heard([10, 14, 15, 21], ["other", "filed", "filed", "bad"]);
+  assert(book_of_fall(h, 9, 14) == "a headline, not bad" && book_of_fall(h, 10, 15) == "a filing alone", "said, filed");
+  assert(book_of_fall(h, 15, 20) == QUIET && book_of_fall(h, 15, 21) == "bad news", "nobody, bad");
+  // 21:00 UTC in winter is 16:00 in New York, the close
+  assert(known(unwrap(unix_of("2026-01-05 21:00:00"))) == known(unwrap(unix_of("2026-01-05 14:00:00"))), "known at the close");
+  assert(known(unwrap(unix_of("2026-01-05 21:01:00"))) == known(unwrap(unix_of("2026-01-06 14:00:00"))), "after it, at the next");
+  let with_gain = weekly(keep(planted(0.008), fn(d) => d.book == QUIET));
+  let ds = planted(0.0);
+  let without = weekly(keep(ds, fn(d) => d.book == QUIET));
+  print("planted 0.8% a day:", percent(with_gain.own), "over its like (t " + fixed(with_gain.own_t, 1) + "); nothing planted:", percent(without.own), "(t " + fixed(without.own_t, 1) + ")");
+  assert(count(ds, fn(d) => d.book == "a headline, not bad") > 100, "the falls with a headline are told apart");
+  if (with_gain.own_t > 6.0 && without.own_t < 2.0) {
+    print("quiet: OK");
+    return Ok();
+  }
+  return Err("it does not find what it should");
+}
+
+def judge_falls(eod: String, said: String, filed: String, from: Int, wires: Int) -> Result<Unit, String> with io {
+  let m = week.markets()[0];
+  let shares = try week.read_days(eod + "/ibkr/US/daily");
+  var ids: Map<String, Int> = map();
+  for i in 0 .. len(shares) {
+    ids[shares[i].name] = i;
+  }
+  var there: Map<Int, Bool> = map();
+  var es = events(text(try read_file(said)), ids);
+  let papers = filings(text(try read_file(filed)), ids, inout there);
+  for e in papers {
+    es.append(e);
+  }
+  es = sorted_by(es, fn(a, b) => a.unix < b.unix);
+  var spread: Map<String, Float> = map();
+  let dir = eod + "/spreads/US";
+  for file in unwrap_or(list_dir(dir), []) {
+    spread = spreads(text(try read_file(dir + "/" + file)));
+  }
+  let ds = falls(shares, by_share(es, len(shares)), there, spread, from, wires, m);
+  if (len(ds) == 0) {
+    return Err("no such falls");
+  }
+  report(ds, "at the close of a hard fall", QUIET, ["before the news wires", "since the news wires"], ["a headline, not bad", "bad news", "a filing alone"]);
+  return Ok();
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) == 1 && args[0] == "check") {
+    return check();
+  }
+  if (len(args) == 6 && args[0] == "judge") {
+    return judge_falls(args[1], args[2], args[3], week.day_of(args[4]), week.day_of(args[5]));
+  }
+  return Err("quiet check | judge EOD SAID FILINGS FROM WIRES");
+}
