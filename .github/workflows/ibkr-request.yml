@@ -3,7 +3,8 @@
 # up, one is started for it (outside the trading windows: no automatic trading, as long as the request needs). A request
 # never waits behind a run in the gateway's queue nor replaces one there, and stays until a run takes it; one with `after`
 # (a UTC time) is taken only from then, by the scheduled runs.
-#   bars      the markets' daily bars (their pools): a month back, a share's whole history (10 years at most) once
+#   bars      the markets' daily bars (their pools): a month back, a share's whole history (10 years at most) once. With
+#             `symbols` (e.g. NASDAQ:QQQ): these alone, from their first day at IBKR, into svr-net/eod long/<MARKET>
 #   spreads   the markets' quoted spreads over the last `days` sessions (their whole pools)
 #   backfill  the markets' 5-minute bars (config/intraday-backfill.json); `repeat` more runs after this one
 #   news      the headlines of `symbols` (none given: the markets' shares in config/intraday-backfill.json) over the last
@@ -32,7 +33,7 @@ on:
         description: "The markets (comma separated; empty: every market)"
         default: ''
       symbols:
-        description: "sell: the positions; news: the shares (symbols, comma separated, e.g. ALK,STZ)"
+        description: "sell: the positions; news, bars: the shares (symbols, comma separated, e.g. ALK,STZ)"
         default: ''
       days:
         description: "spreads: the sessions measured; news: the days back"

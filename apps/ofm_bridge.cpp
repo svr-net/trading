@@ -802,6 +802,25 @@ class Bridge {
   }
 
   // the shares' headlines of the last `days` days at IBKR (`whole`: all of them again); one fetch a market at a time
+  Done fetchLong(const std::string& m, const std::vector<std::string>& list) {
+    for (int i = 0; !claimBars(m); ++i) {
+      if (i >= 240) return {false, "waiting: another market's bars fetching"};
+      rec::sleepFor(30);
+    }
+    struct Release {
+      Bridge* b;
+      std::string m;
+      ~Release() { b->releaseBars(m); }
+    } released{this, m};
+    try {
+      rec::pause().clearIfFree();
+      const auto r = rec::longDaily(m, list);
+      return {r.code == 0, r.last};
+    } catch (const std::exception& e) {
+      return {false, m + " long daily bars: " + e.what()};
+    }
+  }
+
   Done fetchNews(const std::string& m, int days, bool whole, const std::vector<std::string>& list) {
     if (!claim(newsing, m)) return {false, "waiting: the market's news fetching already"};
     struct Release {
@@ -1477,7 +1496,19 @@ class Bridge {
     }
     if (r.path == "/bars") {
       // the pool's daily bars now: {"markets": [...]} one after another (each waits its turn), a month back for a share
-      // whose history the store has whole ("daily": true), else every share's whole history again (rec::kWhole)
+      // whose history the store has whole ("daily": true), else every share's whole history again (rec::kWhole). Shares
+      // named ("tickers"): these alone, from their first day at IBKR, into the store's long/<MARKET>
+      std::vector<std::string> named;
+      if (body.contains("tickers") && body["tickers"].is_array())
+        for (const auto& t : body["tickers"])
+          if (t.is_string() && !t.get<std::string>().empty()) named.push_back(t.get<std::string>());
+      if (!named.empty()) {
+        std::thread([this, m, named] {
+          const Done d = fetchLong(m, named);
+          log(m, "long", d.ok, d.summary, false);
+        }).detach();
+        return reply(202, {{"ok", true}, {"log", m + ": fetching the daily bars of " + std::to_string(named.size()) + " shares from their first day at IBKR"}});
+      }
       std::vector<std::string> ms;
       if (body.contains("markets") && body["markets"].is_array())
         for (const auto& x : body["markets"])

@@ -260,6 +260,35 @@ The wires reach back six months, and are kept every Saturday since ([ibkr.md](ib
 The first fetch left at least one hole, found after these results: NVDA's wires from July to early October 2026, where IBKR stopped answering half way (Briefing's lines on it are whole). One share of 616; the
 fetch now asks again and keeps no part that would hide a hole.
 
+## Paid for carrying a risk: no longer
+
+Not a forecast this time but an insurer's premium: the VIX future is usually dearer than the VIX and slides down to it. The rule is the one a paper published (Simon and Campasano, "The VIX Futures Basis",
+2012, on 2006 to 2011), its own numbers and nothing tuned: the nearest future with 10 sessions or more left is sold when it stands over the VIX by more than 0.10 a session, for five
+sessions at most, here never over a weekend. On Cboe's settlement prices (`research/vix-futures.csv.gz` in svr-net/eod), after 0.10 points a round trip:
+
+| | Trades | Points a trade | Worst fall, points |
+|---|---|---|---|
+| 2007-2013, mostly the paper's own years | 142 | +0.37 (t 2.7) | 8 |
+| **2014-2026, after it** | 300 | **-0.00 (t -0.0)** | 19 |
+| 2014-2019, 2020-2026 | 133, 167 | +0.03, -0.03 | |
+| 2014-2026, sold a session later | 264 | -0.01 (t -0.1) | 11 |
+
+It fails, and shows why a published rule is judged on the years after its paper: what everybody can read has been paid away. 62 rules tried.
+
+## How big the index trade may be
+
+No forecast in it: its 163 trades, drawn again in blocks of 10, against the account's own stop of new buys at 8% under its highest value.
+
+| Size, of the account | A year as tested | Worst fall | The stop hit within a year, as tested | with half the edge |
+|---|---|---|---|---|
+| **one CFD, 42% (as it runs)** | +3.9% | -7.4% | 1% | 2% |
+| 63% | +5.8% | -11.0% | 10% | 16% |
+| two, 84% | +7.7% | -14.4% | 18% | 29% |
+| three, 126% | +11.5% | -21.1% | 51% | 63% |
+
+One it stays. More would sooner stop the engine than make it rich, and the edge is not proven: how sure it is decides all else. It was found on 2017-2026; the bridge can now fetch the fund's days from 1999
+(`bars` with `symbols`, [ibkr.md](ibkr.md)), and the test on the years before 2017 is written down: the rule as it is, over 0 with t 2 and over 0 in both halves, or it is counted at half, or at nothing.
+
 ## What the numbers leave out
 
 The share lists hold companies still listed, which flatters every share rule. Results dates miss foreign companies and six large banks. The

@@ -692,6 +692,7 @@ std::vector<Bar> Ib::history(const Share& s, const std::string& end, const std::
 }
 
 std::vector<Bar> Ib::bars(const Share& s, const std::string& duration, int seconds) { return history(s, "", duration, "1 day", seconds, "daily bars"); }
+std::vector<Bar> Ib::dailyBars(const Share& s, const std::string& end, const std::string& duration, int seconds) { return history(s, end, duration, "1 day", seconds, "daily bars"); }
 std::vector<Bar> Ib::intradayBars(const Share& s, const std::string& end, const std::string& duration, int seconds) {
   return history(s, end, duration, "5 mins", seconds, "5-minute bars");
 }

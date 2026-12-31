@@ -665,6 +665,77 @@ inline Result intraday(const std::string& market, const std::vector<std::string>
               (refused > 0 ? "; refused by IBKR for " + std::to_string(refused) : "") + (none + refused > 0 && !w.empty() ? " {" + w + "}" : "")};
 }
 
+// --- a share's daily bars from its first day at IBKR, to test a rule on years no learning has seen
+struct LongDaily {
+  std::map<std::string, Bar> days;  // yyyy-mm-dd
+  int requests = 0;
+  std::string broken;  // why the walk could not go on: what it has is not the whole
+};
+// Ten years a request, walked back from now: `ask(end)` the bars that end there ("" now), `error()` what IBKR said of an
+// empty answer. None before the oldest day: that was its first. Anything else is asked twice more.
+template <class Ask, class Error>
+LongDaily walkDaily(const Ask& ask, const Error& error) {
+  LongDaily w;
+  std::string end;
+  for (int page = 0; page < 10; ++page) {
+    std::vector<Bar> b;
+    std::string why;
+    for (int k = 0; k < 3 && b.empty(); ++k) {
+      ++w.requests;
+      b = ask(end);
+      why = b.empty() ? error() : "";
+      if (barsRefused(why) || (!end.empty() && (why.find("no data") != std::string::npos || why.starts_with("no error")))) break;
+    }
+    if (b.empty()) {
+      if (end.empty() || (why.find("no data") == std::string::npos && !why.starts_with("no error"))) w.broken = why.empty() ? "no bars" : why;
+      return w;
+    }
+    const std::string was = w.days.empty() ? "9999" : w.days.begin()->first;
+    for (const Bar& x : b)
+      if (const std::string d = isoDay(x.time); d < was && x.close > 0) w.days[d] = x;
+    if (w.days.empty() || w.days.begin()->first >= was) return w;  // nothing older came
+    std::string d = w.days.begin()->first;
+    std::erase(d, '-');
+    end = d + "-00:00:00";  // UTC: before that day's session anywhere
+  }
+  w.broken = "more than 10 requests";
+  return w;
+}
+inline std::string longCsv(const std::map<std::string, Bar>& days) {
+  std::vector<Row> rows{{"date", "open", "high", "low", "close", "volume"}};
+  for (const auto& [d, x] : days) rows.push_back({d, py(x.open), py(x.high), py(x.low), py(x.close), py(std::isfinite(x.volume) ? x.volume : 0)});
+  return csv::text(rows);
+}
+// The shares named, each whole into the store's long/<MARKET>/<share>.csv, or not at all.
+inline Result longDaily(const std::string& market, const std::vector<std::string>& tickers) {
+  Pause& p = pause();
+  while (p.on()) p.ack(true), sleepFor(2);
+  p.ack(false);
+  std::mutex m;
+  std::vector<std::pair<std::string, std::optional<std::string>>> files;
+  std::string said;
+  std::atomic<int> requests{0};
+  try {
+    auto ib = Ib::connect(clientId(market) + 2);
+    parallel(tickers.size(), p, [&](std::size_t k) {
+      const Share q = ib->qualify(shareOf(tickers[k], market));
+      LongDaily w;
+      if (!q.valid()) w.broken = "not found at IBKR";
+      else w = walkDaily([&](const std::string& end) { return pacedBars([&] { return ib->dailyBars(q, end, kWhole, 60); }); }, [] { return Ib::barsError(); });
+      requests += w.requests;
+      std::string name = tickers[k].substr(tickers[k].find(':') + 1);
+      std::replace(name.begin(), name.end(), ' ', '.');
+      std::lock_guard<std::mutex> l(m);
+      said += (said.empty() ? "" : "; ") + name + " " + (w.broken.empty() ? std::to_string(w.days.size()) + " days from " + w.days.begin()->first : "NOT KEPT: " + w.broken.substr(0, 90));
+      if (w.broken.empty()) files.emplace_back("long/" + market + "/" + name + ".csv", longCsv(w.days));
+    });
+    if (!files.empty()) store::putAll(files, market + " daily bars from the first day, from IBKR (" + std::to_string(files.size()) + " shares)");
+  } catch (const std::exception& e) {
+    return {1, market + " long daily bars: " + e.what()};
+  }
+  return {files.size() == tickers.size() ? 0 : 1, market + " long daily bars: " + said + " (" + std::to_string(requests.load()) + " requests)"};
+}
+
 // --- the quoted spreads: what a sale that crosses the spread pays (an opening reset, a stop, the checks' exits), from
 // IBKR's BID_ASK 5-minute bars (each bar's time-averaged bid as its open, its time-averaged ask as its close)
 struct DaySpread {

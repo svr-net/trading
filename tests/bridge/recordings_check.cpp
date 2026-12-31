@@ -369,5 +369,36 @@ int main() {
              "a refusal told from an empty answer, a pacing wait, a span too long and no answer");
     }
   }
+  {
+    // the whole daily history: ten years a request, back to the first day (here 9 March 1999), as IBKR answers
+    using namespace std::chrono;
+    std::string said;
+    std::vector<std::string> asked;
+    int fail = 0;
+    const auto ask = [&](const std::string& end) {
+      asked.push_back(end), said = "";
+      std::vector<Bar> v;
+      if (asked.size() == 2 && fail > 0) return --fail, asked.pop_back(), said = "exception: daily bars: no answer from IBKR in 60 s", v;
+      const sys_days last = end.empty() ? sys_days{2026y / 12 / 31} : sys_days{year(std::stoi(end.substr(0, 4))) / std::stoi(end.substr(4, 2)) / std::stoi(end.substr(6, 2))} - std::chrono::days(1);
+      for (sys_days d = std::max(sys_days{1999y / 3 / 9}, last - std::chrono::days(3650)); d <= last; d += std::chrono::days(1))
+        if (weekday(d) != Saturday && weekday(d) != Sunday) v.push_back({std::format("{:%Y%m%d}", d), 1, 2, 0.5, 1.5, 100});
+      if (v.empty()) said = "162: Historical Market Data Service error message:HMDS query returned no data: QQQ@SMART Trades";
+      return v;
+    };
+    const auto error = [&] { return said; };
+    const auto w = rec::walkDaily(ask, error);
+    expect(w.broken.empty() && w.days.begin()->first == "1999-03-09" && w.days.rbegin()->first == "2026-12-31" && w.requests == 4 && w.days.size() == 7258 && asked[0].empty() && asked[1].ends_with("-00:00:00"),
+           "the whole daily history: walked back to the first day, no day missing (" + std::to_string(w.days.size()) + " days, " + std::to_string(w.requests) + " requests)");
+    asked.clear(), fail = 2;
+    const auto again = rec::walkDaily(ask, error);
+    expect(again.broken.empty() && again.days.size() == w.days.size() && again.requests == 6, "the whole daily history: a request not answered is asked again");
+    asked.clear(), fail = 3;
+    expect(!rec::walkDaily(ask, error).broken.empty(), "the whole daily history: not answered three times, it is not taken for the whole");
+    int no = 0;
+    const auto refused = rec::walkDaily([&](const std::string&) { return ++no, std::vector<Bar>{}; }, [] { return std::string("162: Historical Market Data Service error message:No market data permissions for FWB STK"); });
+    expect(no == 1 && !refused.broken.empty(), "the whole daily history: a share IBKR refuses is asked once");
+    const auto rows = csv::parse(rec::longCsv({{"1999-03-09", {"19990309", 1, 2, 0.5, 1.5, 100}}}));
+    expect(rows.size() == 2 && rows[1][0] == "1999-03-09" && rows[1][4] == "1.5", "the whole daily history: written a day a line");
+  }
   return bad ? 1 : 0;
 }

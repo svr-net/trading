@@ -55,6 +55,7 @@ until_ "get /status | grep -q '\"action\":\"report\",\"ok\":false'" 90 && ok "th
 grep -q '"action":"report"' "$W/h/actions-all.json" 2>/dev/null && ok "its last actions kept in its history (a restart keeps them)" || bad "its last actions kept in its history"
 post /place '{"market":"UK","dryRun":true}' | grep -Eq 'AAA: buy [0-9]+ at 350' && ok "a dry-run placing: the store's orders (through the clone)" || bad "a dry-run placing"
 [ "$(code -H 'X-Bridge-Key: k' http://bridge/intraday -d '{"market":"UK","days":1,"tickers":["AAA"]}')" = 202 ] && ok "POST /intraday: taken in the background" || bad "POST /intraday"
+[ "$(code -H 'X-Bridge-Key: k' http://bridge/bars -d '{"market":"US","markets":["US"],"daily":true,"tickers":["NASDAQ:QQQ"]}')" = 202 ] && ok "POST /bars: named shares taken in the background" || bad "POST /bars (named)"
 [ "$(code -H 'X-Bridge-Key: k' http://bridge/news -d '{"market":"US","days":30,"tickers":["AAA"]}')" = 202 ] && ok "POST /news: taken in the background" || bad "POST /news"
 [ "$(code -H 'X-Bridge-Key: k' http://bridge/place -d '{"market":"XX"}')" = 400 ] && ok "a bad market refused" || bad "a bad market refused"
 until_ "\"$B/eod_git\" --dir \"$W/check.git\" --url \"file://$W/origin.git\" --fresh 0 get bridge/state.json | grep -q files" 90 &&
