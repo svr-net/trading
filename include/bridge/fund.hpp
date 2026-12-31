@@ -1,49 +1,28 @@
 // The world fund at IBKR: one index fund of the developed world's shares (iShares Core MSCI World, in London), kept at a
-// quarter of the account's value beside the index trade and the share books, and held past Friday. Its rules are Conforma's
-// (fund/rules.conforma, built into the bridge as a library): what is bought or sold, and when nothing is, they alone say;
-// this reads the account and the quotes for them, and places the order. One look a day (bridge/schedule.hpp's `fund`).
+// quarter of the account's value beside the index trade and the share books, and held past Friday. Its rules
+// (fund_rules.hpp) alone say what is bought or sold, and when nothing is; this reads the account and the quotes for them,
+// and places the order. One look a day (bridge/schedule.hpp's `fund`).
 // Its orders' references (ofm-UKF-<day>) are no share book's: neither the UK's record nor the costs it learns count them.
-// The library starts at its first call: only in a step's own process (bridge/isolate.hpp), never in the bridge's.
 #pragma once
 
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "bridge/broker.hpp"
 #include "bridge/csv.hpp"
+#include "bridge/fund_rules.hpp"
 #include "bridge/holds.hpp"
 #include "bridge/risk.hpp"
-#include "fund_rules.h"  // made by `conforma build --lib` (CMakeLists.txt)
 
 namespace bridge::fund {
 
 inline const std::string kMarket = "UK";  // whose sessions, hours and buying day it goes by
 inline const std::string kRef = "ofm-UKF-";
 inline Share share() { return {0, risk::kFund, "LSEETF", "", "GBP"}; }
-
-// What the rules say: buy, sell, keep (nothing today) or wait (asked again soon), how many shares, and why.
-struct Move {
-  std::string what, why;
-  double shares = 0;
-};
-// The rules' answer to a call; an error of theirs is thrown.
-template <class T>
-T answered(T x) {
-  if (const char* e = conforma_error()) throw std::runtime_error(std::string("the fund's rules: ") + e);
-  return x;
-}
-inline Move decide(double worth, double everything, double value, double shares, double ask, double bid, bool buying, bool traded) {
-  const auto n = answered(fund_move(worth, everything, value, std::llround(shares), ask, bid, buying, traded));
-  const std::string s(static_cast<const char*>(conforma_result()), n);
-  const auto a = s.find('|'), b = s.find('|', a + 1);
-  if (a == std::string::npos || b == std::string::npos) throw std::runtime_error("the fund's rules answered \"" + s + "\"");
-  return {s.substr(0, a), s.substr(b + 1), std::stod(s.substr(a + 1, b - a - 1))};
-}
 
 class Fund {
  public:
@@ -111,14 +90,14 @@ class Fund {
       return ib_.referenceClose(c);
     };
     const double ask = quote("ask"), bid = quote("bid");
-    const Move m = decide(a.value / pound, everything, value, shares, ask, bid, buys, traded);
-    if (m.what == "wait") return {false, m.why + ": looked at again"};
-    if (m.what == "keep") return {true, m.why};
-    const bool buy = m.what == "buy";
-    if ((!buy && m.what != "sell") || !(m.shares > 0)) throw std::runtime_error("the fund's rules answered \"" + m.what + "\"");
+    const Move m = decide({a.value / pound, everything, value, std::llround(shares), ask, bid, buys, traded});
+    if (m.what == Move::Wait) return {false, m.why + ": looked at again"};
+    if (m.what == Move::Keep) return {true, m.why};
+    const bool buy = m.what == Move::Buy;
+    const auto wanted = static_cast<double>(m.shares);
 
-    const double most = buy ? answered(fund_dearest(ask)) : answered(fund_cheapest(bid)), step = ib_.ticks(c).at(most), at = roundTo(most, step, buy ? "down" : "up");
-    const Fate f = settled(ib_, ib_.place(c, NewOrder::of(buy ? "BUY" : "SELL", "LMT", m.shares, at, 0, ref_, "DAY")), 40);
+    const double most = buy ? dearest(ask) : cheapest(bid), step = ib_.ticks(c).at(most), at = roundTo(most, step, buy ? "down" : "up");
+    const Fate f = settled(ib_, ib_.place(c, NewOrder::of(buy ? "BUY" : "SELL", "LMT", wanted, at, 0, ref_, "DAY")), 40);
     // what does not fill at once is not left to fill later, at an older price; filled as it is being cancelled: counted
     const bool gone = f.fate != "live" || cancelled(ib_, working());
     const auto [n, price] = filled();
@@ -127,7 +106,7 @@ class Fund {
       holds(buy ? shares + n : shares - n);
       if (!st_.contains("trades")) st_["trades"] = ojson::array();
       st_["trades"].push_back({{"day", today_}, {"side", buy ? "buy" : "sell"}, {"shares", n}, {"price", price}});
-      return {true, std::string(buy ? "bought " : "sold ") + g(n) + (n < m.shares ? " of " + g(m.shares) : "") + " at " + g(price) + " (it was " + m.why + ")" +
+      return {true, std::string(buy ? "bought " : "sold ") + g(n) + (n < wanted ? " of " + g(wanted) : "") + " at " + g(price) + " (it was " + m.why + ")" +
                         (gone ? "" : "; the rest of its order is not cancelled yet")};
     }
     return {false, std::string(buy ? "NOT BOUGHT" : "NOT SOLD") + ": " + (f.fate == "live" ? "no fill at " + g(at) + " in 20 seconds" + (gone ? "" : ", its order not cancelled yet") : f.fate + " at " + g(at) + ", in steps of " + g(step)) + said(f.messages)};

@@ -62,7 +62,7 @@ const files = {
 // open (the third waits for money)
 const order = (ticker, placed, capital) => ({ ticker, limit: -0.01, takeBuy: 0.02, stopBuy: -0.02, days: 1, probs: { final: 0.2 }, expected: 0.003, placed, capital });
 const data = {
-  // the week's rules (week/replay.conforma's file): one market passes, one does not
+  // the week's rules (week/replay.cpp's file): one market passes, one does not
   '/data/week.json': JSON.stringify({ from: '2026-07-01', lastWeek: '2026-12-21', places: 20, stop: 0, markets: [
     { market: 'US', cost: 0.0012, seen: { weeks: 444, made: 0.0051, own: 0.0031, ownT: 2.4, fall: -0.285 }, kept: { weeks: 25, made: 0.0021, own: 0.001, ownT: 0.2, fall: -0.37 }, why: '' },
     { market: 'UK', cost: 0.0115, seen: { weeks: 442, made: -0.0098, own: -0.0106, ownT: -19, fall: -0.99 }, kept: { weeks: 25, made: -0.0158, own: -0.0164, ownT: -6, fall: -0.33 }, why: 'it lost' }] }),

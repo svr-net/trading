@@ -164,7 +164,9 @@ The middle month of the second row made +0.6% of the account, and one month in 2
 
 ## A neural network
 
-One more try, on the only effect found: a small network in Conforma (`net/net.conforma`: 8 inputs, 12 in the middle, five of them averaged),
+(The programs of this section and the next two were in `net/`, and are in the history up to 31 December 2026: nothing used them.)
+
+One more try, on the only effect found: a small network (8 inputs, 12 in the middle, five of them averaged),
 taught each year on the years before it, forecast the S&P 500's next session from its closes since 1975. Bought when the forecast was over the costs (0.04%):
 
 | After costs, a session | 1990-2008 | 2009-2026 |
@@ -173,13 +175,13 @@ taught each year on the years before it, forecast the S&P 500's next session fro
 | after a weak day, no network | +0.028% (t 0.6) | +0.057% (t 1.0) |
 | after a weak day the network would skip | +0.017% (t 0.4) | +0.065% (t 1.2) |
 
-It can learn (`./net-run check`: a pattern planted in noise is found again), but it finds nothing here that pays: as a filter it would skip most of the weak days, the better ones since 2009. (The plain rule here buys after any fall of a
+It can learn (a pattern planted in noise is found again), but it finds nothing here that pays: as a filter it would skip most of the weak days, the better ones since 2009. (The plain rule here buys after any fall of a
 usual day; the index trade is choosier.) The share model has one too (`neural.hpp`: how wide a share's next days may spread).
 
 ## Days like today
 
-The same question asked of a Conforma space (`net/alike.conforma`): every session is a point, placed by the network's 8 inputs, and each
-session asks for the 100 most like it among those of earlier years (`nearest`). What followed them is the forecast:
+The same question asked of a space: every session is a point, placed by the network's 8 inputs, and each
+session asks for the 100 most like it among those of earlier years. What followed them is the forecast:
 
 | After costs, a session | 1990-2008 | 2009-2026 |
 |---|---|---|
@@ -187,12 +189,12 @@ session asks for the 100 most like it among those of earlier years (`nearest`). 
 | when the days nearest say so | -0.010% (t -0.4) | +0.006% (t 0.2) |
 | after a weak day they agree with | +0.261% (t 1.8, 60 sessions) | +0.087% (t 0.6, 154) |
 
-It fails: no better than every session. It can find a pattern (`./alike-run check`, one planted in noise). Prices alone have now been asked
+It fails: no better than every session. It can find a pattern (one planted in noise). Prices alone have now been asked
 in enough ways; the next question needs something new to ask it of, which is what companies and analysts say (IBKR's news, `docs/ibkr.md` 2g).
 
 ## Prices read as text
 
-What a language model does with words, done with prices (`net/text.conforma`): a session is one of 10 words (how far the share moved, in its own usual moves, and whether much more of it traded than usual), the last
+What a language model does with words, done with prices: a session is one of 10 words (how far the share moved, in its own usual moves, and whether much more of it traded than usual), the last
 five are a sentence, and the forecast is what followed the same sentence before, the longer sentences leaning on the shorter. Learnt on the sessions before each year only.
 
 | After costs | First half | Second half |
@@ -201,29 +203,32 @@ five are a sentence, and the forecast is what followed the same sentence before,
 | the S&P 500's next session, when the text says to buy | -0.011% (t -0.5), 1990-2008 | -0.020% (t -0.8), 2009-2026 |
 | every session, beside it | -0.014% | +0.012% |
 
-It fails. In shares it reads something, about +0.13% a week in both halves, which is what a round trip costs. It can learn (`./text-run check`: a planted pattern of two words is found, none where none is): turning
+It fails. In shares it reads something, about +0.13% a week in both halves, which is what a round trip costs. It can learn (a planted pattern of two words is found, none where none is): turning
 the numbers into words adds nothing to them, and throws some away. Words help where something new is said, which is the next section.
 
 ## The news, ready to be asked
 
-`news/` asks what companies and analysts say, in Conforma from end to end: IBKR's headlines (svr-net/eod `news/US`) are read by
-[svr-net/meaning](https://github.com/svr-net/meaning)'s reader, which is Conforma too and is called as it is; six stems decide (upgraded, downgraded, guidance raised or lowered, guided above or below
+`news/` asks what companies and analysts say: IBKR's headlines (svr-net/eod `news/US`) are read into facts by
+[svr-net/synaptic](https://github.com/svr-net/synaptic)'s English reader, taught ten verbs of the trade; six stems decide (upgraded, downgraded, guidance raised or lowered, guided above or below
 consensus; what is denied or only possible counts for nothing); bought 5 or 30 minutes later, sold at the week's last close, against shares that swing as much. All four rules were written down before a headline was in:
 
 1. good news bought, as above;
 2. a fall of over 2.5 usual weeks with **no** headline at all, bought back. The same fall without a results filing made +0.18% a trade in 2022-2026, too little for its costs; a real "nobody said anything" may be sharper;
-3. a price target raised by 10% or more, bought as in 1. `meaning` says that an analyst firm spoke, a small rule takes the figures; the old target is the one the headline gives, or the same firm's last on the share. Smaller
+3. a price target raised by 10% or more, bought as in 1. `synaptic` says that an analyst firm spoke, a small rule takes the figures; the old target is the one the headline gives, or the same firm's last on the share. Smaller
    raises and cuts stand beside it: do bigger changes move a share more?
-4. a comment on every share, every week (`news/comment.conforma`): "MU fell hard against shares like it on heavy trading, near its low of the year; nobody said why." The forecast is what followed the same comment
+4. a comment on every share, every week (`news/comment.cpp`): "MU fell hard against shares like it on heavy trading, near its low of the year; nobody said why." The forecast is what followed the same comment
    before. The comments are written by rule, from what was known then: whoever comments on the past by hand knows how it went on.
 
 To pass: t 3 over like shares in the first half of the headlines' time, and over the costs in the second. A rehearsal on real prices with 20,000 made-up headlines at random times read 13,286 of 13,294
-as they were meant, and lost what the costs are (-0.11% to -0.24% a trade over like shares), as it should: the test does not flatter.
+as they were meant (the other eight are repeats left out), and lost what the costs are (-0.11% to -0.24% a trade over like shares), as it should: the test does not flatter.
 
 The comments on behaviour alone, without the news, can be judged already, and fail: 252,571 of them, the 20 best forecasts a week over like shares after costs -0.13% (t -1.3) from 2019 and -0.18% (t -1.5) from 2023.
 What followed them is the old reversal, before costs: rose hard -0.19% in the week after (8,926 times), rose -0.11%, fell +0.07%, fell near its low of the year +0.15%. Less than a round trip costs.
 
-A rehearsal of the targets with 24,000 made-up headlines found 13,457 of 14,292 changes, and lost the costs, like the other.
+A rehearsal of the targets with 24,000 made-up headlines found all 14,292 changes, and lost the costs, like the other.
+
+What `synaptic` misreads as it stands is put right in the text before it reads it (`plain` in `news/rules.hpp`), settled on made-up headlines before a real one was in: "won't" and
+"cannot" are written out, a headline with "may" or "could" is not taken as said outright, "to Buy" is a rating and not a purchase, and "B. Riley" ends no sentence.
 
 ## What the numbers leave out
 

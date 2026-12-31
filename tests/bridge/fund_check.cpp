@@ -1,9 +1,8 @@
 // The world fund (bridge/fund.hpp) against the stand-in IBKR, every order through the account's risk limits as at IBKR: its
-// rules answer as Conforma's own check says; bought to a quarter, left alone, sold back; no order on what cannot be read, with
+// rules on made-up accounts; bought to a quarter, left alone, sold back; no order on what cannot be read, with
 // buying off or on margin; an order that does not fill is taken back, a part of one is not bought again the same day; the
-// UK's record never counts it; the rules answer in a step's own process. And the share books' loss budget (bridge/books.hpp)
+// UK's record never counts it. And the share books' loss budget (bridge/books.hpp)
 // on the history's reports: which markets pause, when they buy again, and what is not counted.
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <filesystem>
@@ -27,6 +26,7 @@ static void expect(bool ok, const std::string& what, const std::string& why = ""
 static bool says(const std::string& s, const std::string& x) { return s.find(x) != std::string::npos; }
 
 static fs::path dir;
+static const double kNone = NAN;
 
 // An account of 50,000 pounds. An order within the ask fills at it: all of it, or `fills` shares.
 struct Account : test::FakeBroker {
@@ -84,23 +84,95 @@ static void fresh() {
   for (const char* f : {"fund.json", "risk-state.json", "risk.json"}) fs::remove(dir / f);
 }
 
+// ---- the rules alone (fund_rules.hpp, books_rules.hpp)
+// An account of 50,000 pounds that holds `shares` of the fund at 100 pounds, and `beside` pounds of other things.
+fund::Seen account(long long shares, double beside = 0) {
+  const double value = static_cast<double>(shares) * 100;
+  return {50000, value + beside, value, shares, 10000, 9990, true, false};
+}
+long long moved(const fund::Seen& s) {
+  const fund::Move m = fund::decide(s);
+  return m.what == fund::Move::Buy ? m.shares : m.what == fund::Move::Sell ? -m.shares : 0;
+}
+bool waits(const fund::Seen& s) { return fund::decide(s).what == fund::Move::Wait; }
+
+void rules() {
+  const auto with = [](fund::Seen s, auto change) { return change(s), s; };
+  expect(moved(account(0)) == 124 && 124 * fund::dearest(10000) / 100 <= 12500, "nothing held: bought up to a quarter, never over it, at the most an order may pay");
+  expect(moved(account(99)) == 25 && moved(account(100)) == 0, "19.8%: bought up to its part; 20%: left alone");
+  expect(moved(account(125)) == 0 && moved(account(150)) == 0, "a quarter and 30%: left alone");
+  expect(moved(account(151)) == -26 && moved(account(500)) == -375, "30.2% and far over: sold down to its part, never all of it");
+  expect(fund::decide(account(125)).why == "25.0% of the account, as it should be", "it says where it stands");
+  const auto off = [](fund::Seen& s) { s.buying = false; };
+  const auto done = [](fund::Seen& s) { s.traded = true; };
+  expect(moved(with(account(0), off)) == 0 && moved(with(account(200), off)) == -75, "buying off: nothing bought, still sold down to its part");
+  expect(moved(with(account(0), done)) == 0 && moved(with(account(200), done)) == 0, "one order a day, even when the account does not show it yet");
+  expect(moved(account(0, 40000)) == 99 && moved(account(0, 43751)) == 0 && moved(account(0, 60000)) == 0, "the account's own money only, and not when less than half of it fits");
+  expect(!waits(account(0, 60000)) && !waits(account(125)), "decided for the day");
+  for (const double x : {kNone, 0.0, -1.0}) expect(waits(with(account(0), [&](fund::Seen& s) { s.worth = x; })), "no value of the account: nothing done");
+  for (const double x : {kNone, 0.0, 100.0, 1999.0}) {
+    expect(waits(with(account(0), [&](fund::Seen& s) { s.ask = x; })), "a price in pounds, or none: nothing bought");
+    expect(waits(with(account(200), [&](fund::Seen& s) { s.bid = x; })), "a price in pounds, or none: nothing sold");
+  }
+  expect(waits(with(account(0), [](fund::Seen& s) { s.everything = kNone; })), "the other positions' value unknown: nothing bought");
+  expect(waits(with(account(125), [](fund::Seen& s) { s.fund = 0; })) && waits(with(account(0), [](fund::Seen& s) { s.fund = 5000; })), "shares without a value, a value without shares");
+  expect(waits(with(account(0), [](fund::Seen& s) { s.bid = 11000; })), "quotes that cross");
+}
+
+// Every price from 2,000 to 40,000 pence: the limit is one London takes, no worse than the quote and at most kPast beyond it.
+void theSteps() {
+  bool tens = true, near = true;
+  for (int k = 1; k < 76000; ++k) {
+    const double p = fund::kPence + 0.5 * k, up = fund::dearest(p), down = fund::cheapest(p);
+    tens = tens && std::fmod(up, 10) == 0 && std::fmod(down, 10) == 0;
+    near = near && up >= p && up <= p * (1 + fund::kPast) && down <= p && down >= p * (1 - fund::kPast);
+  }
+  expect(tens, "every price: a limit in round tens of pence");
+  expect(near, "every price: between the quote and a little beyond");
+}
+
+// Every account from empty to full, at every price the fund may have: the order leaves it in its band, within the money.
+void everyAccount() {
+  bool over = false, money = false, under = false, band = false;
+  for (const double net : {5000.0, 50000.0, 1000000.0})
+    for (const double price : {2100.0, 10243.0, 48000.0})
+      for (int k = 0; k <= 100; ++k)
+        for (int b = 0; b <= 100; ++b) {
+          const auto shares = static_cast<long long>(net * k / 100 / (price / 100));
+          const double value = static_cast<double>(shares) * price / 100, all = value + net * b / 100;
+          const long long n = moved({net, all, value, shares, price, price, true, false});
+          const double after = value + static_cast<double>(n) * price / 100;
+          over = over || n < -shares;
+          money = money || (n > 0 && (after > fund::kPart * net + 0.01 || all + static_cast<double>(n) * fund::dearest(price) / 100 > net + 0.01));
+          under = under || (n < 0 && after < fund::kPart * net - 0.01);
+          band = band || (n != 0 && value >= fund::kLeast * net && value <= fund::kMost * net);
+        }
+  expect(!over, "every account: never more sold than is held");
+  expect(!money, "every account: never over its part, nor over the account's money");
+  expect(!under, "every account: never sold under its part");
+  expect(!band, "every account: no order inside the band");
+}
+
+// The share books' loss budget, on an account of 50,000 pounds.
+void budget() {
+  using books::whyPaused;
+  expect(whyPaused(0, 0, 50000).empty() && whyPaused(900, 1200, 50000).empty() && whyPaused(-249, -249, 50000).empty(), "nothing or little lost: buying");
+  expect(whyPaused(-250, -250, 50000) == "its shares lost 0.5% of the account in 90 days (0.5% at most)", "half a per cent lost: paused");
+  expect(whyPaused(-120, -499, 50000).empty() && whyPaused(20, -500, 50000) == "the markets' shares together lost 1.0% of the account in 90 days (1.0% at most)", "every market pauses at one per cent together");
+  expect(whyPaused(-250, -250, 60000).empty(), "of the account's value now");
+  for (const double x : {kNone, 0.0, -1.0}) expect(!whyPaused(0, 0, x).empty(), "the account's value not known: paused");
+  expect(!whyPaused(kNone, 0, 50000).empty() && !whyPaused(0, kNone, 50000).empty(), "a result not known: paused");
+}
+
 int main() {
   dir = fs::temp_directory_path() / ("ofm-fund-" + std::to_string(::getpid()));
   fs::create_directories(dir);
   const auto now = parseStamp("20261201-10:00:00");
   bridge::clock() = [now] { return now; };
-  {  // the rules in a step's own process, as the bridge asks them (bridge/isolate.hpp), twice: neither leaves anything to the other
-    for (int k = 0; k < 2; ++k) {
-      const pid_t p = ::fork();
-      if (p == 0) {
-        const auto m = fund::decide(50000, 0, 0, 0, 10000, 9990, true, false);
-        ::_exit(m.what == "buy" && m.shares == 124 && says(m.why, "0.0% of the account") ? 0 : 1);
-      }
-      int status = 1;
-      ::waitpid(p, &status, 0);
-      expect(status == 0, "the rules asked in a process of their own, time " + std::to_string(k + 1));
-    }
-  }
+  rules();
+  theSteps();
+  everyAccount();
+  budget();
   {  // the quarter
     fresh();
     Account a;
@@ -251,7 +323,6 @@ int main() {
     expect(paused({sold("2027-01-05", "UK", "GBP", -900)}).empty(), "looked at by a person (\"resumed\"): counted from that day");
     fs::remove(dir / "history.jsonl");
   }
-  conforma_close();
   fs::remove_all(dir);
   std::cout << (bad ? "FAILED" : "the world fund: every check OK") << "\n";
   return bad != 0;

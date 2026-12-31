@@ -538,7 +538,7 @@ $('menu-toggle').addEventListener('click', (e) => { e.stopPropagation(); menuOpe
 document.addEventListener('click', (e) => { if (!e.target.closest('.menu')) menuOpen(false); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') menuOpen(false); });
 
-// ---- the week's rules on past prices (data/week.json, written by week/replay.conforma; docs/week.md)
+// ---- the week's rules on past prices (data/week.json, written by week/replay.cpp; docs/week.md)
 async function refreshWeek() {
   let w;
   try { const r = await fetch('data/week.json', { cache: 'no-cache' }); if (!r.ok) throw new Error(`answered ${r.status}`); w = await r.json(); } catch (e) { $('week-verdict').textContent = `The test is not available: ${e.message}`; return; }
