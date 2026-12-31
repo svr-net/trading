@@ -179,7 +179,7 @@ The bridge also collects data for improving the model; it places nothing.
   by hand with `sudo curl --unix-socket history/bridge.sock -X POST -H "X-Bridge-Key: <key>" -d '{"market":"UK"}' http://bridge/bars` on the runner.
 
 - **A share's or fund's whole daily history** (the IBKR request workflow, `bars` with `symbols`, e.g. `NASDAQ:QQQ`): from its first day at
-  IBKR, ten years a request, into `long/<MARKET>/<symbol>.csv` in the private store, whole or not at all. The engine never learns on it: it
+  IBKR, ten years a request, into `long/<MARKET>/<symbol>.csv` in the private store, whole or not at all, today's day only once its session is over. The engine never learns on it: it
   is there to test a rule on years no learning has seen.
 - **The index CFDs' 5-minute bars** (`CFD:<symbol>` in `config/intraday-backfill.json`, under INDEX): what the index trade
   buys and seven others, their whole day, three years, into `svr-net/eod-intraday` (`CFD/<symbol>`): a rule is tested on the

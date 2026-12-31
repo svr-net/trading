@@ -672,9 +672,9 @@ struct LongDaily {
   std::string broken;  // why the walk could not go on: what it has is not the whole
 };
 // Ten years a request, walked back from now: `ask(end)` the bars that end there ("" now), `error()` what IBKR said of an
-// empty answer. None before the oldest day: that was its first. Anything else is asked twice more.
+// empty answer. None before the oldest day: that was its first. Anything else is asked twice more. Days before `until` alone.
 template <class Ask, class Error>
-LongDaily walkDaily(const Ask& ask, const Error& error) {
+LongDaily walkDaily(const Ask& ask, const Error& error, const std::string& until = "9999") {
   LongDaily w;
   std::string end;
   for (int page = 0; page < 10; ++page) {
@@ -690,7 +690,7 @@ LongDaily walkDaily(const Ask& ask, const Error& error) {
       if (end.empty() || (why.find("no data") == std::string::npos && !why.starts_with("no error"))) w.broken = why.empty() ? "no bars" : why;
       return w;
     }
-    const std::string was = w.days.empty() ? "9999" : w.days.begin()->first;
+    const std::string was = w.days.empty() ? until : w.days.begin()->first;
     for (const Bar& x : b)
       if (const std::string d = isoDay(x.time); d < was && x.close > 0) w.days[d] = x;
     if (w.days.empty() || w.days.begin()->first >= was) return w;  // nothing older came
@@ -706,8 +706,13 @@ inline std::string longCsv(const std::map<std::string, Bar>& days) {
   for (const auto& [d, x] : days) rows.push_back({d, py(x.open), py(x.high), py(x.low), py(x.close), py(std::isfinite(x.volume) ? x.volume : 0)});
   return csv::text(rows);
 }
+// The market's day whose bar is not whole at `now`: its session not over (15 minutes for the closing auction's print), or
+// "9999". `day` is the market's own date then.
+inline std::string unfinished(const std::string& market, const std::string& day, std::chrono::sys_seconds now) {
+  return calendar::session(market, day) && now < calendar::closesAt(calendar::exchangeOf(market), day) + std::chrono::minutes(15) ? day : "9999";
+}
 // The shares named, each whole into the store's long/<MARKET>/<share>.csv, or not at all.
-inline Result longDaily(const std::string& market, const std::vector<std::string>& tickers) {
+inline Result longDaily(const std::string& market, const std::vector<std::string>& tickers, const std::string& until) {
   Pause& p = pause();
   while (p.on()) p.ack(true), sleepFor(2);
   p.ack(false);
@@ -721,7 +726,7 @@ inline Result longDaily(const std::string& market, const std::vector<std::string
       const Share q = ib->qualify(shareOf(tickers[k], market));
       LongDaily w;
       if (!q.valid()) w.broken = "not found at IBKR";
-      else w = walkDaily([&](const std::string& end) { return pacedBars([&] { return ib->dailyBars(q, end, kWhole, 60); }); }, [] { return Ib::barsError(); });
+      else w = walkDaily([&](const std::string& end) { return pacedBars([&] { return ib->dailyBars(q, end, kWhole, 60); }); }, [] { return Ib::barsError(); }, until);
       requests += w.requests;
       std::string name = tickers[k].substr(tickers[k].find(':') + 1);
       std::replace(name.begin(), name.end(), ' ', '.');

@@ -814,7 +814,7 @@ class Bridge {
     } released{this, m};
     try {
       rec::pause().clearIfFree();
-      const auto r = rec::longDaily(m, list);
+      const auto r = rec::longDaily(m, list, rec::unfinished(m, today(m), floor<seconds>(clockNow())));
       return {r.code == 0, r.last};
     } catch (const std::exception& e) {
       return {false, m + " long daily bars: " + e.what()};

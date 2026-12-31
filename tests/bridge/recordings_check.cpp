@@ -389,6 +389,13 @@ int main() {
     const auto w = rec::walkDaily(ask, error);
     expect(w.broken.empty() && w.days.begin()->first == "1999-03-09" && w.days.rbegin()->first == "2026-12-31" && w.requests == 4 && w.days.size() == 7258 && asked[0].empty() && asked[1].ends_with("-00:00:00"),
            "the whole daily history: walked back to the first day, no day missing (" + std::to_string(w.days.size()) + " days, " + std::to_string(w.requests) + " requests)");
+    asked.clear();
+    const auto early = rec::walkDaily(ask, error, "2026-12-31");
+    expect(early.broken.empty() && early.days.rbegin()->first == "2026-12-30" && early.days.size() == w.days.size() - 1, "the whole daily history: a day whose session is not over is left out");
+    const auto at = [](int h, int m) { return sys_seconds{sys_days{2026y / 12 / 31}} + hours(h) + minutes(m); };
+    expect(rec::unfinished("US", "2026-12-31", at(18, 10)) == "2026-12-31" && rec::unfinished("US", "2026-12-31", at(21, 5)) == "2026-12-31" && rec::unfinished("US", "2026-12-31", at(21, 20)) == "9999" &&
+               rec::unfinished("UK", "2026-12-31", at(13, 0)) == "9999" && rec::unfinished("US", "2027-01-01", at(38, 0)) == "9999",
+           "the whole daily history: the day is unfinished until 15 minutes past its close, an early one's too, a holiday never");
     asked.clear(), fail = 2;
     const auto again = rec::walkDaily(ask, error);
     expect(again.broken.empty() && again.days.size() == w.days.size() && again.requests == 6, "the whole daily history: a request not answered is asked again");
