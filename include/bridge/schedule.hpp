@@ -126,9 +126,9 @@ inline bool mayTry(const World& w, const std::string& step, double everyMin, int
 
 // What is wrong with a market's search for new buys after its day's checks ("" nothing): with money, after an hour of
 // checks (12: they start 30 minutes before the open, and IBKR's prices come 20 minutes after it), no share beyond its
-// plans was judged though some are left (29 Dec: every market's checks ran and none searched, a setting had switched it off; nothing said so); or, in any market, the engine has not answered the last two
-// checks (the same day: it refused the arguments of the scans made before it). `search`: the book's `discover` with
-// `funded`.
+// plans was judged though some are left (29 Dec: every market's checks ran and none searched, a setting had switched it
+// off; nothing said so); or, in any market, the engine has not answered the last two checks (the same day: it refused
+// the arguments of the scans made before it). `search`: the book's `discover` with `funded`.
 inline std::string searchFault(int count, const ojson& search) {
   if (search.is_object() && search.value("unanswered", 0) > 1) return std::format("the engine did not answer the last {} checks", search.value("unanswered", 0));
   if (count < 12 || !search.is_object() || !search.value("funded", false) || search.value("searched", 0) > 0 || search.value("whole", false)) return "";
