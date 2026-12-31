@@ -260,6 +260,38 @@ The wires reach back six months, and are kept every Saturday since ([ibkr.md](ib
 The first fetch left a hole, found after these results: NVDA's wires from July to early October 2026. It was filled the same day (2,137 lines) and all four tests run again, unchanged: no verdict changed, no figure above by more than
 0.01 points (one more trade in rule 1), so the table stands as first run. The fetch now asks again and keeps no part that would hide a hole.
 
+## The trading grammar, learnt: it reads, it does not pay
+
+The rules above are told what an upgrade is. `news/grammar.synaptic` is told nothing: Synaptic can now find the grammar of lines nobody has described (`std:igl`), the one that says them in the fewest bits. For each source it
+learns that from the first half of its weeks alone. The share's own name is marked first, and words that always go together are made one.
+
+What it found (31 December 2026):
+
+| source | headlines | forms | later lines they read |
+|---|---|---|---|
+| Briefing's analysts | 9,786 | 11 | 100% |
+| Briefing's commentary | 1,977 | 8 | 98.3% |
+| Dow Jones, three wires | 169,775 | 105, 116, 167 | 96.6% to 97.7% |
+| Dow Jones, the fourth | 676 | none: ordinary prose | |
+
+In an analyst's line it found the places by itself: who speaks, what they did, the share, the grade, the target. It tells the same upgrades and downgrades as the hand-written reader in 5,127 of 5,142 lines, and never the opposite.
+Many forms of the wires hold little but open places: a long line fits them because it is long, not because it is understood.
+
+**Does it pay?** The test was written down before a price was looked at. A phrase is one or two of the grammar's own words said in one line, by 100 lines or more. Bought 5 minutes later and sold at the week's last close, like
+rule 1; what made t 2 over like shares in the first half is bought in the second, all together.
+
+| source | phrases tried | chosen in the first half | second half, over like shares | |
+|---|---|---|---|---|
+| Briefing's analysts, 103 weeks | 184 | 1: coverage begun with Buy, +0.70% (t 2.1), 326 trades | +0.31% (t 1.1), 327 trades | fails: can be luck |
+| Briefing's commentary, 157 weeks | 6 | none | | fails |
+| Dow Jones, 26 to 29 weeks | | | | too few weeks to judge |
+
+Luck alone would choose about four of 184. The phrases' order in the first half says nothing of their order in the second (-0.17, where 1 is the same and 0 is none). The same program finds a pattern planted in made-up
+headlines and chooses next to nothing from noise. These are the headlines rules 1 and 3 were judged on, so a pass would have earned a trial on paper only.
+
+One thing was changed on the way, also before a price was looked at: whole sentences were to be judged, but they name the firm too, and only two of them were said 100 times. `news/run.sh` learns the grammar anew from all that is
+stored, so the wires can be judged once they have 80 weeks. 63 rules tried.
+
 ## Paid for carrying a risk: no longer
 
 Not a forecast this time but an insurer's premium: the VIX future is usually dearer than the VIX and slides down to it. The rule is the one a paper published (Simon and Campasano, "The VIX Futures Basis",

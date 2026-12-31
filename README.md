@@ -178,7 +178,7 @@ See [docs/week.md](docs/week.md).
 ## The news (`news/`)
 
 IBKR's headlines read by [Synaptic](https://github.com/svr-net/synaptic)'s own reader of English and judged on the stored prices: `news/run.sh EOD INTRADAY OUT`,
-with `SYNAPTIC` set to the folder it is built or installed in. Nothing trades on it. See [docs/edges.md](docs/edges.md).
+with `SYNAPTIC` set to the folder it is built or installed in. `news/grammar.synaptic` learns by itself how such headlines are built, and what followed each of its phrases. Nothing trades on either. See [docs/edges.md](docs/edges.md).
 
 ## The trading desk (`web/`)
 

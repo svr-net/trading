@@ -64,7 +64,7 @@ RUN set -e; mkdir -p /tmp/tw /opt/twsapi-lib; cd /opt/twsapi-client; \
       'g++ -std=gnu++17 -O3 -DNDEBUG -w -I. -IprotobufUnix -I/opt/pb/include -c "$1" -o "/tmp/tw/$(echo "$1" | tr / _).o"' _ {}; \
     ar rcs /opt/twsapi-lib/libtwsapi.a /tmp/tw/*.o && rm -rf /tmp/tw
 # Synaptic (the language of the world fund's rules, fund/), the exact commit ci.yml's `week` job checks them with
-ARG SYNAPTIC=281b80302e9f98b55835b9b3c0c79aefe76312d9
+ARG SYNAPTIC=58a45b8b9d9746e9804403f7a9958c0749c7cf97
 RUN set -e; mkdir -p /tmp/cf /opt/synaptic; curl -fsSL "https://github.com/svr-net/synaptic/archive/$SYNAPTIC.tar.gz" | tar xz -C /tmp/cf --strip-components 1; \
     cmake -S /tmp/cf -B /tmp/cf-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSYNAPTIC_TESTS=OFF > /dev/null; cmake --build /tmp/cf-build > /dev/null; \
     cp -r /tmp/cf/include /tmp/cf-build/synaptic /tmp/cf-build/libsynaptic.a /opt/synaptic/ && rm -rf /tmp/cf /tmp/cf-build

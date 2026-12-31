@@ -182,11 +182,6 @@ def falls(shares: List<week.Share>, heard: List<Heard>, there: Map<Int, Bool>, s
 }
 
 // ---- can it find it
-def noise(k: Int) -> Float {
-  let x = sin(float(k) * 12.9898 + 78.233) * 43758.5453;
-  return 2.0 * (x - floor(x)) - 1.0;
-}
-
 // 80 made-up shares over four years. In a week of ten one falls hard on a Tuesday; half the time it is said why. Where it is not, `back` a day after.
 def planted(back: Float) -> List<Done> {
   let start = week.day_of("2021-01-04");
