@@ -451,7 +451,7 @@ def line(name: String, ds: List<Done>) {
 }
 
 // The book that would be traded, in halves of its weeks and by reason, then the others beside it.
-def report(ds: List<Done>, wait: Int, book: String, whys: List<String>, others: List<String>) -> String {
+def report(ds: List<Done>, how: String, book: String, whys: List<String>, others: List<String>) -> String {
   let mine = keep(ds, fn(d) => d.book == book);
   if (len(mine) == 0) {
     return "nothing to judge";
@@ -460,7 +460,7 @@ def report(ds: List<Done>, wait: Int, book: String, whys: List<String>, others: 
   let mid = ws[len(ws) / 2];
   let first = keep(mine, fn(d) => week.week_of(d.day) < mid);
   let second = keep(mine, fn(d) => week.week_of(d.day) >= mid);
-  print("bought", wait, "minutes after:", week.iso_day(ds[0].day), "to", week.iso_day(ds[len(ds) - 1].day) + ",", count(ds, fn(d) => d.fine), "of", len(ds), "on 5-minute bars");
+  print("bought", how + ":", week.iso_day(ds[0].day), "to", week.iso_day(ds[len(ds) - 1].day) + ",", count(ds, fn(d) => d.fine), "of", len(ds), "on 5-minute bars");
   line(book + ", first half", first);
   line(book + ", second half", second);
   for why in whys {

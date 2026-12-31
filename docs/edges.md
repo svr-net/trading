@@ -206,18 +206,21 @@ five are a sentence, and the forecast is what followed the same sentence before,
 It fails. In shares it reads something, about +0.13% a week in both halves, which is what a round trip costs. It can learn (a planted pattern of two words is found, none where none is): turning
 the numbers into words adds nothing to them, and throws some away. Words help where something new is said, which is the next section.
 
-## The news, ready to be asked
+## The news, asked: nothing
 
 `news/` asks what companies and analysts say, in Synaptic from end to end: IBKR's headlines (svr-net/eod `news/US`) are read by
 [Synaptic](https://github.com/svr-net/synaptic)'s own reader of English (`std:reading`, svr-net/meaning's until its release 14.0.0); six stems decide (upgraded, downgraded, guidance raised or lowered, guided above or below
-consensus; what is denied or only possible counts for nothing); bought 5 or 30 minutes later, sold at the week's last close, against shares that swing as much. All four rules were written down before a headline was in:
+consensus; what is denied or only possible counts for nothing); bought 5 or 30 minutes later, sold at the week's last close, against shares that swing as much. All four rules were written down before a price after a headline was looked at:
 
 1. good news bought, as above;
-2. a fall of over 2.5 usual weeks with **no** headline at all, bought back. The same fall without a results filing made +0.18% a trade in 2022-2026, too little for its costs; a real "nobody said anything" may be sharper;
+2. a fall of over 2.5 usual weeks with **no** headline and no filing at all, bought back (`news/quiet.synaptic`), at the close it is seen at, 20 a week at most. The same fall without a results filing made +0.18% a trade in 2022-2026, too little for its costs; a real "nobody said anything" may be sharper;
 3. a price target raised by 10% or more, bought as in 1. the reader says that an analyst firm spoke, a small rule takes the figures; the old target is the one the headline gives, or the same firm's last on the share. Smaller
    raises and cuts stand beside it: do bigger changes move a share more?
 4. a comment on every share, every week (`news/comment.synaptic`): "MU fell hard against shares like it on heavy trading, near its low of the year; nobody said why." The forecast is what followed the same comment
    before. The comments are written by rule, from what was known then: whoever comments on the past by hand knows how it went on.
+
+The sources begin at different times: Briefing.com's analyst lines in January 2025, Dow Jones' wires in July 2026. "Nobody" means less before the wires, so rule 2 is shown before and since them, and the comments
+learn from Briefing's headlines alone, with all of them beside it. Settled before a price after any headline was looked at.
 
 To pass: t 3 over like shares in the first half of the headlines' time, and over the costs in the second. A rehearsal on real prices with 20,000 made-up headlines at random times read 13,286 of 13,294
 as they were meant (the other eight are repeats left out), and lost what the costs are (-0.11% to -0.24% a trade over like shares), as it should: the test does not flatter.
@@ -229,6 +232,30 @@ A rehearsal of the targets with 24,000 made-up headlines found all 14,292 change
 
 A headline In Title Case Or CAPITALS looks like names from end to end, so the trade's own words ("upgraded", "guidance", "to") are put in small letters before it is read (`plain` in `news/rules.synaptic`). That was
 settled on made-up headlines, before a real one was in. `read show WORDS FILE` tells how any headline is read.
+
+**The answer (31 December 2026).** The whole US list is in: 616 of 618 shares, 194,000 headlines, of which 178,198 are left once the same words on the same day count once. The reader is not what fails: of
+Briefing's lines that say so in plain words it read 2,754 of 2,755 upgrades and all 2,388 downgrades right. No rule passes, and none was changed after a headline was seen
+("over like shares" is after costs here too):
+
+| rule | first half, over like shares | second half, after costs | second half, over like shares | |
+|---|---|---|---|---|
+| 1. good news, bought 5 minutes after | -0.09% (t -0.8), 1,366 trades | +0.20% | +0.09% (t 0.6), 1,390 trades | fails |
+| 1. the same, 30 minutes after | -0.14% (t -1.4) | +0.16% | +0.04% (t 0.3) | fails |
+| 2. hard falls nobody spoke of | +0.11% (t 0.2), 113 trades | -0.37% | -0.08% (t -0.1), 118 trades | 36 and 24 weeks: too few to judge |
+| 3. target up 10% or more, 5 minutes after | +0.31% (t 0.8), 816 trades | -0.34% | -0.19% (t -1.1), 917 trades | second half 20 weeks: too few to judge |
+| 3. the same, 30 minutes after | +0.20% (t 0.5) | -0.29% | -0.13% (t -0.8) | too few to judge |
+| 4. the comments, Briefing's headlines | +0.17% (t 0.4) | -0.25% | -0.12% (t -0.6) | 22 and 23 weeks: too few to judge |
+| 4. the comments, every headline | -0.19% (t -0.6) | -0.53% | -0.30% (t -1.1) | 24 and 24 weeks: too few to judge |
+
+- **An upgrade is in the price five minutes later**: 2,600 of them made -0.03% over like shares after costs (t -0.4). Raised guidance made +0.66%, on 156 trades in 27 weeks (t 0.9): that can be luck, and it was not a rule of its own.
+- **Bigger changes of a target do not move a share more afterwards**: up 10% or more, up less, down less and down 10% or more all lie within t 1.1 of nothing.
+- **Bad news does not pay a seller either**: a buyer lost 0.16% to like shares in what was left of the week (t -1.4), most of it the round trip's cost, which a seller pays as well.
+- "Too few to judge" is not "nearly": in none of the three is the second half above its costs.
+
+One slip in the first run: a single Dow Jones line from July 2025 made the script date the wires' beginning a year early. It moved only the two lines that show rule 2 before and since the wires, not a trade of it;
+`news/run.sh` now asks for a day with 100 lines (6 July 2026).
+
+The wires reach back six months. With another year of them rules 2, 3 and 4 can be judged as they stand.
 
 ## What the numbers leave out
 

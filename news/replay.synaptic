@@ -36,9 +36,9 @@ def main(args: List<String>) -> Result<Unit, String> with io {
     return Err("no news with prices to judge it on");
   }
   if (args[0] == "targets") {
-    report(ds, wait, "up 10% or more", [], ["up less", "down less", "down 10% or more"]);
+    report(ds, str(wait) + " minutes after", "up 10% or more", [], ["up less", "down less", "down 10% or more"]);
   } else {
-    report(ds, wait, "good", ["upgraded", "guidance raised"], ["bad"]);
+    report(ds, str(wait) + " minutes after", "good", ["upgraded", "guidance raised"], ["bad"]);
   }
   return Ok();
 }
