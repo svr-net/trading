@@ -548,24 +548,21 @@ class Bridge {
     return d;
   }
   // --- a market's night trades (bridge/night.hpp): their own references, state (night-<MARKET>.json) and IBKR connection,
-  // on the evening's picks (orders/<MARKET>-night.json; none: the market has no night trades) and the market's money on the
-  // newest split
+  // on the evening's picks (orders/<MARKET>-night.json; none: the market has no night trades)
   fs::path nightState(const std::string& m) const { return history / ("night-" + m + ".json"); }
   Done nightAction(const std::string& m, const std::string& action) {
     const Done d = step([&]() -> Done {
       ojson bk = ojson::object();
-      double money = 0;
       if (action == "plan" || action == "buy") {
         const auto evening = store::read("orders/" + m + "-night.json");
         if (!evening.body) return {true, "no night trades in this market", false};
         bk = ojson::parse(*evening.body);
         if (const std::string old = stale(bk, m); !old.empty()) return {false, "night trades: " + old + ": nothing bought"};
-        if (marketBuys(m) != Buys::none) money = std::max(0.0, num(sized(m, book::sharesOfAll(), book::latestSplit(), Buys::near).value("budget", ojson::object()), "total"));
       }
       const ojson r = isolated("night trades " + action, kJobSeconds, [&] {
         auto ib = Ib::connect(rec::clientId(m) + 4);
         nights::Nights held(*ib, m, today(m), nightState(m));
-        const auto [done, said] = held.run(action, bk, money, symbolsIn(holdState(m), {"positions", "pending", "plans"}));
+        const auto [done, said] = held.run(action, bk, marketBuys(m) != Buys::none, symbolsIn(holdState(m), {"positions", "pending", "plans"}));
         ib->close();
         return ojson{{"done", done}, {"said", said}, {"acted", held.acted()}};
       });

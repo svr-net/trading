@@ -1,11 +1,13 @@
 // A market's night trades at IBKR (learnt every evening by scan/night.hpp; the store's orders/<MARKET>-night.json): the
-// evening's best shares bought ten minutes before the next session's close and sold in the opening auction after it, never
-// over a weekend, while the market's own test pays. As IBKR's CFDs on the shares where the book says so ("cfd").
+// evening's shares that should gain after their costs bought ten minutes before the next session's close and sold in the
+// opening auction after it, never over a weekend. As IBKR's CFDs on the shares where the book says so ("cfd"). On paper
+// every one of them is bought, whatever its market's test made: that is how the account shows which promises hold.
 // Nothing trades between the two, so no stop could work there: the auction's sale is each share's exit, whatever the price.
 //   plan   once a session: whether IBKR takes an order for the share's opening auction, and at the fee the test counts,
 //          nothing placed (asked as a buy: a sale of what is not held would be a short one)
-//   buy    the evening's picks, the best first, as far as the market's money goes; none while IBKR would charge more, or not sell them
-//          in the auction, or has not in the last kMisses sales: sold after the open instead, at the bid, they lose money
+//   buy    the evening's picks, the best first, an order each, as far as the account's limits go (bridge/risk.hpp); none while IBKR
+//          would charge more, or not sell them in the auction, or has not in the last kMisses sales: sold after the open
+//          instead, at the bid, they lose money
 //   sell   after the close, and again before the open: each share's sale in the opening auction placed, if it is not waiting
 //   open   after the open: the sales noted; what the auction has not sold within kPatience minutes sold at market
 //   now    what it holds sold at market now
@@ -37,12 +39,11 @@ class Nights {
     mine_ = "ofm-" + market_ + "N-", ref_ = mine_ + today_;
   }
 
-  // The step's outcome: whether it is done (else tried again), and what it did. `book`, `money`: the evening's, and the
-  // market's money (none: its buys are off); `others`: the shares the market's own book holds or plans, never bought here (it
-  // would take them for its own).
-  std::pair<bool, std::string> run(const std::string& action, const ojson& book = ojson::object(), double money = 0, const std::set<std::string>& others = {}) {
+  // The step's outcome: whether it is done (else tried again), and what it did. `book`: the evening's; `buying`: the market's
+  // buys are on; `others`: the shares the market's own book holds or plans, never bought here (it would take them for its own).
+  std::pair<bool, std::string> run(const std::string& action, const ojson& book = ojson::object(), bool buying = false, const std::set<std::string>& others = {}) {
     const bool ok = action == "plan"   ? plan(book)
-                    : action == "buy"  ? buy(book, money, others)
+                    : action == "buy"  ? buy(book, buying, others)
                     : action == "sell" ? sell()
                     : action == "open" ? open()
                     : action == "now"  ? now()
@@ -122,32 +123,27 @@ class Nights {
     const double fees = f.feeCurrency == c.currency ? 2 * f.fee / (qty * px) : NAN;  // both orders', a part of what it buys
     st_["auction"] = {{"day", today_}, {"taken", taken}, {"said", said(f.messages)}};
     if (fees >= 0) st_["auction"]["fees"] = fees;
-    say(std::to_string(picks.size()) + " shares promise enough after costs; asked on " + name + ", IBKR " + (taken ? "takes" : "DOES NOT TAKE") + " orders for its opening auction" + (fees >= 0 ? std::format(", {:.2f}% for both", 100 * fees) : "") + said(f.messages));
+    say(std::to_string(picks.size()) + " shares should gain after costs; asked on " + name + ", IBKR " + (taken ? "takes" : "DOES NOT TAKE") + " orders for its opening auction" + (fees >= 0 ? std::format(", {:.2f}% for both", 100 * fees) : "") + said(f.messages));
     if (!picks.empty() && fees > num(picks[0], "cost")) return say(std::format("its test counts {:.2f}%, the spread too: TOO DEAR", 100 * num(picks[0], "cost"))), false;
     return taken;
   }
 
-  bool buy(const ojson& book, double money, const std::set<std::string>& others) {
+  bool buy(const ojson& book, bool buying, const std::set<std::string>& others) {
     const auto [session, sessions] = calendar::weekSession(market_, today_);
     if (session >= sessions) return say("the week's last session: nothing bought"), true;
-    if (!isTrue(book.at("test"), "pays")) return say("its own test loses money after costs: nothing bought"), true;
-    if (book.at("picks").empty()) return say("no share promises enough after its costs: nothing bought"), true;
-    if (!(money > 0)) return say("no money for this market, or its buys are off: nothing bought"), true;
+    if (!buying) return say("the market's buys are off: nothing bought"), true;
+    if (book.at("picks").empty()) return say("no share should gain after its costs: nothing bought"), true;
     if (st_.value("missed", 0) >= kMisses) return say("IBKR did not sell the last " + std::to_string(kMisses) + " in the opening auction: nothing bought"), true;
     if (!plan(book)) return false;
     const bool cfd = isTrue(book, "cfd");
-    for (const Holding& h : ib_.portfolio())  // the money another book of the market has in shares
-      if (h.share.currency == shareOf(str(book, "probe"), market_).currency && !isIndex(h.share)) money -= h.value != 0 && h.share.secType != "CFD" ? h.value : h.qty * h.marketPrice / pence(h.share);
-    const double order = num(book, "order");
     std::size_t left = book.at("slots").get<std::size_t>();
     for (const auto& h : st_["held"]) left -= str(h, "since") == today_ && left > 0;  // bought by an earlier try
     for (const auto& p : book.at("picks")) {
-      const double amount = std::min(order, money);
-      if (left == 0 || amount < order / 2) break;
+      if (left == 0) break;
       const std::string ticker = str(p, "ticker");
       const Share share = ib_.qualify(shareOf(ticker, market_)), c = cfd ? ib_.qualify(contract(ticker, true)) : share;
       if (!c.valid() || !share.valid() || !calendar::shareOpen(market_, ticker, today_) || heldNow(ib_, c.conId) != 0 || st_["held"].contains(c.symbol) || others.count(c.symbol)) continue;
-      const double px = price(share), qty = sharesFor(p, amount, px);
+      const double px = price(share), qty = sharesFor(p, num(book, "order"), px);
       if (qty < 1) continue;
       const Fate f = settled(ib_, ib_.place(c, NewOrder::of("BUY", "MKT", qty, 0, 0, ref_, "DAY")), 10);
       say(ticker + ": buy " + g(qty) + " at market: " + f.fate + said(f.messages));
@@ -155,7 +151,7 @@ class Nights {
         if (!f.messages.empty() && f.messages[0].starts_with("risk limits")) break;  // the account's, not the share's
         continue;
       }
-      acted_ = true, --left, money -= qty * px;
+      acted_ = true, --left;
       st_["held"][c.symbol] = {{"ticker", ticker}, {"cfd", cfd}, {"conId", c.conId}, {"since", today_}, {"qty", qty}, {"entry", filledAt(c.conId, "BOT")}, {"promise", p.at("promise")}, {"why", p.at("why")}};
       save();
     }

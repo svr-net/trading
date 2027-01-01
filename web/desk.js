@@ -93,23 +93,30 @@ function nextOf(m) {
   const orders = money ? (nx.orders || []) : [];
   return { ...nx, money, orders, placed: orders.filter((o) => o.placed !== false).length, waiting: orders.filter((o) => o.placed === false).length };
 }
+// A market's sessions still to close, and whether one is its week's last: nothing is bought near that one's close.
+const week = (day) => Math.floor((Date.parse(day) / 864e5 + 3) / 7);  // Monday to Sunday
+const sessionsLeft = (m, now = new Date()) => (state.sessions[SESSIONS[m][2] || m] || []).filter((s) => new Date(s.closes) > now);
+const endsWeek = (left, s) => { const n = left[left.indexOf(s) + 1]; return n ? week(n.day) !== week(s.day) : new Date(s.day).getUTCDay() === 5; };
+// The night trades the evening's scan has for the next session: bridge/night.hpp buys them near its close.
+function nightsOf(m) {
+  const left = sessionsLeft(m);
+  return state.trades[m]?.buys === false || (left[0] && endsWeek(left, left[0])) ? [] : state.next[m]?.night?.picks || [];
+}
 // the market's day at a glance, as the bridge worked it out (its /trades: day; the counts alone)
 function dayOf(m) {
   const t = state.trades[m], d = t?.day || {}, nx = nextOf(m), placed = t?.buys !== false && t?.buys !== 'near';  // else its orders are not placed
-  return { bought: d.bought || 0, held: d.held || 0, n: placed ? nx?.placed || 0 : 0, w: placed ? nx?.waiting || 0 : 0, known: Boolean(t?.day) };
+  return { bought: d.bought || 0, held: d.held || 0, n: (placed ? nx?.placed || 0 : 0) + nightsOf(m).length, w: placed ? nx?.waiting || 0 : 0, known: Boolean(t?.day) };
 }
 // Why a market that bought nothing, holds nothing and has no order waiting does not buy, and when it next can: { why, when, at }
 // (`at` a day to sort by, none when it hangs on the market and not on a day). From the bridge's state and the evening's plan.
-const week = (day) => Math.floor((Date.parse(day) / 864e5 + 3) / 7);  // Monday to Sunday
 function idle(m, now = new Date()) {
   const t = state.trades[m], nx = nextOf(m), d = dayOf(m), at = SESSIONS[m][2] || m;
   if (!t || (t.error && !t.last) || d.bought || d.held || d.n || t.kept || (t.held || []).length) return null;
   if (t.buys === false) return { why: 'New buys are switched off here.', when: '' };
   if (t.stopped) return { why: `No new buys in any market: ${t.stopped}.`, when: '' };
-  const left = (state.sessions[at] || []).filter((s) => new Date(s.closes) > now), open = left[0] && new Date(left[0].opens) <= now;
-  const last = (s) => { const n = left[left.indexOf(s) + 1]; return n ? week(n.day) !== week(s.day) : new Date(s.day).getUTCDay() === 5; };  // the week's last session: no buy near its close
+  const left = sessionsLeft(m, now), open = left[0] && new Date(left[0].opens) <= now;
   const on = (s, how) => (s ? { when: `${s.day === marketDay(at) ? 'today' : dayName(new Date(s.day))}, ${how}`, at: s.day } : { when: '' });
-  const evening = left.find((s) => !last(s)), ix = t.index, resting = open && last(left[0]);
+  const evening = left.find((s) => !endsWeek(left, s)), ix = t.index, resting = open && endsWeek(left, left[0]);
   if (ix?.test) {
     if (!ix.weak) return { why: 'No rule makes money in its test, so nothing is bought.', when: '' };
     return { why: resting ? 'Nothing is bought on the week\'s last session.' : `Buys only when the Nasdaq-100 closes in the lowest ${prob(ix.weak)} of its day.${ix.day?.at != null ? ` The last close was at ${prob(ix.day.at)}.` : ''}`, ...on(evening, 'after the close') };
@@ -293,7 +300,7 @@ function renderMarket() {
   renderToday();
   const nx = nextOf(m), money = (x) => `${num(100 * x, 1)}% of the money traded`;
   const off = t?.buys === false, only = t?.buys === 'near';  // config/buys.json, as the bridge reads it: none; near the close alone
-  $('next-note').textContent = t?.stopped ? `No new buys in any market: ${t.stopped}. What is held keeps its stop and its sale.` : t?.paused ? `No new shares in this market for now: ${t.paused}. What it holds keeps its stop and its sale.` : off ? 'New buys are switched off in this market. What it holds keeps its stop and its sale.' : only ? 'This market only buys near the close, so the orders below are not placed.' : !nx ? 'Loading…' : !nx.money ? `After the close of ${nx.asOf || '?'}: no money for this market, so no orders (its record, the bridge's own code on the 5-minute bars, is not positive).` : !nx.orders.length ? `After the close of ${nx.asOf || '?'}.`
+  $('next-note').textContent = t?.stopped ? `No new buys in any market: ${t.stopped}. What is held keeps its stop and its sale.` : t?.paused ? `No new shares in this market for now: ${t.paused}. What it holds keeps its stop and its sale.` : off ? 'New buys are switched off in this market. What it holds keeps its stop and its sale.' : only ? 'This market only buys near the close.' : !nx ? 'Loading…' : !nx.money ? `After the close of ${nx.asOf || '?'}: no money for this market, so no orders (its record, the bridge's own code on the 5-minute bars, is not positive).` : !nx.orders.length ? `After the close of ${nx.asOf || '?'}.`
     : `After the close of ${nx.asOf || '?'}, ranked by the expected return after costs; P(net gain) is each order's chance, calibrated on the model's earlier orders. ${nx.budget ? `The market's money (${money(nx.budget.total)}) places them in this order 5 minutes after the open as far as it goes, no margin; ${nx.waiting ? `the ${nx.waiting} waiting are bought only as money frees up (a position sold, an order that cannot fill)` : 'all of them fit'}. ` : ''}Once bought, its take-profit and stop work at IBKR until one sells it or the close of its last session does.`;
   const ix = t?.index;  // the index trade (INDEX's: the bridge's dip.json)
   if (ix?.test && !off) $('next-note').textContent = `INDEX trades the Nasdaq-100 through an index CFD (${ix.index}): ${ix.weak ? `bought just after New York's close when the day ends in the lowest ${prob(ix.weak)} of its range, with a stop that rises with the price, sold after a close over the last day's high or by the week's last close` : 'nothing bought while no rule makes money'}. The day of ${ix.day.date} ended at ${prob(ix.day.at)} of its range. Its test since ${ix.test.from.slice(0, 4)}, each year on settings learnt before it: ${ix.test.bought} trades, ${ix.test.won} won, ${pct(ix.test.after, 2)} each after costs.`;
@@ -302,12 +309,13 @@ function renderMarket() {
     $('next-note').textContent += ` Near the close: ${near.under && !near.under.now ? `no buys while its index fund (${near.under.fund.split(':').pop()}) is over its 200-day average. Under it, one share a day` : "one more share a day, the best on the prices then, with a stop, sold by the week's last close, while it still pays at what IBKR charges"}. Its test: ${near.bought} trades, ${pct(near.after, 2)} each after costs.`;
   }
   const night = state.next[m]?.night;
-  if (night?.bought && !off) $('next-note').textContent += ` Over a night: shares that tend to rise while the market is shut, bought 10 minutes before the close and sold in the next opening auction. ${!night.pays ? 'None is bought while its own test loses money.' : night.picks?.length ? `The evening's best: ${night.picks.slice(0, night.slots).map((p) => p.ticker.split(':').pop()).join(', ')}.` : 'None promises enough for the next one.'} Its test: ${night.bought} trades, ${night.won} won, ${pct(night.after, 2)} each after costs; ${night.real.bought} of them on real 5-minute prices, ${pct(night.real.after, 2)} each.`;
+  if (night?.bought && !off) $('next-note').textContent += ` Over a night: shares that tend to rise while the market is shut, bought 10 minutes before the close and sold in the next opening auction. Every share that should gain after its costs is bought on the paper account. Its test${night.pays ? '' : ' loses money on real prices, so these are practice'}: ${night.bought} trades, ${night.won} won, ${pct(night.after, 2)} each after costs; ${night.real.bought} of them on real 5-minute prices, ${pct(night.real.after, 2)} each.`;
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
   table($('next'), [['Share'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
     (ix?.test ? [] : nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [off || only ? 'not placed: buys are off' : o.placed === false ? 'waiting for money' : `placed near the open${o.capital ? ` · ${money(o.capital)}` : ''}`, 'under'],
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'near the open'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num'],
-      [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
+      [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]])
+      .concat(nightsOf(m).map((p) => [[p.ticker, '', () => openChart([m], p.ticker)], [`bought 10 minutes before the close, sold at the next open · ${p.why}`, 'under'], ['at market', 'num'], ['none', 'num'], ['none', 'num'], ['one night', 'num'], ['–'], [pct(p.promise, 2), `num ${tone(p.promise)}`]])),
     ix?.test ? 'Decided once New York has closed.' : !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
   renderTemplates(m);
   renderTests(m);
@@ -318,14 +326,14 @@ function renderTemplates(m) {
   const t = state.next[m]?.templates, said = { chart: 'Last 20 sessions', nights: 'Nights only, a year' }, count = (n) => n.toLocaleString('en-GB');
   $('templates').hidden = !t?.least;
   if (!t?.least) return;
-  $('templates-note').textContent = `The shapes that keep coming back, and what the next night made after each (bought near the close, sold at the next open) over the average share, before costs. Only the most promising shares bought, five a night at most and each year on what the years before it taught, they made ${pct(t.after, 2)} a trade after costs over ${count(t.bought)} trades. Given another share's nights, which is luck alone: ${t.luck.bought ? `${pct(t.luck.after, 2)} over ${count(t.luck.bought)}` : 'no trade'}.`;
+  $('templates-note').textContent = `The shapes that keep coming back, and what the next night made after each (bought near the close, sold at the next open) over the average share, before costs. The most promising shares (over ${pct(t.least, 2)} now), five a night at most and each year on what the years before it taught, made ${pct(t.after, 2)} a trade after costs over ${count(t.bought)} trades. Given another share's nights, which is luck alone: ${t.luck.bought ? `${pct(t.luck.after, 2)} over ${count(t.luck.bought)}` : 'no trade'}.`;
   $('shapes').replaceChildren(...t.templates.map((x) => {
     const f = el('figure'), c = el('figcaption', said[x.kind]);
     c.append(el('b', `${pct(x.over, 2)} a night`, tone(x.over)), el('span', `seen ${count(x.seen)} times`));
     f.append(shape(`${said[x.kind]}: ${pct(x.over, 2)} a night`, x.shape), c);
     return f;
   }));
-  $('like-note').textContent = `Only shares expected to make more than ${pct(t.least, 2)} after costs: what the trades before say is the surest to pay. The solid line is the share, the dashed one the shape it is closest to. These are matches, not orders, and no night is held over a weekend.`;
+  $('like-note').textContent = 'Every share expected to gain after its costs. Each joins the next session\'s orders above. The solid line is the share, the dashed one the shape it is closest to.';
   table($('like'), [['Share'], ['Expected', 'num'], [said.chart], [said.nights]],
     t.next.map((x) => [[x.ticker], [pct(x.promise, 2), `num ${tone(x.promise)}`], [shape(`${x.ticker}, ${said.chart}`, x.chart, x.like), 'little'], [shape(`${x.ticker}, ${said.nights}`, x.nights, x.nightsLike), 'little']]), t.best ? `None now. The best, ${t.best.ticker}, is expected to make ${pct(t.best.promise, 2)}.` : 'None now.');
 }
@@ -334,7 +342,7 @@ function renderTemplates(m) {
 // data/<market>.json), the index trade's (the bridge's dip.json)
 function renderTests(m) {
   const { night, near } = state.next[m] || {}, day = (d) => new Date(d).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
-  const rows = [[night, night?.pays ? 'overnight' : 'overnight (blocked: its test loses)'], [near, 'near the close'], [state.trades[m]?.index?.test, 'after a weak close']]
+  const rows = [[night, night?.pays ? 'overnight' : 'overnight (its test loses)'], [near, 'near the close'], [state.trades[m]?.index?.test, 'after a weak close']]
     .flatMap(([test, how]) => (test?.last || []).map((x) => ({ ...x, how }))).sort((a, b) => b.bought.localeCompare(a.bought) || b.after - a.after).slice(0, 20);
   $('tests').hidden = !rows.length;
   table($('tests-rows'), [['Share'], ['After costs', 'num'], ['Bought'], ['Sold'], ['How']], rows.map((x) => [[x.ticker], [chip(x.after), 'num'], [day(x.bought)], [day(x.sold)], [x.how]]), '');

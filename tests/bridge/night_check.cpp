@@ -66,14 +66,14 @@ int main() {
   const fs::path dir = fs::temp_directory_path() / ("ofm-night-" + std::to_string(::getpid()));
   fs::create_directories(dir);
   const fs::path file = dir / "night-APAC.json";
-  const auto step = [&](Market& b, const std::string& day, const std::string& action, const ojson& book = ojson::object(), double money = 0, const std::set<std::string>& others = {}) {
+  const auto step = [&](Market& b, const std::string& day, const std::string& action, const ojson& book = ojson::object(), bool buying = false, const std::set<std::string>& others = {}) {
     nights::Nights n(b, "APAC", day, file);
-    return n.run(action, book, money, others);
+    return n.run(action, book, buying, others);
   };
   const auto kept = [&] { return ojson::parse(std::ifstream(file)); };
   const auto sydney = [&](const std::string& day, int h, int m) { bridge::clock() = [=] { return floor<seconds>(sch::zoneOf("APAC")->to_sys(local_days{parseDay(day).time_since_epoch()} + hours(h) + minutes(m))); }; };
   const auto pick = [](const char* t) { return ojson{{"ticker", t}, {"promise", 0.004}, {"cost", 0.003}, {"why", "often up at night"}}; };
-  const ojson book = {{"asOf", "2026-11-30"}, {"order", 4500.0}, {"slots", 2}, {"probe", "ASX:BHP"}, {"test", {{"pays", true}}}, {"picks", {pick("ASX:BBB"), pick("ASX:CCC"), pick("ASX:DDD")}}};
+  const ojson book = {{"asOf", "2026-11-30"}, {"order", 4500.0}, {"slots", 2}, {"probe", "ASX:BHP"}, {"test", {{"pays", false}}}, {"picks", {pick("ASX:BBB"), pick("ASX:CCC"), pick("ASX:DDD")}}};
   ojson empty = book;
   empty["picks"] = ojson::array();
 
@@ -83,25 +83,21 @@ int main() {
   sydney("2026-12-01", 15, 50);
   auto r = step(b, "2026-12-01", "plan", empty);
   expect(r.first && b.trades.empty() && b.askedOf.size() == 1 && b.askedOf[0].tif == "OPG" && kept()["auction"]["taken"] == true, "nothing picked: asked on the exchange's busiest share, nothing placed: " + r.second);
-  r = step(b, "2026-12-01", "buy", empty, 20000);
+  r = step(b, "2026-12-01", "buy", empty, true);
   expect(r.first && b.trades.empty(), "nothing picked, nothing bought: " + r.second);
-  ojson losing = book;
-  losing["test"]["pays"] = false;
-  r = step(b, "2026-12-01", "buy", losing, 20000);
-  expect(r.first && b.trades.empty(), "its own test loses: nothing bought: " + r.second);
-  r = step(b, "2026-12-01", "buy", book, 0);
-  expect(r.first && b.trades.empty(), "no money, nothing bought: " + r.second);
+  r = step(b, "2026-12-01", "buy", book);
+  expect(r.first && b.trades.empty(), "the market's buys off, nothing bought: " + r.second);
   b.wouldSay["MKT"] = {"dead", {"387: Unsupported order type for this exchange"}};
-  r = step(b, "2026-12-01", "buy", book, 20000);
+  r = step(b, "2026-12-01", "buy", book, true);
   expect(!r.first && b.trades.empty(), "the auction's sale not taken by IBKR: nothing bought: " + r.second);
   b.wouldSay["MKT"] = {"taken", {}, 10, "GBP"};
-  r = step(b, "2026-12-01", "buy", book, 20000);
+  r = step(b, "2026-12-01", "buy", book, true);
   expect(!r.first && b.trades.empty(), "IBKR's fee over what the test counts: nothing bought: " + r.second);
   b.wouldSay["MKT"] = {"taken", {}, 5, "GBP"};
-  r = step(b, "2026-12-01", "buy", book, 20000);
+  r = step(b, "2026-12-01", "buy", book, true);
   expect(r.first && b.trades.size() == 2 && b.trades[0]->share.symbol == "BBB" && b.trades[0]->order.qty == 37 && b.trades[1]->order.qty == 56 && kept()["held"]["BBB"]["entry"] == 120.0,
-         "the two best bought, an order's worth each: " + r.second);
-  r = step(b, "2026-12-01", "buy", book, 20000);
+         "the two best bought, an order's worth each, though its test loses: " + r.second);
+  r = step(b, "2026-12-01", "buy", book, true);
   expect(b.trades.size() == 2, "asked again the same day: nothing bought twice: " + r.second);
   r = step(b, "2026-12-01", "open");
   expect(r.first && b.trades.size() == 2, "the day they are bought nothing is sold");
@@ -125,7 +121,7 @@ int main() {
   // the auction misses a sale, twice: sold at market, and then nothing more is bought
   for (const auto& [day, next] : {std::pair{"2026-12-02", "2026-12-03"}, {"2026-12-07", "2026-12-08"}}) {
     sydney(day, 15, 50);
-    step(b, day, "buy", book, 4500);
+    step(b, day, "buy", book, true);
     step(b, day, "sell");
     sydney(next, 10, 35);
     b.fillsFrom = b.fillList.size();
@@ -137,46 +133,44 @@ int main() {
     test::FakeBroker w;  // fills nothing by itself
     const fs::path own = dir / "working.json";
     sydney("2026-12-08", 15, 50);
-    nights::Nights(w, "APAC", "2026-12-08", own).run("buy", book, 20000);
+    nights::Nights(w, "APAC", "2026-12-08", own).run("buy", book, true);
     const std::size_t sent = w.trades.size();
-    r = nights::Nights(w, "APAC", "2026-12-08", own).run("buy", book, 20000);
+    r = nights::Nights(w, "APAC", "2026-12-08", own).run("buy", book, true);
     expect(sent == 2 && w.trades.size() == 2, "a buy still working is not sent again: " + r.second);
   }
   const std::size_t before = b.trades.size();
   sydney("2026-12-08", 15, 50);
-  r = step(b, "2026-12-08", "buy", book, 20000);
+  r = step(b, "2026-12-08", "buy", book, true);
   expect(r.first && b.trades.size() == before && kept()["missed"] == 2, "two missed in a row: nothing more bought: " + r.second);
 
-  // the week's last session, money for one, a share already held, and a sale asked for now
+  // the week's last session, a share already held, and a sale asked for now
   fs::remove(file);
   Market c;
   c.priceOf = b.priceOf;
   sydney("2026-12-04", 15, 50);
-  r = step(c, "2026-12-04", "buy", book, 20000);
+  r = step(c, "2026-12-04", "buy", book, true);
   expect(r.first && c.trades.empty(), "the week's last session: " + r.second);
   sydney("2026-12-07", 15, 50);
   c.place(c.qualify({0, "BBB", "ASX", "", "AUD"}), NewOrder::of("BUY", "MKT", 10, 0, 0, "ofm-APACH-2026-12-07", "DAY"));
-  r = step(c, "2026-12-07", "buy", book, 6000, {"CCC"});
-  expect(c.trades.size() == 2 && c.trades[1]->share.symbol == "DDD" && kept()["held"].size() == 1, "a share another book holds and one it plans left alone, and only what the money is enough for: " + r.second);
+  r = step(c, "2026-12-07", "buy", book, true, {"CCC"});
+  expect(c.trades.size() == 2 && c.trades[1]->share.symbol == "DDD" && kept()["held"].size() == 1, "a share another book holds and one it plans left alone: " + r.second);
   step(c, "2026-12-07", "sell");
   r = step(c, "2026-12-07", "now");
   expect(r.first && c.waiting().empty() && c.positions().size() == 1 && c.positions()[0].share.symbol == "BBB" && kept()["held"].empty(), "sold now, its auction's sale gone first, the other book's share kept: " + r.second);
 
-  {  // London's, as CFDs: sized on the share's price in pence, what another book holds there taken off the money
+  {  // London's, as CFDs: sized on the share's price in pence
     Market u;
-    u.magnifier = 100, u.priceOf = {{"AAA", 250}, {"XXX", 100}}, u.quoteOf["AAA"] = {{"last", 250}};
+    u.magnifier = 100, u.priceOf = {{"AAA", 250}}, u.quoteOf["AAA"] = {{"last", 250}};
     bridge::clock() = [] { return floor<seconds>(sch::zoneOf("UK")->to_sys(local_days{parseDay("2026-12-01").time_since_epoch()} + 16h + 20min)); };
-    const Share other = u.qualify({0, "XXX", "LSE", "", "GBP"});
-    u.place(other, NewOrder::of("BUY", "MKT", 1000, 0, 0, "ofm-UKH-2026-12-01", "DAY"));
     ojson uk = book;
     uk["cfd"] = true, uk["order"] = 2000.0, uk["slots"] = 1, uk["probe"] = "AAA", uk["picks"] = {pick("AAA")};
     const fs::path own = dir / "night-UK.json";
-    const auto london = [&](const std::string& action) { return nights::Nights(u, "UK", "2026-12-01", own).run(action, uk, 2500); };
+    const auto london = [&](const std::string& action) { return nights::Nights(u, "UK", "2026-12-01", own).run(action, uk, true); };
     r = london("buy");
     const auto& t = *u.trades.back();
-    expect(r.first && u.trades.size() == 2 && t.share.secType == "CFD" && t.order.qty == 600 && t.order.ref == "ofm-UKN-2026-12-01", "1,500 of London's money left: 600 CFDs at 250p: " + r.second);
+    expect(r.first && u.trades.size() == 1 && t.share.secType == "CFD" && t.order.qty == 800 && t.order.ref == "ofm-UKN-2026-12-01", "an order of 2,000: 800 CFDs at 250p: " + r.second);
     r = london("sell");
-    expect(r.first && u.waiting().size() == 1 && u.waiting()[0].share.secType == "CFD" && u.waiting()[0].qty == 600, "and the CFDs' sale for the opening auction: " + r.second);
+    expect(r.first && u.waiting().size() == 1 && u.waiting()[0].share.secType == "CFD" && u.waiting()[0].qty == 800, "and the CFDs' sale for the opening auction: " + r.second);
   }
 
   // the steps on each market's own times
