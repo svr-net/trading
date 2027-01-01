@@ -80,7 +80,7 @@ Every order, whichever step or request asks for it, passes one check before it l
 | `stop` | `false` | the kill switch: `true` stops the new buys in every market |
 | `dayLoss` | 1% | lost since 17:00 in New York: no new buys until the next 17:00 |
 | `drawdown` | 8% | under the account's highest value, on two reads in a row: no new buys until a person sets `resumed` to the day's date |
-| `perShare` | 5% | the most in one share, what is held and what is still being bought included |
+| `perShare` | 5% | the most in one share, what is held and what is still being bought included; the scan judges and sizes every order within it |
 | `perIndex` | 50% | the most in the index CFD, at its full exposure |
 | `perFund` | 30% | the most in the world fund (2e3); not in the file unless it is changed |
 | `invested` | 100% | the most in everything together: nothing on margin |

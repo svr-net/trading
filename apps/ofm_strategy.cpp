@@ -81,7 +81,7 @@ struct Options {
   std::string lead;         // --lead FILE: the lead market's move each of its sessions, "date,move" (ofm_scan lead)
   std::map<std::string, double> params;
   double capital = 5000, advShare = 0.01, minOrder = 500;
-  double money = 0;  // --money: the market's money for the book: its number of orders learnt each evening (0: --slots)
+  double money = 0;  // --money: the market's money for the book: its number of orders learnt each evening, each at most --capital (0: --slots)
   std::string levels, levelsFor;  // --levels FILE: the desk shares' learnt bracket each day; --levels-for A,B: more of them
   std::size_t slots = 5, roll = 5;
   bool tiered = false, list = false;
@@ -382,7 +382,7 @@ struct Row {  // an order of the backtest
   bool filled = false, closed = false, stopped = false;
   std::size_t since = 0, days = 0;
   double trip = 0;   // netrec: its round trip at the broker, charged in the record (as a part of the slot)
-  double w = 0;      // its part of the money (1 / the book's number of orders the evening it was decided)
+  double w = 0;      // its part of the money, as the evening it was decided
   double frac = 1;   // netrec: the part of the slot its order fills (at most advShare of the share's traded value)
 };
 
@@ -1334,11 +1334,12 @@ int main(int argc, char** argv) {
     return X / E - 1;
   };
   std::size_t nStale = 0;
-  // --money: the book's number of orders learnt each evening, so an order's amount: the money over it (else --capital)
+  // --money: the book's number of orders learnt each evening, so an order's amount: the money over it, at most --capital
+  // (without --money: --capital)
   std::vector<std::size_t> countAt(T, 0);
-  const auto amountAt = [&](std::size_t t) { return o.money > 0 && countAt[t] ? o.money / double(countAt[t]) : o.capital; };
+  const auto amountAt = [&](std::size_t t) { return o.money > 0 && countAt[t] ? std::min(o.money / double(countAt[t]), o.capital) : o.capital; };
   // A share's round trip at the broker for an order of `each` at day t, as a fraction of the order. The choice and the
-  // behaviour know it for one order of all the money (o.capital); an order the money is split into pays more (the
+  // behaviour know it for the largest order (o.capital); a smaller one the money is split into pays more (the
   // minimum commission), counted where the number of orders is chosen and on the final orders.
   const auto tripOf = [&](std::size_t t, std::size_t i, double each) {
     const double v = d.value[t * N + i], c = d.Cf[t * N + i];
@@ -1630,13 +1631,13 @@ int main(int argc, char** argv) {
           // 3: the raw returns (the market's move in); 4: alike on average (average linkage)
           group = P["groups"] >= 2 ? strat::groupsAlike(rets, P["groups"] != 3, P["groups"] == 4) : strat::groupsOf(rets, std::min(k, cand.size()));
         }
-        if (o.money > 0) {  // the number of orders learnt with the book: the money split evenly over them
+        if (o.money > 0) {  // the number of orders learnt with the book: the money split evenly over them, none over o.capital
           const auto sizeOf = [&](std::size_t j, std::size_t m) {  // an order at m: its part of its slot, its dearer round trip
             const std::size_t i = cand[j];
-            const double each = o.money / double(m), price = d.Cf[t * N + i] / unit, v = d.value[t * N + i];
+            const double slot = o.money / double(m), each = std::min(slot, o.capital), price = d.Cf[t * N + i] / unit, v = d.value[t * N + i];
             const double amount = std::isfinite(v) && v > 0 ? std::min(each, o.advShare * v) : each;  // at most what it trades
             if (!(amount >= price && amount >= o.minOrder) || !viable(t, i, each)) return strat::McSize{};
-            return strat::McSize{amount / each, tripOf(t, i, each) - tripOf(t, i, o.capital)};
+            return strat::McSize{amount / slot, tripOf(t, i, each) - tripOf(t, i, o.capital)};
           };
           const auto mcc = strat::mcChooseCount(rr, cand.size(), paths, P["mcesl"], group, sizeOf);
           // the list in the simulation's order (its futures after each order's round trip), every group's representative:
@@ -1774,7 +1775,7 @@ int main(int argc, char** argv) {
         << ",\"bracketTake\":" << (takeOf(L, x.i) > 0 ? jnum(takeOf(L, x.i)) : "null") << ",\"bracketStop\":" << (stopOf(L, x.i) > 0 ? jnum(stopOf(L, x.i)) : "null")
         << ",\"exitAbove\":null,\"days\":" << holdOf(L, x.i) << ",\"holdDays\":" << jnum(holdDays) << ",\"expected\":" << jnum(x.net)
         << ",\"ifFilled\":" << jnum(ifFilled) << ",\"gross\":" << jnum(x.gross) << ",\"fill\":" << jnum(std::isfinite(x.fill) ? x.fill : 0.0) << ",\"capital\":" << jnum(x.value, "%.2f")
-        << ",\"maxCapital\":" << jnum(o.advShare * d.value[L * N + x.i], "%.2f") << ",\"cost\":" << jnum(x.cost)
+        << ",\"maxCapital\":" << jnum(std::min(o.advShare * d.value[L * N + x.i], o.money > 0 ? o.capital : INFINITY), "%.2f") << ",\"cost\":" << jnum(x.cost)
         << ",\"costAmount\":" << jnum(x.cost * x.value, "%.4g") << ",\"stampFree\":" << (costs.stampFree.count(d.tickers[x.i]) ? "true" : "false") << ",\"rank\":" << x.rank + 1
         << ",\"sigma\":" << jnum(d.sigma[L * N + x.i]) << "}";
     };
@@ -1899,9 +1900,9 @@ int main(int argc, char** argv) {
       if (Cj > 0) day += (Cj / c.mark - 1) * r.frac * r.w, c.mark = Cj;
       --c.left, ++it;
     }
-    // the book's orders: each its part of the money (1/k; --money: 1 / the evening's learnt count), into the money the
+    // the book's orders: each its part of the money (1/k; --money: its amount at the evening's learnt count), into the money the
     // held ones leave (mcgrow: every order the simulation chose, the held ones aside)
-    const double wNew = o.money > 0 ? (countAt[t] ? 1.0 / double(countAt[t]) : 0.0) : 1.0 / double(k);
+    const double wNew = o.money > 0 ? (countAt[t] ? amountAt(t) / o.money : 0.0) : 1.0 / double(k);
     double free = P["mcgrow"] > 0 ? double(target.size()) * wNew : 1.0;
     if (!(P["mcgrow"] > 0))
       for (const auto& [ci, cc] : carry) free -= rows[cc.row].w;

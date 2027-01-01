@@ -839,6 +839,12 @@ int waitFor(Proc p) {
   return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
 }
 
+// The most one order may be, in EUR: what the bridge lets one share be of the account (config/risk.json), and 3% under it, as
+// the account may be worth a little less once the order is placed.
+double mostOf(const ojson& acc, double daily) {
+  return 0.97 * readOJson("config/risk.json").at("perShare").get<double>() * (daily + acc.value("reserve", 0.0));
+}
+
 // The engine's arguments with --capital at amount, and --venues' amounts scaled to it.
 std::vector<std::string> withCapital(std::vector<std::string> a, double amount, const std::string& tag) {
   double base = 0;
@@ -1082,9 +1088,10 @@ int cmdRun(const std::vector<std::string>& args) {
   const auto rates = fxRates(fxPath);
   const double daily = dailyOf(acc, rates);
   const std::string mcur = CURRENCY.at(market);
+  double most = INFINITY;  // an order's most, in the market's currency: judged and placed at the same size
   if (daily > 0) {  // the runs at the whole limit (the record then shares it out)
     if (cur != "EUR" || !rates.count(mcur)) die(market + ": no rate for " + mcur + " (or the limit's currency " + cur + " is not EUR)");
-    total = daily * rates.at(mcur);
+    total = daily * rates.at(mcur), most = mostOf(acc, daily) * rates.at(mcur);
     if (learnt) {
       // every market judged at the same size every evening: an equal part of the account's money among the markets.
       // Never at its own last share: that made a loop (its share set its orders' size, the size its record, the record
@@ -1094,7 +1101,7 @@ int cmdRun(const std::vector<std::string>& args) {
       const double part = 1.0 / double(std::max<std::size_t>(1, config["markets"].size()));
       total *= part;
       std::cout << "budget:   " << market << " judged at " << f("%.0f", 100 * part) << "% of the account's money (" << thousands(total) << " " << mcur
-                << "): an equal part among the " << config["markets"].size() << " markets\n";
+                << "): an equal part among the " << config["markets"].size() << " markets, an order at most " << thousands(most) << "\n";
     }
   }
   // The runs the memory allows at once (a large market's run holds about 1 GB per million share-days).
@@ -1137,7 +1144,7 @@ int cmdRun(const std::vector<std::string>& args) {
         env["X_NPICK"] = std::to_string(cd.k), env["X_TRADELOG"] = "data/budget/trades-" + cd.id + ".csv";
         env["OFM_THREADS"] = threadsOf(std::min(width, cands.size()));
         std::vector<std::string> cmd = engine;
-        const auto wa = withCapital(argsOf(cd), twoFigures(total / cd.k), cd.id);
+        const auto wa = withCapital(argsOf(cd), twoFigures(std::min(total / cd.k, most)), cd.id);
         cmd.insert(cmd.end(), wa.begin(), wa.end());
         if (learnt) cmd.push_back("--money"), cmd.push_back(g(total));
         for (const char* x : {"--json", "--orders"}) cmd.push_back(x), cmd.push_back(std::string("data/budget/") + (x[2] == 'j' ? "report-" : "orders-") + cd.id + ".json");
@@ -1192,7 +1199,7 @@ int cmdRun(const std::vector<std::string>& args) {
     if (checksDir && *checksDir) setenv("OFM_CHECKS_CACHE", fs::absolute(checksDir).c_str(), 1), checksDir = std::getenv("OFM_CHECKS_CACHE");
     // the checks' engine arguments: the budget run's, its files' paths absolute (the checks run in their own folders)
     const auto checksFile = [&](const Cand& cd) {
-      std::vector<std::string> ra = withCapital(argsOf(cd), twoFigures(total / cd.k), cd.id);
+      std::vector<std::string> ra = withCapital(argsOf(cd), twoFigures(std::min(total / cd.k, most)), cd.id);
       if (learnt) ra.push_back("--money"), ra.push_back(g(total));
       ra.push_back("--slots"), ra.push_back(std::to_string(cd.k));  // as the run's (its X_NPICK), as the live checks' (writeRescan)
       ra = checksArgs(engine, ra);
@@ -1378,7 +1385,7 @@ int cmdRun(const std::vector<std::string>& args) {
         auto env = senv;
         env["X_NPICK"] = Kk, env["OFM_THREADS"] = threadsOf(std::min(w, kks.size()));
         std::vector<std::string> cmd = engine;
-        const auto wa = withCapital(finalArgs, money / kk, "final-" + Kk);
+        const auto wa = withCapital(finalArgs, std::min(money / kk, most), "final-" + Kk);
         cmd.insert(cmd.end(), wa.begin(), wa.end());
         if (learnt) cmd.push_back("--money"), cmd.push_back(g(money));
         cmd.insert(cmd.end(), {"--json", "data/budget/final-" + Kk + ".json", "--orders", "data/budget/final-orders-" + Kk + ".json", "--net", "data/budget/net-" + Kk + ".bin",
@@ -1432,7 +1439,7 @@ int cmdRun(const std::vector<std::string>& args) {
     fs::copy_file("data/budget/final-orders-" + Kb + ".json", "data/budget/orders-" + Kb + ".json", fs::copy_options::overwrite_existing);
     fs::copy_file("data/budget/final-" + Kb + ".txt", "data/budget/report-" + Kb + ".txt", fs::copy_options::overwrite_existing);
     if (publish) {
-      auto ra = withCapital(finalArgs, money / nxt, "final-" + Kb);
+      auto ra = withCapital(finalArgs, std::min(money / nxt, most), "final-" + Kb);
       if (learnt) ra.push_back("--money"), ra.push_back(g(money));
       writeRescan(checksArgs(engine, ra), "data/budget/net-" + Kb + ".bin", nxt);
     }
@@ -1901,6 +1908,7 @@ struct Evening {
     // IBKR's commission plan as the account's own fills show it (the bridge's state: bridge::pricing); not known: the dearer, fixed
     tiered = tryOJson(store + "/bridge/cloud/US/state.json", desk) && desk.is_object() && desk.value("pricing", std::string()) == "tiered";
   }
+  double most() const { return mostOf(acc, daily) * rate(); }
   double rate() const { return rates.count(CURRENCY.at(market)) ? rates.at(CURRENCY.at(market)) : 0.0; }
   double money(const std::map<int, double>& test, double none) const {  // `none`: when the market has none
     Record r = ordinary;
@@ -1922,7 +1930,7 @@ int cmdNear(const std::vector<std::string>& a) {
   const Evening e(market, store);
   const ojson setting = e.config["markets"][market].value("near", ojson());
   const near::Book b = near::evening(market, setting.is_object() ? setting.value("under", std::string()) : "", store, a[3], [&](const std::string& m) { return e.costs(m); },
-                                     [&](const auto& test) { return e.money(test, near::kOrder * near::kSlots); });
+                                     [&](const auto& test) { return std::min(e.money(test, near::kOrder * near::kSlots), e.most() * near::kSlots); });
   writeFile(store + "/orders/" + market + "-near.json", b.json().dump());
   writeFile(a[4], b.test.dump());
   std::printf("near-close: %s after %s: %d bought of %d sessions, %d won, %+.2f%% a trade before costs, %+.2f%% after; %zu shares to rank next\n", market.c_str(), b.asOf.c_str(),
@@ -1941,7 +1949,7 @@ int cmdNight(const std::vector<std::string>& a) {
   const ojson setting = e.config["markets"][market].at("night");
   Costs costs = e.costs(market);
   costs.cfd = setting.value("cfd", false);
-  const double one = readOJson("config/risk.json").at("perShare").get<double>() * (e.daily + e.acc.value("reserve", 0.0)) * e.rate(), most = one >= MIN_ORDER ? one : near::kOrder;
+  const double most = e.most() >= MIN_ORDER ? e.most() : near::kOrder;
   const night::Book b = night::evening(market, setting.value("exchanges", std::vector<std::string>()), store, a[3], costs, most, [&](const auto& test) { return e.money(test, most); });
   writeFile(store + "/orders/" + market + "-night.json", b.json().dump());
   ojson report = b.test;
