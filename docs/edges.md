@@ -474,7 +474,7 @@ same five ways. Only the nights repeat, in every market. Each market at its own 
 - With each share's nights shuffled Australia makes nothing, the US and the EU still half of theirs: there it is a few shares that rose by night all along, not a behaviour that says when.
 - Buying the day, two or three sessions or the week, and selling any of them short, pays in no market (every t under 1.5 after costs).
 
-Built from it: Australia's nights (`include/scan/night.hpp`, `include/bridge/night.hpp`), on both voices. Its own test at the account's order size: 784 nights, 51% won, +0.40% each, all eight years up; 3,240 and +0.32% with five orders a night.
+Built from it: Australia's nights (`include/scan/night.hpp`, `include/bridge/night.hpp`), on both voices. Its own test at the account's order size: 784 nights, 51% won, +0.38% each, seven of eight years up (2021 -0.09%); 3,240 and +0.32% with five orders a night.
 
 ## What the numbers leave out
 
