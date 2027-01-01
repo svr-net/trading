@@ -281,7 +281,7 @@ class Bridge {
     s["funded"] = marketBuys(m) == Buys::all && st.contains("money") && st["money"].is_number() && st["money"].get<double>() > 0;
     return s;
   }
-  // the shares the model placed in this market lately (the leftovers step's only shares; never the book's)
+  // the shares the model placed in this market lately (the leftovers step's only shares; never the book's, nor the night's)
   std::vector<std::string> modelTickers(const std::string& m) const {
     const std::string since = std::format("{:%F}", floor<days>(clockNow()) - days(10));
     std::set<std::string> out;
@@ -292,6 +292,7 @@ class Bridge {
           if (o.is_object() && o.contains("ticker")) out.insert(o["ticker"].get<std::string>());
     }
     auto keep = holdSymbols(m);
+    if (m == nights::kMarket) keep.merge(symbolsIn(nightState(), {"held"}));
     std::vector<std::string> v;
     for (const auto& t : out)
       if (!keep.count(t.substr(t.rfind(':') == std::string::npos ? 0 : t.rfind(':') + 1))) v.push_back(t);
@@ -564,7 +565,7 @@ class Bridge {
       const ojson r = isolated("night trades " + action, kJobSeconds, [&] {
         auto ib = Ib::connect(rec::clientId(m) + 4);
         nights::Nights held(*ib, today(m), nightState());
-        const auto [done, said] = held.run(action, bk, money);
+        const auto [done, said] = held.run(action, bk, money, symbolsIn(holdState(m), {"positions", "pending", "plans"}));
         ib->close();
         return ojson{{"done", done}, {"said", said}, {"acted", held.acted()}};
       });

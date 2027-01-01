@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -37,10 +38,11 @@ class Nights {
   }
 
   // The step's outcome: whether it is done (else tried again), and what it did. `book`, `money`: the evening's, and the
-  // market's money (none: its buys are off).
-  std::pair<bool, std::string> run(const std::string& action, const ojson& book = ojson::object(), double money = 0) {
+  // market's money (none: its buys are off); `others`: the shares the market's own book holds or plans, never bought here (it
+  // would take them for its own).
+  std::pair<bool, std::string> run(const std::string& action, const ojson& book = ojson::object(), double money = 0, const std::set<std::string>& others = {}) {
     const bool ok = action == "plan"   ? plan(book)
-                    : action == "buy"  ? buy(book, money)
+                    : action == "buy"  ? buy(book, money, others)
                     : action == "sell" ? sell()
                     : action == "open" ? open()
                     : action == "now"  ? now()
@@ -110,7 +112,7 @@ class Nights {
     return taken;
   }
 
-  bool buy(const ojson& book, double money) {
+  bool buy(const ojson& book, double money, const std::set<std::string>& others) {
     const auto [session, sessions] = calendar::weekSession(kMarket, today_);
     if (session >= sessions) return say("the week's last session: nothing bought"), true;
     if (!(num(book.at("test"), "after") > 0) || book.at("picks").empty()) return say("no share promises enough after its costs: nothing bought"), true;
@@ -127,7 +129,7 @@ class Nights {
       if (left == 0 || amount < order / 2) break;
       const std::string ticker = str(p, "ticker");
       const Share c = ib_.qualify(shareOf(ticker, kMarket));
-      if (!c.valid() || !calendar::shareOpen(kMarket, ticker, today_) || heldNow(ib_, c.conId) != 0 || st_["held"].contains(c.symbol)) continue;
+      if (!c.valid() || !calendar::shareOpen(kMarket, ticker, today_) || heldNow(ib_, c.conId) != 0 || st_["held"].contains(c.symbol) || others.count(c.symbol)) continue;
       const auto q = ib_.quotes({c});
       const double last = !q.empty() && q[0].count("last") ? q[0].at("last") : NAN, px = last > 0 ? last : ib_.referenceClose(c), qty = sharesFor(p, amount, px);
       if (qty < 1) continue;

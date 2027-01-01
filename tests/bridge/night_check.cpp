@@ -65,9 +65,9 @@ int main() {
   const fs::path dir = fs::temp_directory_path() / ("ofm-night-" + std::to_string(::getpid()));
   fs::create_directories(dir);
   const fs::path file = dir / "night.json";
-  const auto step = [&](Market& b, const std::string& day, const std::string& action, const ojson& book = ojson::object(), double money = 0) {
+  const auto step = [&](Market& b, const std::string& day, const std::string& action, const ojson& book = ojson::object(), double money = 0, const std::set<std::string>& others = {}) {
     nights::Nights n(b, day, file);
-    return n.run(action, book, money);
+    return n.run(action, book, money, others);
   };
   const auto kept = [&] { return ojson::parse(std::ifstream(file)); };
   const auto sydney = [&](const std::string& day, int h, int m) { bridge::clock() = [=] { return floor<seconds>(sch::zoneOf("APAC")->to_sys(local_days{parseDay(day).time_since_epoch()} + hours(h) + minutes(m))); }; };
@@ -124,6 +124,16 @@ int main() {
     r = step(b, next, "open");
     expect(r.first && b.waiting().empty() && b.positions().empty() && kept()["held"].empty() && kept()["trades"].back()["by"] == "missed", std::string("missed by the auction: its order cancelled, sold at market once: ") + r.second);
   }
+  // a buy still working when the step is tried again: not sent twice
+  {
+    test::FakeBroker w;  // fills nothing by itself
+    const fs::path own = dir / "working.json";
+    sydney("2026-12-08", 15, 50);
+    nights::Nights(w, "2026-12-08", own).run("buy", book, 20000);
+    const std::size_t sent = w.trades.size();
+    r = nights::Nights(w, "2026-12-08", own).run("buy", book, 20000);
+    expect(sent == 2 && w.trades.size() == 2, "a buy still working is not sent again: " + r.second);
+  }
   const std::size_t before = b.trades.size();
   sydney("2026-12-08", 15, 50);
   r = step(b, "2026-12-08", "buy", book, 20000);
@@ -138,8 +148,8 @@ int main() {
   expect(r.first && c.trades.empty(), "the week's last session: " + r.second);
   sydney("2026-12-07", 15, 50);
   c.place(c.qualify({0, "BBB", "ASX", "", "AUD"}), NewOrder::of("BUY", "MKT", 10, 0, 0, "ofm-APACH-2026-12-07", "DAY"));
-  r = step(c, "2026-12-07", "buy", book, 6000);
-  expect(c.trades.size() == 2 && c.trades[1]->share.symbol == "CCC" && kept()["held"].size() == 1, "a share another book holds left alone, and only what the money is enough for: " + r.second);
+  r = step(c, "2026-12-07", "buy", book, 6000, {"CCC"});
+  expect(c.trades.size() == 2 && c.trades[1]->share.symbol == "DDD" && kept()["held"].size() == 1, "a share another book holds and one it plans left alone, and only what the money is enough for: " + r.second);
   step(c, "2026-12-07", "sell");
   r = step(c, "2026-12-07", "now");
   expect(r.first && c.waiting().empty() && c.positions().size() == 1 && c.positions()[0].share.symbol == "BBB" && kept()["held"].empty(), "sold now, its auction's sale gone first, the other book's share kept: " + r.second);
