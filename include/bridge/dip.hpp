@@ -1,4 +1,4 @@
-// The index trade: the Nasdaq-100 bought just after a weak close, one index CFD at a time (INDEX's own trades: IBKR gives
+// The index trade: the Nasdaq-100 bought just after a weak close, one position in its index CFD (INDEX's own trades: IBKR gives
 // the account no 5-minute prices for Frankfurt's funds). The signal is the index fund's day (QQQ, IBKR's daily bars): its
 // close in the lowest part of the day's range. Held until the first close over the last session's high, at most to the
 // week's last close, with a stop at IBKR that rises with the price at every 5-minute check. How weak a close and how far
@@ -18,6 +18,7 @@
 #include "bridge/broker.hpp"
 #include "bridge/calendar.hpp"
 #include "bridge/holds.hpp"
+#include "bridge/risk.hpp"
 
 namespace bridge::dip {
 
@@ -109,7 +110,14 @@ inline Learnt learn(const std::vector<Day>& d, double costs = kCosts) {
 }
 
 inline const std::string kMarket = "INDEX";
-inline constexpr double kLot = 1;  // one CFD: one dollar a point of the index
+// The size it was tested at, a part of the account, at the CFDs' full exposure: one CFD (a dollar a point) at some GBP
+// 50,000, two at 100,000 (a tenth of one short still counts). Never under one: where that is over the risk limits'
+// perIndex, they refuse it.
+inline constexpr double kSize = 0.42;
+inline double lots(const risk::Account& a, const Share& c, double price) {
+  const double n = std::floor(kSize * a.value / (price * a.rate(c.currency)) + 0.1);
+  return n > 1 ? n : 1;
+}
 // The stop's price in whole points: a multiple of any step IBKR may ask for, and nothing at some 25,000 of them. (Its steps
 // not answered, a price to the cent can be refused: 30 December 2026, the world fund's first order.)
 inline double stopAt(double level, double step) { return roundTo(level, std::max(1.0, step), "down"); }
@@ -126,7 +134,7 @@ inline Share index() {
 //   guard  every 5 minutes while it holds: the stop raised with the highest price since the buy, never lowered; missing,
 //          placed again (good till cancelled, day and night)
 //   close  just after New York's close (IBKR's prices of the fund are 15 minutes late): what it holds sold when the fund
-//          recovered, else, holding nothing, one CFD bought on a weak close with its stop. On the week's last session,
+//          recovered, else, holding nothing, its CFDs bought on a weak close with their stop. On the week's last session,
 //          before the close: what it holds sold, nothing bought.
 //   sell   what it holds sold now
 class Dip {
@@ -222,13 +230,24 @@ class Dip {
                       "% each after costs"};
   }
 
+  // The index's price now (NaN: none from IBKR), and its quoted spread.
+  std::pair<double, double> priced(const Share& c) {
+    double price = NAN, spread = NAN;
+    if (const auto q = ib_.quotes({c}); !q.empty()) {
+      for (const char* k : {"bid", "last", "ask", "close"})
+        if (!(price > 0) && q[0].count(k)) price = q[0].at(k);
+      if (q[0].count("bid") && q[0].count("ask") && q[0].at("bid") > 0 && q[0].at("ask") >= q[0].at("bid")) spread = q[0].at("ask") / q[0].at("bid") - 1;
+    }
+    return {price > 0 ? price : ib_.referenceClose(c), spread};
+  }
+
   // What a round trip costs by IBKR's own answer, its commission twice, and the spread the rule counts: the rule is learnt
   // again with it when it is over kCosts (`costs` in its state, from the next look on). The spread quoted now is only said:
   // a wide one at a quiet hour is not what the buy just after New York's close pays.
-  std::string costs(const Fate& buy, double price, double spread) {
+  std::string costs(const Fate& buy, double qty, double price, double spread) {
     if (std::isnan(buy.fee) || buy.feeCurrency != index().currency)
       return std::isnan(buy.fee) ? "IBKR did not say what it would charge; " : "IBKR would charge " + g(buy.fee) + " " + buy.feeCurrency + " an order; ";
-    const double round = 2 * buy.fee / (price * kLot) + kSpread;
+    const double round = 2 * buy.fee / (price * qty) + kSpread;
     st_["costs"] = round;
     return "IBKR would charge " + g(buy.fee) + " " + buy.feeCurrency + " an order" + (std::isnan(spread) ? "" : ", the spread now " + g(100 * spread) + "%") + ": a round trip costs " + g(100 * round) + "%, " +
            g(100 * std::max(kCosts, round)) + "% counted; ";
@@ -240,22 +259,17 @@ class Dip {
     if (st_["weak"] == 0.0 || held()) return {true, ""};
     const Share c = ib_.qualify(index());
     if (!c.valid()) return {false, "NOT READY: " + index().symbol + " not found at IBKR; "};
-    const Fate buy = ib_.wouldTake(c, order("BUY", "MKT", kLot, 0, ref_ + "-try", "DAY"));
+    const auto [price, spread] = priced(c);
+    const double qty = lots(risk::Account(ib_.accountValues()), c, price);
+    const Fate buy = ib_.wouldTake(c, order("BUY", "MKT", qty, 0, ref_ + "-try", "DAY"));
     const std::string why = said(buy.messages);
     if (buy.fate == "dead") return {why.find("no new buys") != std::string::npos, "its buy would not be taken now" + why + "; "};
-    double price = NAN, spread = NAN;
-    if (const auto q = ib_.quotes({c}); !q.empty()) {
-      for (const char* k : {"bid", "last", "ask", "close"})
-        if (!(price > 0) && q[0].count(k)) price = q[0].at(k);
-      if (q[0].count("bid") && q[0].count("ask") && q[0].at("bid") > 0 && q[0].at("ask") >= q[0].at("bid")) spread = q[0].at("ask") / q[0].at("bid") - 1;
-    }
-    if (!(price > 0)) price = ib_.referenceClose(c);
     if (!(price > 0)) return {false, "NOT READY: no price of " + index().symbol + " from IBKR; "};
     const double level = price * (1 - under()), at = stopAt(level, ib_.ticks(c).at(level));
-    const Fate stop = ib_.wouldTake(c, order("SELL", "STP", kLot, at, ref_ + "-tryL", "GTC"));
+    const Fate stop = ib_.wouldTake(c, order("SELL", "STP", qty, at, ref_ + "-tryL", "GTC"));
     if (stop.fate == "dead") return {false, "NOT READY: its stop would not be taken" + said(stop.messages) + "; "};
     const bool sure = buy.fate == "taken" && stop.fate == "taken";
-    return {true, sure ? "IBKR would take its buy and its stop; " + costs(buy, price, spread) : "IBKR did not say whether it would take its " + std::string(buy.fate == "taken" ? "stop" : "buy") + why + said(stop.messages) + "; "};
+    return {true, sure ? "IBKR would take its buy and its stop, " + g(qty) + (qty > 1 ? " CFDs; " : " CFD; ") + costs(buy, qty, price, spread) : "IBKR did not say whether it would take its " + std::string(buy.fate == "taken" ? "stop" : "buy") + why + said(stop.messages) + "; "};
   }
 
   // A position the state does not know (bought, then the state lost): from IBKR's average cost.
@@ -335,7 +349,7 @@ class Dip {
     if (!buys) return {true, where + ", a weak close, but this market's buys are off"};
     const Share c = ib_.qualify(index());
     if (!c.valid()) return {false, index().symbol + " not found at IBKR: NOT BOUGHT"};
-    const Fate f = settled(ib_, ib_.place(c, order("BUY", "MKT", kLot, 0, ref_, "DAY")), 10);
+    const Fate f = settled(ib_, ib_.place(c, order("BUY", "MKT", lots(risk::Account(ib_.accountValues()), c, priced(c).first), 0, ref_, "DAY")), 10);
     acted_ = true;
     if (f.fate != "filled") {
       // never filled later, at another price and without its stop; filled as it is being cancelled: held, with its stop

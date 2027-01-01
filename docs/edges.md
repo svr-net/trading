@@ -335,7 +335,7 @@ No forecast in it: its 163 trades, drawn again in blocks of 10, against the acco
 | two, 84% | +7.7% | -14.4% | 18% | 29% |
 | three, 126% | +11.5% | -21.1% | 51% | 63% |
 
-One it stays. More would sooner stop the engine than make it rich, and the edge is only half proven: next.
+That 42% it stays, in as many CFDs as the account is worth it (two at GBP 100,000). More would sooner stop the engine than make it rich, and the edge is only half proven: next.
 
 ## The index trade before the engine found it
 
@@ -484,6 +484,23 @@ Built from it: Australia's nights (`include/scan/night.hpp`, `include/bridge/nig
 | EU, as CFDs | +0.20%, 343, 53% won | +0.08%, 91 | buys; too few to be sure of |
 | UK, as CFDs | +0.24%, 452, 48% won | -0.40%, 62 | does not |
 | US | +0.05%, 961, 52% won | -0.38%, 217 | does not |
+
+### At GBP 100,000, and chosen on the day
+
+The fees have a least amount, so a larger account pays less of them. The same test with twice the account (5% of it an order, one a night):
+
+| A trade after costs | the whole test | on 5-minute prices |
+|---|---|---|
+| **Australia** | +0.35%, 1,238 (t 5.0) | +0.44%, 240 |
+| EU, as CFDs | +0.20%, 575 (t 2.6) | +0.20%, 186 |
+| UK, as CFDs | +0.34%, 724 (t 3.5) | +0.81%, 19: too few |
+| US | +0.10%, 1,251 (t 1.2) | -0.09%, 405 |
+
+Tried for the UK and the US, which lose at today's size: the share chosen on the day it is bought, from what its 5-minute bars showed half an hour before the close, not the evening before.
+
+- **US: no.** It looked like a cure (three a night +0.14% on 5-minute prices, 1,410, t 1.9), but with each day's words dealt to other shares it makes +0.12% (1,367, t 2.0): nights that rose for every share, not a choice. At USD 2,900 an order it loses 0.05%, and 2026 made nothing at any size.
+- **UK: not shown.** +0.10% to +0.50% by order size on 61 to 120 trades (t 1.5 at most), and at GBP 4,600 an order 2026 lost.
+- **Australia: a little better.** +0.46% (1,451, t 6.7), on 5-minute prices +0.53% (294).
 
 ## What the numbers leave out
 
