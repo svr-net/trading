@@ -103,8 +103,9 @@ function nightsOf(m) {
   return state.trades[m]?.buys === false || (left[0] && endsWeek(left, left[0])) ? [] : state.next[m]?.night?.picks || [];
 }
 // the market's day at a glance, as the bridge worked it out (its /trades: day; the counts alone)
+const placesDay = (m) => ![false, 'near'].includes(state.trades[m]?.buys);  // else its day's orders are not placed
 function dayOf(m) {
-  const t = state.trades[m], d = t?.day || {}, nx = nextOf(m), placed = t?.buys !== false && t?.buys !== 'near';  // else its orders are not placed
+  const t = state.trades[m], d = t?.day || {}, nx = nextOf(m), placed = placesDay(m);
   return { bought: d.bought || 0, held: d.held || 0, n: (placed ? nx?.placed || 0 : 0) + nightsOf(m).length, w: placed ? nx?.waiting || 0 : 0, known: Boolean(t?.day) };
 }
 // Why a market that bought nothing, holds nothing and has no order waiting does not buy, and when it next can: { why, when, at }
@@ -135,6 +136,7 @@ function idle(m, now = new Date()) {
   return { why: 'No share is expected to gain more than its costs.', ...(search && new Date(search.opens) <= now ? { when: 'today, searched every 5 minutes', at: search.day } : on(search, 'from the open')) };
 }
 function renderMarkets() {
+  renderOrders();
   const box = $('markets');
   if (!box.children.length) {
     for (const m of MARKETS) {
@@ -260,6 +262,20 @@ function renderPositions() {
     }), p ? `No positions: everything is in cash.${soonest()}` : 'Reading the account…');
   $('pos-note').textContent = p ? `${rows.length} position${rows.length === 1 ? '' : 's'} in all markets${p.age != null && !Number.isNaN(p.age) ? ` · read ${p.age < 120 ? `${p.age} s` : `${Math.round(p.age / 60)} min`} ago` : ''}` : '';
 }
+// Every market's orders for its next session in one list, the first to be bought first (each market's own table has the rest).
+function renderOrders() {
+  const at = (ms) => `${dayName(new Date(ms), Intl.DateTimeFormat().resolvedOptions().timeZone)}, ${new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  const list = MARKETS.flatMap((m) => {
+    const s = sessionsLeft(m)[0], opens = Date.parse(s?.opens) + 5 * 60e3, closes = Date.parse(s?.closes) - 10 * 60e3;
+    const day = placesDay(m) ? (nextOf(m)?.orders || []).filter((o) => o.placed !== false) : [];
+    return [...day.map((o) => ({ m, t: o.ticker, when: opens, sold: o.days > 1 ? `within ${o.days} sessions` : 'by the close', expected: o.expected, levels: o })),
+      ...nightsOf(m).map((p) => ({ m, t: p.ticker, when: closes, sold: 'at the next open', expected: p.promise }))];
+  }).sort((a, b) => a.when - b.when || b.expected - a.expected);
+  table($('orders'), [['Share'], ['Bought (your time)'], ['After costs', 'num']],
+    list.map((o) => [[o.t, '', () => openChart([o.m], o.t, o.levels)], [o.when ? at(o.when) : '–'], [pct(o.expected, 3), `num ${tone(o.expected)}`], [`${o.m} · sold ${o.sold}`, 'under']]),
+    Object.keys(state.next).length ? 'No orders for the next session in any market.' : 'Reading the orders…');
+  $('orders-note').textContent = list.length ? `${list.length} order${list.length === 1 ? '' : 's'} in all markets, on paper · expected profit after costs` : '';
+}
 function renderAlerts() {
   const w = state.watch, box = $('alerts');
   const items = w && Array.isArray(w.items) ? w.items : [];
@@ -315,7 +331,7 @@ function renderMarket() {
     (ix?.test ? [] : nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [off || only ? 'not placed: buys are off' : o.placed === false ? 'waiting for money' : `placed near the open${o.capital ? ` · ${money(o.capital)}` : ''}`, 'under'],
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'near the open'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num'],
       [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]])
-      .concat(nightsOf(m).map((p) => [[p.ticker, '', () => openChart([m], p.ticker)], [`bought 10 minutes before the close, sold at the next open · ${p.why}`, 'under'], ['at market', 'num'], ['none', 'num'], ['none', 'num'], ['one night', 'num'], ['–'], [pct(p.promise, 2), `num ${tone(p.promise)}`]])),
+      .concat(nightsOf(m).map((p) => [[p.ticker, '', () => openChart([m], p.ticker)], [`bought 10 minutes before the close, sold at the next open · ${p.why}`, 'under'], ['at market', 'num'], ['none', 'num'], ['none', 'num'], ['one night', 'num'], ['–'], [pct(p.promise, 3), `num ${tone(p.promise)}`]])),
     ix?.test ? 'Decided once New York has closed.' : !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
   renderTemplates(m);
   renderTests(m);

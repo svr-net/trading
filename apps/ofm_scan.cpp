@@ -1986,16 +1986,16 @@ int cmdCharts(const std::vector<std::string>& a) {
   fs::create_directories(site + "/store/charts");
   for (const auto& [M, currencies] : std::vector<std::pair<std::string, std::set<std::string>>>{
            {"UK", {"GBP"}}, {"EU", {"EUR"}}, {"US", {"USD"}}, {"APAC", {"AUD", "SGD"}}, {"INDEX", {"EUR"}}}) {
-    std::set<std::string> want;
+    std::set<std::string> want, wantRaw;  // the tickers, and as the desk names them (an exchange's prefix kept)
     std::string lower = M;
     std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
     ojson j;
+    // the next session's: the orders; the ones a market its own scan gave no money keeps apart (the desk places them when the
+    // newest split funds it, charts and all); the night trades
     if (tryOJson(site + "/data/" + lower + ".json", j))
-      for (const char* list : {"orders", "unfunded"})  // a market its own scan gave no money keeps its orders apart: the
-                                                       // desk places them when the newest split funds it, charts and all
-        if (j.contains(list) && j[list].is_array())
-          for (const auto& o : j[list])
-            if (o.contains("ticker") && o["ticker"].is_string()) want.insert(code(o["ticker"]));
+      for (const char* list : {"/orders", "/unfunded", "/night/picks"})
+        for (const auto& o : j.value(ojson::json_pointer(list), ojson::array()))
+          if (o.contains("ticker") && o["ticker"].is_string()) want.insert(code(o["ticker"])), wantRaw.insert(o["ticker"]);
     if (tryOJson(site + "/store/bridge/cloud/" + M + "/state.json", j))
       for (const char* k : {"shares", "held"})
         if (j.contains(k) && j[k].is_array())
@@ -2004,16 +2004,7 @@ int cmdCharts(const std::vector<std::string>& a) {
     if (account.contains("positions") && account["positions"].is_array())
       for (const auto& p : account["positions"])
         if (p.contains("symbol") && p["symbol"].is_string() && currencies.count(p.value("currency", std::string()))) want.insert(code(p["symbol"]));
-    std::set<std::string> wantRaw;  // the tickers as the desk names them (an exchange's prefix kept)
-    {
-      ojson j2;
-      if (tryOJson(site + "/data/" + lower + ".json", j2))
-        for (const char* list : {"orders", "unfunded"})
-          if (j2.contains(list) && j2[list].is_array())
-            for (const auto& o : j2[list])
-              if (o.contains("ticker") && o["ticker"].is_string()) wantRaw.insert(o["ticker"]);
-      for (const auto& w : want) wantRaw.insert(w);
-    }
+    wantRaw.insert(want.begin(), want.end());
     std::vector<fs::path> files;
     const fs::path dir = fs::path(store) / "ibkr" / M / "daily";
     if (fs::exists(dir))
@@ -2681,20 +2672,20 @@ int cmdTest() {
     check(last5.size() == 8 && near(last5[5], 1.0 * 185 / 5 - 1) && near(last5[6], 1.01 * 185 / 5 - 1) && c5["LSE:AAA"][0].size() == 5,
           "charts: the 5-minute bars carry their session's bracket the same way");
     {  // a market its own scan gave no money: its kept (unfunded) orders charted too, as the desk places them when the
-       // newest split funds it (none were, 18 Dec: the US's and the EU's orders opened no chart)
+       // newest split funds it (none were, 18 Dec: the US's and the EU's orders opened no chart); and the night trades (1 Jan: the same)
       fs::create_directories(cd / "eod/ibkr/EU/daily");
       std::string e = "date,ticker,open,high,low,close\n";
       for (int k = 1; k <= 20; ++k) {
         char day[16];
         std::snprintf(day, sizeof day, "2026-11-%02d", k);
-        e += std::string(day) + ",AMS:EEE,10,11,9," + std::to_string(10 + k % 3) + "\n";
+        e += std::string(day) + ",AMS:EEE,10,11,9," + std::to_string(10 + k % 3) + "\n" + day + ",AMS:FFF,5,6,4,5\n" + day + ",AMS:GGG,5,6,4,5\n";
       }
       writeFile((cd / "eod/ibkr/EU/daily/2026-11.csv").string(), e);
-      writeFile((cd / "site/data/eu.json").string(), R"({"orders":[],"unfunded":[{"ticker":"AMS:EEE"}]})");
+      writeFile((cd / "site/data/eu.json").string(), R"({"orders":[],"unfunded":[{"ticker":"AMS:EEE"}],"night":{"picks":[{"ticker":"AMS:FFF"}]}})");
       cmdCharts({"charts", (cd / "eod").string(), (cd / "site").string(), (cd / "ix").string()});
       ojson ce;
       tryOJson((cd / "site/store/charts/EU.json").string(), ce);
-      check(ce.contains("AMS:EEE") && ce["AMS:EEE"].size() == 20, "charts: a market's kept (unfunded) orders charted too: " + ce.dump().substr(0, 200));
+      check(ce.size() == 2 && ce["AMS:EEE"].size() == 20 && ce["AMS:FFF"].size() == 20, "charts: a market's kept (unfunded) orders and its night trades charted too: " + ce.dump().substr(0, 200));
     }
     {  // the bridge's record (svr-net/eod): today's bars as its checks read them added as the newest session, and the
        // levels it worked at each check stepping through each session (the session's learnt bracket before the first)
