@@ -40,6 +40,7 @@ inline const std::vector<Teacher>& teachers() {
   static const std::vector<Teacher> t{{"US", {}, 2e6}, {"UK", {}, 1e5}, {"EU", {"AMS", "FRA"}, 2e5}, {"APAC", {"ASX", "SGX"}, 1.5e5}};  // the UK's in pence, as its bars
   return t;
 }
+inline constexpr std::size_t kLast = 20;  // a test's latest trades, listed on the page (the night trades' too)
 inline constexpr double kOrder = 5000;  // an order's value where the market's money is not known, as every scan's
 
 struct Share {
@@ -359,7 +360,7 @@ inline Book evening(const std::string& market, const std::string& fund, const st
   if (!fund.empty()) b.test["under"] = {{"fund", fund}, {"now", own.open(last + 1)}};
   for (const auto& [d, x] : t.record(own)) b.test["record"][dateOf(d)] = std::round(x * 1e6) / 1e6;
   for (const auto& [y, v] : years) b.test["years"].push_back({{"year", y}, {"bought", v.second}, {"after", v.first / v.second}});
-  for (std::size_t k = t.trades.size() > 5 ? t.trades.size() - 5 : 0; k < t.trades.size(); ++k)
+  for (std::size_t k = t.trades.size() - std::min(kLast, t.trades.size()); k < t.trades.size(); ++k)
     b.test["last"].push_back({{"bought", dateOf(t.trades[k].day)}, {"sold", dateOf(t.trades[k].sold)}, {"ticker", t.trades[k].ticker}, {"after", t.trades[k].after}});
   return b;
 }

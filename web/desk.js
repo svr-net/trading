@@ -298,6 +298,17 @@ function renderMarket() {
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'near the open'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num'],
       [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     ix?.test ? 'Decided once New York has closed.' : !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
+  renderTests(m);
+}
+
+// ---- the latest trades of the market's own tests, newest first: its night trades' and near-close buys' (the scan's
+// data/<market>.json), the index trade's (the bridge's dip.json)
+function renderTests(m) {
+  const { night, near } = state.next[m] || {}, day = (d) => new Date(d).toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
+  const rows = [[night, night?.pays ? 'overnight' : 'overnight (blocked: its test loses)'], [near, 'near the close'], [state.trades[m]?.index?.test, 'after a weak close']]
+    .flatMap(([test, how]) => (test?.last || []).map((x) => ({ ...x, how }))).sort((a, b) => b.bought.localeCompare(a.bought) || b.after - a.after).slice(0, 20);
+  $('tests').hidden = !rows.length;
+  table($('tests-rows'), [['Share'], ['After costs', 'num'], ['Bought'], ['Sold'], ['How']], rows.map((x) => [[x.ticker], [chip(x.after), 'num'], [day(x.bought)], [day(x.sold)], [x.how]]), '');
 }
 
 // ---- the selected market's day: today's trades and the positions held under their bracket, one row a share (the

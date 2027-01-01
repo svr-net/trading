@@ -534,7 +534,7 @@ inline Book evening(const std::string& market, const std::vector<std::string>& e
   std::vector<std::pair<std::string, Sum>> by(shares.begin(), shares.end());
   std::stable_sort(by.begin(), by.end(), [](const auto& x, const auto& y) { return x.second.n > y.second.n; });
   for (std::size_t i = 0; i < std::min<std::size_t>(20, by.size()); ++i) b.test["shares"].push_back(by[i].second.json("ticker", by[i].first));
-  for (std::size_t k = t.trades.size() > 5 ? t.trades.size() - 5 : 0; k < t.trades.size(); ++k)
+  for (std::size_t k = t.trades.size() - std::min(near::kLast, t.trades.size()); k < t.trades.size(); ++k)
     b.test["last"].push_back({{"bought", near::dateOf(m.days[t.trades[k].bought])}, {"sold", near::dateOf(m.days[t.trades[k].sold])}, {"ticker", m.lines[t.trades[k].share].ticker}, {"after", t.trades[k].after}});
   return b;
 }

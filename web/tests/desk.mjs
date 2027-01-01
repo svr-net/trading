@@ -75,7 +75,7 @@ const data = {
   '/data/eu.json': JSON.stringify({ asOf: '2026-12-11', near: { order: 1190, commission: 1.37, bought: 280, after: 0.0032 }, budget: { total: 100, trades: 2, amount: 50, share: 0.35, currency: 'EUR' },
     orders: [order('EEA', true, 60), order('EEB', false, 50), order('EEC', true, 30)] }),
   // APAC's own scan gave it no money (its orders kept apart), the newest split (its own, the only one) 20%: placed
-  '/data/apac.json': JSON.stringify({ asOf: '2026-12-11', night: { bought: 784, won: 398, after: 0.004, real: { bought: 171, after: 0.007 }, pays: true, slots: 1, picks: [{ ticker: 'ASX:NNN', promise: 0.005, why: 'often up at night' }, { ticker: 'ASX:MMM', promise: 0.004, why: '' }] }, budget: { total: 0, trades: 2, amount: 0, share: 0, full: 10000, currency: 'AUD', at: '2026-12-13T22:00:00Z', split: { APAC: 0.2, UK: 0.5, US: 2.4e-129 } },
+  '/data/apac.json': JSON.stringify({ asOf: '2026-12-11', night: { bought: 784, won: 398, after: 0.004, real: { bought: 171, after: 0.007 }, pays: true, slots: 1, picks: [{ ticker: 'ASX:NNN', promise: 0.005, why: 'often up at night' }, { ticker: 'ASX:MMM', promise: 0.004, why: '' }], last: [{ bought: '2026-12-08', sold: '2026-12-09', ticker: 'ASX:OOO', after: -0.0123 }, { bought: '2026-12-09', sold: '2026-12-10', ticker: 'ASX:NNN', after: 0.0344 }] }, budget: { total: 0, trades: 2, amount: 0, share: 0, full: 10000, currency: 'AUD', at: '2026-12-13T22:00:00Z', split: { APAC: 0.2, UK: 0.5, US: 2.4e-129 } },
     orders: [], unfunded: [order('PPP', true, 3000), order('QQQ', true, 3000)] }),
   // INDEX: its own book too, so no real file of the repository's (the scans' own newer split) takes part
   '/data/index.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 0, amount: 0, share: 0, currency: 'EUR' }, orders: [] }),
@@ -175,6 +175,7 @@ await step('the next session as the bridge has it: no orders without money, the 
   await page.waitForFunction(() => /2 next/.test(document.querySelector('#markets button[data-m="APAC"]').textContent) && !/waiting/.test(document.querySelector('#markets button[data-m="APAC"]').textContent), null, { timeout: 15000 });
   await page.click('#markets button[data-m="APAC"]');
   await page.waitForFunction(() => { const t = document.getElementById('next').textContent, n = document.getElementById('next-note').textContent; return /PPP/.test(t) && /QQQ/.test(t) && /· 10\.0% of the money traded/.test(t) && /The market's money \(20\.0% of the money traded\)/.test(n) && /The evening's best: NNN\. Its test: 784 trades, 398 won, .0\.40% each/.test(n); }, null, { timeout: 10000 });
+  await page.waitForFunction(() => /ASX:NNN.3\.44%9 Dec 202610 Dec 2026overnightASX:OOO.1\.23%8 Dec 20269 Dec 2026overnight/.test(document.getElementById('tests-rows').textContent) && !document.getElementById('tests').hidden, null, { timeout: 10000 });
   await page.click('#markets button[data-m="US"]');
   await page.waitForFunction(() => /No orders: no money for this market/.test(document.getElementById('next').textContent) && /only buys near the close.*no buys while its index fund \(SXR8\) is over its 200-day average.*90 trades/.test(document.getElementById('next-note').textContent), null, { timeout: 10000 });
   await page.click('#markets button[data-m="INDEX"]');
