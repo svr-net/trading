@@ -9,6 +9,7 @@
 #   tools      the runtime image the scan runs: the programs (and the replay, ofm_replay) and their runtime libraries. It does not wait for
 #              the checks (CI runs the check stage on every pull request; main only takes code that passed it), so the
 #              scans' image builds in minutes
+#   templates  the behaviour templates (bars/templates.synaptic), compiled by Synaptic's own release
 #   out        just the programs, exported with --output
 #
 #   docker buildx build -f docker/native/Dockerfile --target tools -t ofm-tools --load .
@@ -37,11 +38,24 @@ RUN cmake --build build \
  && sh tools/check/strategy_check.sh build/ofm_strategy && build/ecga_check && build/ofm_scan test && build/eod_git_check build/eod_git build/ofm_eod \
  && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_dip_check && build/bridge_night_check && build/bridge_risk_check && build/bridge_store_check && build/bridge_mirror_check && touch /checked
 
+# One program, linked statically: it needs nothing beside it on Alpine
+FROM ubuntu:24.04 AS templates
+ARG SYNAPTIC=14.5.0
+RUN --mount=type=secret,id=ca,required=false \
+    apt-get update > /dev/null && apt-get install -y --no-install-recommends g++ curl ca-certificates > /dev/null \
+ && if [ -f /run/secrets/ca ]; then cat /run/secrets/ca >> /etc/ssl/certs/ca-certificates.crt; fi \
+ && curl -fsSL "https://github.com/svr-net/synaptic/releases/download/v$SYNAPTIC/synaptic-$SYNAPTIC-linux-x86_64.tar.gz" | tar xz -C /opt && mv "/opt/synaptic-$SYNAPTIC" /opt/synaptic
+WORKDIR /src
+COPY week/weeks.synaptic week/rules.synaptic week/
+COPY bars/templates.synaptic bars/
+RUN /opt/synaptic/bin/synaptic build bars/templates.synaptic --link -static -o /templates && /templates check
+
 FROM alpine:${ALPINE} AS tools
 RUN --mount=type=secret,id=ca,required=false \
     if [ -f /run/secrets/ca ]; then cat /run/secrets/ca >> /etc/ssl/certs/ca-certificates.crt; fi \
  && apk add --no-cache libgit2 libcurl zlib libstdc++ ca-certificates
 COPY --from=build /src/build/ofm_strategy /src/build/ofm_eod /src/build/ofm_scan /src/build/ofm_replay /usr/local/bin/
+COPY --from=templates /templates /usr/local/bin/
 WORKDIR /work
 
 FROM scratch AS out

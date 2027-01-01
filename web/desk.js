@@ -217,14 +217,25 @@ function little(m, symbol) {
   // each point as a move from the first
   const v = closes.map((c) => (1 + c) / (1 + closes[0]) - 1), lo = Math.min(...v, 0), hi = Math.max(...v, 0), W = 132, H = 30;
   const x = (i) => (i / (v.length - 1)) * (W - 5), y = (p) => 3 + (H - 6) * (1 - (p - lo) / (hi - lo || 1)), last = v[v.length - 1];
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), line = v.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p).toFixed(1)}`).join('');
-  const put = (tag, at) => { const n = document.createElementNS(svg.namespaceURI, tag); for (const k in at) n.setAttribute(k, at[k]); svg.append(n); };
-  for (const [k, a] of [['viewBox', `0 0 ${W} ${H}`], ['class', 'spark'], ['role', 'img'], ['aria-label', `${symbol}, last 3 sessions: ${pct(last, 1)}`]]) svg.setAttribute(k, a);
-  put('path', { class: 'zero', d: `M0 ${y(0).toFixed(1)}H${W}` });
-  put('path', { class: 'under', d: `${line}L${x(v.length - 1).toFixed(1)} ${y(0).toFixed(1)}L0 ${y(0).toFixed(1)}Z` });
-  put('path', { d: line });
-  put('circle', { cx: x(v.length - 1).toFixed(1), cy: y(last).toFixed(1), r: 3.5 });
+  const line = lineOf(v, x, y);
+  return drawing(`${symbol}, last 3 sessions: ${pct(last, 1)}`, W, H, [
+    ['path', { class: 'zero', d: `M0 ${y(0).toFixed(1)}H${W}` }],
+    ['path', { class: 'under', d: `${line}L${x(v.length - 1).toFixed(1)} ${y(0).toFixed(1)}L0 ${y(0).toFixed(1)}Z` }],
+    ['path', { d: line }],
+    ['circle', { cx: x(v.length - 1).toFixed(1), cy: y(last).toFixed(1), r: 3.5 }]]);
+}
+// A small drawing (an svg of W by H) of its parts, and the path through a list's points.
+const lineOf = (v, x, y) => v.map((p, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(p).toFixed(1)}`).join('');
+function drawing(label, W, H, parts) {
+  const make = (tag, at) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in at) n.setAttribute(k, at[k]); return n; };
+  const svg = make('svg', { viewBox: `0 0 ${W} ${H}`, class: 'spark', role: 'img', 'aria-label': label });
+  svg.append(...parts.map(([tag, at]) => make(tag, at)));
   return svg;
+}
+// A shape of the behaviour templates' (each point from 0 to 1), over the one it is the closest to, dashed.
+function shape(label, v, like) {
+  const W = 132, H = 56, path = (p) => lineOf(p, (i) => 2 + (i / (p.length - 1)) * (W - 4), (q) => 3 + (H - 6) * (1 - q));
+  return drawing(label, W, H, [...(like ? [['path', { class: 'like', d: path(like) }]] : []), ['path', { d: path(v) }]]);
 }
 // the first day a market can buy again, said where nothing is held
 function soonest() {
@@ -298,7 +309,24 @@ function renderMarket() {
       [`${o.limit == null ? 'open' : pct(o.limit, 1)} ${o.entryDay ? 'all day' : 'near the open'}`, 'num'], [(o.takeBuy ?? o.takeRel) == null ? 'none' : pct(o.takeBuy ?? o.takeRel, 1), 'num'],
       [(o.stopBuy ?? o.stopRel) == null ? 'none' : pct(o.stopBuy ?? o.stopRel, 1), 'num'], [o.days > 1 ? `${o.days} sessions` : 'the day', 'num'], [bar(o.probs?.final)], [pct(o.expected, 2), `num ${tone(o.expected)}`]]),
     ix?.test ? 'Decided once New York has closed.' : !nx ? 'Loading…' : !nx.money ? 'No orders: no money for this market.' : 'No trade for the next session: none expected to gain after its costs.');
+  renderTemplates(m);
   renderTests(m);
+}
+
+// ---- what winning shares looked like, and the shares that look so now (the scan's data/<market>.json: bars/templates.synaptic)
+function renderTemplates(m) {
+  const t = state.next[m]?.templates, said = { chart: 'Last 20 sessions', nights: 'Nights only, a year' }, count = (n) => n.toLocaleString('en-GB');
+  $('templates').hidden = !t;
+  if (!t) return;
+  $('templates-note').textContent = `The shapes that keep coming back, and what the next night made after each (bought near the close, sold at the next open) over the average share, before costs. Traded together, five a night at most and each year on what the years before it taught, they made ${pct(t.after, 2)} a trade after costs over ${count(t.bought)} trades. Given another share's nights, which is luck alone: ${t.luck.bought ? `${pct(t.luck.after, 2)} over ${count(t.luck.bought)}` : 'no trade'}.`;
+  $('shapes').replaceChildren(...t.templates.map((x) => {
+    const f = el('figure'), c = el('figcaption', said[x.kind]);
+    c.append(el('b', `${pct(x.over, 2)} a night`, tone(x.over)), el('span', `seen ${count(x.seen)} times`));
+    f.append(shape(`${said[x.kind]}: ${pct(x.over, 2)} a night`, x.shape), c);
+    return f;
+  }));
+  table($('like'), [['Share'], ['Expected', 'num'], [said.chart], [said.nights]],
+    t.next.map((x) => [[x.ticker], [pct(x.promise, 2), `num ${tone(x.promise)}`], [shape(`${x.ticker}, ${said.chart}`, x.chart, x.like), 'little'], [shape(`${x.ticker}, ${said.nights}`, x.nights, x.nightsLike), 'little']]), '');
 }
 
 // ---- the latest trades of the market's own tests, newest first: its night trades' and near-close buys' (the scan's

@@ -176,6 +176,12 @@ jobs:
         run: |
           : > report/night.json
           if jq -e --arg m "$MARKET" '.markets[$m].night' config/markets.json > /dev/null; then ofm ofm_scan night "$MARKET" data/eoddata data/intraday report/night.json | tee -a "$GITHUB_STEP_SUMMARY"; fi
+      # The behaviour templates (bars/templates.synaptic), for the page: what winning shares looked like, and the shares that look so now
+      - name: The behaviour templates
+        continue-on-error: true
+        run: |
+          : > report/templates.json
+          if jq -e --arg m "$MARKET" '.markets[$m].night' config/markets.json > /dev/null; then ofm templates night "$MARKET" data/eoddata report/templates.json $(jq -r --arg m "$MARKET" '.markets[$m].night.exchanges // [] | join(",")' config/markets.json) | tee -a "$GITHUB_STEP_SUMMARY"; fi
       - name: The replays' check learning kept for the next night
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
@@ -208,7 +214,7 @@ jobs:
             # record that came first), stamped now: the scan published last has seen them all, and its split, the
             # newest, sizes every market (into this market's book, its page report and its budget).
             ofm ofm_scan split --market "$MARKET" | tee -a "$GITHUB_STEP_SUMMARY"
-            jq -c --arg ex "$EXCHANGES" --slurpfile near report/near.json --slurpfile night report/night.json '.exchanges = ($ex | split(",")) | if $near[0] then .near = $near[0] else . end | if $night[0] then .night = $night[0] else . end' report/ofm.json | node tools/public.mjs book > "web/data/$M.json"  # its money as parts of the account's; the page names the exchanges scanned
+            jq -c --arg ex "$EXCHANGES" --slurpfile near report/near.json --slurpfile night report/night.json --slurpfile templates report/templates.json '.exchanges = ($ex | split(",")) | if $near[0] then .near = $near[0] else . end | if $night[0] then .night = $night[0] else . end | if $templates[0] then .templates = $templates[0] else . end' report/ofm.json | node tools/public.mjs book > "web/data/$M.json"  # its money as parts of the account's; the page names the exchanges scanned
             ofm ofm_scan track report/ofm.json "$TRACK"
             ofm ofm_scan index report/strategies.json web/data/strategies.json  # the market's entry in the strategies' index
             # The market's share of the account's daily limit and its record (results only), read by the other markets' scans.

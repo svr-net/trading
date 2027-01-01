@@ -191,7 +191,7 @@ with `SYNAPTIC` set to the folder it is built or installed in. `news/grammar.syn
 ## The bars' grammar (`bars/`) and the index studies (`index/`)
 
 [Synaptic](https://github.com/svr-net/synaptic) on the price feeds themselves. `bars/grammar.synaptic` turns the daily and 5-minute open, high, low, close and volume into words, finds the phrases they make and asks whether they pay (they do not);
-`bars/templates.synaptic` draws the charts that come back, learns what the night after each made, and names the shares that behave like them tonight (`templates night APAC EOD`);
+`bars/templates.synaptic` draws the charts that come back, learns what the night after each made, and names the shares that behave like them now: every scan runs it for the page (`templates night APAC EOD OUT ASX`);
 `index/study.synaptic` and `index/months.synaptic` ask what more the index trade could do. Nothing trades on them. See [docs/edges.md](docs/edges.md).
 
 ## The trading desk (`web/`)
