@@ -24,7 +24,7 @@ runs:
       env:
         TOKEN: ${{ inputs.token }}
       run: |
-        ref="ghcr.io/svr-net/trading-native:$(git ls-tree -r HEAD CMakeLists.txt apps include backends tests docker/native tools/check | sha256sum | cut -c1-20)"
+        ref="ghcr.io/svr-net/trading-native:$(git ls-tree -r HEAD CMakeLists.txt apps include backends tests docker/native tools/check bars/templates.synaptic week/weeks.synaptic week/rules.synaptic | sha256sum | cut -c1-20)"
         echo "ref=$ref" >> "$GITHUB_OUTPUT"
         if [ -n "$TOKEN" ] && [ "${{ inputs.check }}" != true ]; then
           echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin > /dev/null

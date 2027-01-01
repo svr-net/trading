@@ -80,6 +80,7 @@ jobs:
           for r in week fund; do for p in check replay; do ~/synaptic/synaptic build "$r/$p.synaptic" --runtime ~/synaptic -o "$r.$p"; done; ./$r.check; done
       - name: The news, the bars and the index studies
         run: |
+          grep -q "ARG SYNAPTIC=$(~/synaptic/synaptic version | cut -d' ' -f2)\$" docker/native/Dockerfile || { echo "the scans' image builds with another Synaptic"; exit 1; }
           for p in read check replay comment quiet grammar; do ~/synaptic/synaptic build "news/$p.synaptic" --runtime ~/synaptic -o "news.$p"; done
           for p in index/study index/months bars/grammar bars/templates; do ~/synaptic/synaptic build "$p.synaptic" --runtime ~/synaptic -o "${p%/*}.${p#*/}"; ./${p%/*}.${p#*/} check; done
           ./news.check && ./news.comment check && ./news.quiet check && ./news.grammar check && ./news.read check ~/synaptic/grammar

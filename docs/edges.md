@@ -493,7 +493,7 @@ candidate while its templates promise more than its costs. Five a night at most;
 
 | A trade after costs | the templates | by luck | under the night book's own rules | on 5-minute prices |
 |---|---|---|---|---|
-| **Australia** | **+0.31%, 3,903 (t 7.3)** | -0.37%, 385 | +0.33%, 1,399 | +0.81%, 152 |
+| **Australia** | **+0.31%, 3,929 (t 7.4)** | -0.48%, 146 | +0.33%, 1,399 | +0.81%, 152 |
 | EU, as CFDs | +0.15%, 723 (t 2.3) | +0.39%, 109 | +0.03%, 386 | -0.03%, 72 |
 | UK, as CFDs | +0.04%, 234 (t 0.3) | -0.79%, 7 | +0.19%, 385 | -0.30%, 34 |
 | US | +0.07%, 6,783 (t 2.5); nothing since 2022 | -0.04%, 6,338 | | |
