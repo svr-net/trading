@@ -40,7 +40,7 @@ RUN cmake --build build \
 
 # One program, linked statically: it needs nothing beside it on Alpine
 FROM ubuntu:24.04 AS templates
-ARG SYNAPTIC=14.5.0
+ARG SYNAPTIC=14.6.0
 RUN --mount=type=secret,id=ca,required=false \
     apt-get update > /dev/null && apt-get install -y --no-install-recommends g++ curl ca-certificates > /dev/null \
  && if [ -f /run/secrets/ca ]; then cat /run/secrets/ca >> /etc/ssl/certs/ca-certificates.crt; fi \
