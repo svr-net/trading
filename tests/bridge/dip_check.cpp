@@ -23,6 +23,8 @@ static void expect(bool ok, const std::string& what) {
 }
 
 struct Market : test::FakeBroker {  // an order at market fills at the price now
+  std::map<std::string, std::string> account;
+  std::map<std::string, std::string> accountValues() const override { return account; }
   int place(const Share& s, const NewOrder& o) override {
     const int id = FakeBroker::place(s, o);
     if (T* t = trades.back().get(); o.type == "MKT" && t->status == "Submitted") fill(t, o.qty, priceOf.at(s.symbol));
@@ -123,6 +125,12 @@ int main() {
   expect(b.trades.empty() && b.askedOf.size() == 2 && b.askedOf[0].type == "MKT" && b.askedOf[1].type == "STP" && b.askedOf[1].aux == std::floor(b.askedOf[1].aux) && b.askedOf[1].aux > entry * 0.9 &&
              r.second.find("IBKR would take its buy and its stop") != std::string::npos,
          "and whether the buy and its stop would be taken, nothing placed: a stop at " + g(b.askedOf[1].aux));
+  for (const auto& [value, lots] : {std::pair{"50000", 1}, {"30000", 1}, {"100000", 2}, {"200000", 4}}) {
+    b.account = {{"NetLiquidation:EUR", value}, {"$LEDGER-ExchangeRate:GBP", "0.8"}}, b.askedOf.clear(), b.quoteOf["IBUST100"] = {{"last", 26500}};
+    trade(b, "2026-12-01", "plan");
+    expect(b.askedOf.size() == 2 && b.askedOf[0].qty == lots && b.askedOf[1].qty == lots, std::string("an account of EUR ") + value + ": " + std::to_string(lots) + " at 21,200 each, the stop for as many");
+  }
+  b.account.clear(), b.askedOf.clear(), b.quoteOf.clear();
   // what IBKR would charge, beside what the rule counts: the rule learnt with it when it is more
   expect(r.second.find("IBKR did not say what it would charge") != std::string::npos && !kept().contains("costs"), "no fee from IBKR: said, the rule's own costs kept");
   const double counted = kept()["test"]["after"].get<double>();

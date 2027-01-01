@@ -80,7 +80,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **The share books' loss budget (`fund/books.synaptic`, `include/bridge/books.hpp`):** a market whose shares lost 0.5% of the
   account after fees in 90 days buys no new ones until the loss is that old; all of them together pause at 1%.
 - **The index trade (`include/bridge/dip.hpp`, INDEX's):** IBKR gives this account no 5-minute prices of Xetra's funds, so
-  INDEX trades the Nasdaq-100 through one index CFD (IBUST100): bought just after New York's close when QQQ ended the day
+  INDEX trades the Nasdaq-100 through an index CFD (IBUST100), some 42% of the account: bought just after New York's close when QQQ ended the day
   in the lowest part of its range, sold after its first close over the last session's high or by the week's last close,
   with a stop at IBKR that rises with the price at every 5-minute check. How weak a close and how far the stop are learnt
   each day on IBKR's 10 years of QQQ's daily bars; its test (on the page) gives each year the settings learnt on the
