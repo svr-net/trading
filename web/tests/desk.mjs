@@ -245,6 +245,10 @@ await step('the chart zoomed: half the bars round the one in focus, the arrow ke
   await first('2026-11-01');
   await page.click('#chart-close');
 });
+await step('the next session: every market\'s orders in one list, each with its market and when it is bought', async () => {
+  await page.waitForFunction(() => { const tr = [...document.querySelectorAll('#orders tbody tr')].map((r) => [...r.cells].map((c) => c.textContent).join('|')), rows = tr.filter((_, i) => i % 2 === 0).map((r, i) => `${r}|${tr[2 * i + 1]}`);
+    return rows.some((r) => /^ASX:NNN\|.*\|\+0\.500%\|APAC · sold at the next open$/.test(r)) && rows.some((r) => /^EEA\|.*\|EU · sold /.test(r)) && !rows.some((r) => /^(UUU|EEB)\|/.test(r)) && document.getElementById('orders-note').textContent.startsWith(`${rows.length} orders in all markets`); }, null, { timeout: 10000 });
+});
 await step('the next session: how long each order may be held', async () => {
   await page.waitForFunction(() => /Held up to/.test(document.getElementById('next').textContent), null, { timeout: 15000 });
 });
