@@ -432,6 +432,28 @@ counting for every template near it. In Synaptic; nothing trades on it.
   the first morning to Friday they made what the others made.
 - Judge a waiting order on 5-minute prices, never on a day's low.
 
+## The nights as a trade grammar: in Australia it pays
+
+Asked on 1 January 2027, after the weeks above: which behaviour repeats, and can be traded without a lucky fill? The same grammar, read every evening instead of once a week, with words for the nights and the days apart: 20 words a share (the
+nights' and the days' moves over a month and a quarter, how often it is up at night, and the weekly words), templates of up to three, learnt from the quarters before and traded in the next. Five ways that need no waiting order were
+taught side by side (open to close, one to three sessions, the night). One stood out in every market: **a share whose nights rose for a quarter while its days fell goes on doing so.** The trade: read on one evening, bought 10 minutes before the
+next session's end, sold in the opening auction of the morning after; never over a weekend. IBKR's daily close is the last trade before the closing auction, so the buy pays half the spread; the opening auction has none.
+
+| After commission and half the spread, a trade | 2019-2026, daily prices | on 5-minute prices, orders that fit |
+|---|---|---|
+| Australia, promised at least 0.1%, shares trading A$300,000 a day | **+0.39%, 3,824 trades (t 6.8), every year up** | **+0.52%, 346 since May 2025 (t 2.8); 2026 alone +0.19% (t 1.0)** |
+| Australia, all it picked (five a night), shares trading A$1m | +0.14%, 5,729 (t 3.0), seven of eight years up | +0.24%, 823 (t 2.0) |
+| UK, the same | +0.01%, 3,458 (t 0.3) | -0.02%, 658 since October 2023 |
+| EU, the same | +0.12%, 1,794 (t 2.4) | +0.03%, 503 since September 2023 |
+| Australia with each evening's results shuffled | it buys nothing | |
+
+- **What it promises is what it makes** (Australia, A$1m a day): under 0.1% made +0.02%, 0.1-0.2% made +0.17%, 0.2-0.4% made +0.25%, over 0.4% made +0.97%.
+- **The opening auction is the trade.** Sold at the bid 5 to 10 minutes after the open, the same nights lose 0.17% in Australia and 0.19% in the UK. An order fits when the share's usual first 5 minutes trade five times as much (A$10,000 here,
+  0.16% of commission both ways).
+- Without auctions' sizes and spreads every market looks far better (+0.22% to +0.83% a trade): most of that is small shares whose auctions trade next to nothing.
+- The day side (sold at the open, bought back before the end) pays its costs nowhere, and teaching all markets together does not help.
+- Not known yet: whether IBKR takes opening-auction orders for these shares. The list holds only shares still listed, the 0.1% was chosen after seeing the results, and 2026 was weaker.
+
 ## What the numbers leave out
 
 The share lists hold companies still listed, which flatters every share rule. Results dates miss foreign companies and six large banks. The
