@@ -295,7 +295,7 @@ inline std::vector<std::size_t> mcChoose(const McReset& r, std::size_t candidate
 
 // The book and its number of orders learnt together (no count given): the market's money split evenly over m orders,
 // each candidate's slot on a path its simulated return after its round trip times the part of the slot its amount
-// fills, less what its smaller order pays more for its round trip than one order of all the money (the broker's
+// fills, less what its smaller order pays more for its round trip than the largest order (the broker's
 // minimum commission; sizeOf: both at m orders). Greedy: at each m the
 // candidate that raises the value most (one per group), the book's value at m its log growth with the tail priced
 // (mcBookValue, m slots); the count the m of the highest value (the fewest on a tie). An unfilled order's slot is cash
