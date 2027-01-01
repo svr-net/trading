@@ -191,6 +191,8 @@ class Dip {
     const Day& x = days_.back();
     st_["fund"] = f.symbol, st_["index"] = index().symbol, st_["weak"] = l.rule.weak, st_["stop"] = l.rule.stop;
     st_["test"] = {{"bought", l.test.size()}, {"won", won}, {"after", l.test.empty() ? 0.0 : made / double(l.test.size())}, {"from", l.test.empty() ? "" : l.test.front().bought}};
+    for (std::size_t k = l.test.size() - std::min<std::size_t>(20, l.test.size()); k < l.test.size(); ++k)  // the latest, for the page
+      st_["test"]["last"].push_back({{"bought", l.test[k].bought}, {"sold", l.test[k].sold}, {"ticker", f.symbol}, {"after", l.test[k].made}});
     st_["day"] = {{"date", x.date}, {"at", x.high > x.low ? (x.close - x.low) / (x.high - x.low) : 0.5}};  // where in its range it closed
     return true;
   }

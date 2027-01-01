@@ -122,6 +122,9 @@ int main() {
   r = trade(b, "2026-12-01", "plan");
   expect(r.first && r.second.find("to 2026-11-30 and today's so far") != std::string::npos && kept()["day"]["date"] == "2026-11-30" && kept()["test"]["won"] == kept()["test"]["bought"],
          "the plan before the close, today's bar left out: " + r.second);
+  const ojson last = kept()["test"]["last"];
+  expect(!last.empty() && last.size() <= 20 && last.size() <= kept()["test"]["bought"] && last.back()["ticker"] == "QQQ" && last.front()["bought"] <= last.back()["bought"] && last.back()["bought"] < last.back()["sold"],
+         "its test's latest trades kept for the page");
   expect(b.trades.empty() && b.askedOf.size() == 2 && b.askedOf[0].type == "MKT" && b.askedOf[1].type == "STP" && b.askedOf[1].aux == std::floor(b.askedOf[1].aux) && b.askedOf[1].aux > entry * 0.9 &&
              r.second.find("IBKR would take its buy and its stop") != std::string::npos,
          "and whether the buy and its stop would be taken, nothing placed: a stop at " + g(b.askedOf[1].aux));
