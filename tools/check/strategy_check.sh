@@ -8,7 +8,7 @@
 #   the funnel   fewer share-days learnt and simulated than the market has, and with the buy rule (sure) the same: no
 #                order changes with later data, and it turns shares away
 #   exchanges    a market of two exchanges, most shares on one closed on the last day: its shares are still there to buy
-#   size         its number of orders learnt (--money), none is over the most one may be (--capital)
+#   size         its number of orders learnt (--money): every evening's within the most one may be (--capital), some evenings several
 #   lead         every run with a lead market's moves (--lead), twice the market's own mean gap to its next open: the
 #                gap's beta on it learnt as 0.5, the orders set from the open it implies (the look-ahead and back end
 #                checks with them)
@@ -41,7 +41,9 @@ OFM_LEARN_CACHE="$W/learnt-cut" "$BIN" --csv "$W/cut.csv" --costs US $LIVE --tra
 pids="$pids $!"
 # most shares on an exchange closed on the last day, the others trading (its last 400 days: a year to learn from)
 tail -n 400 "$W/days.csv" | awk -F, -v OFS=, 'NR == FNR { day[$1]; last = $1; next } FNR == 1 { print; next } { $2 = ($2 ~ /0$/ ? "A:" : "B:") $2 } ($1 in day) && !($1 == last && $2 ~ /^B:/)' - "$W/full.csv" > "$W/two.csv"
-"$BIN" --csv "$W/two.csv" --costs US --backend serial $LIVE --money 20000 --capital 1000 --orders "$W/two.json" > /dev/null &
+"$BIN" --csv "$W/two.csv" --costs US --backend serial $LIVE --orders "$W/two.json" > /dev/null &
+pids="$pids $!"
+"$BIN" --csv "$W/two.csv" --costs US --backend serial $LIVE --money 20000 --capital 1000 --books "$W/size" > /dev/null &
 pids="$pids $!"
 for p in $pids; do wait "$p" || { echo "FAIL: a run of the checks failed"; exit 1; }; done
 # with the buy rule, on the trades each market's own run learnt
@@ -83,7 +85,7 @@ jq -e '([.orders[].ticker]) as $o | all(.watch[]; .bracketStop != null and .brac
        and ([.watch[] | .expected] as $e | $e == ($e | sort | reverse))' "$W/$first.orders" > /dev/null \
   || { echo "FAIL: the watchlist: an entry without a stop or an expected gain, out of order, or one of the orders"; jq -c '.watch[] | {ticker, expected, bracketStop}' "$W/$first.orders"; exit 1; }
 jq -e 'any(.orders[]; .ticker | startswith("B:"))' "$W/two.json" > /dev/null || { jq -c "[.orders[].ticker]" "$W/two.json"; echo "FAIL: the shares of an exchange closed on the last day are not there to buy"; exit 1; }
-jq -e "all(.orders[]; .capital <= 1000 and .maxCapital <= 1000)" "$W/two.json" > /dev/null || { jq -c "[.slots, [.orders[]|[.ticker, .capital, .maxCapital]]]" "$W/two.json"; echo "FAIL: an order over the most one may be"; exit 1; }
+jq -es 'all(.[].orders[]; .capital <= 1000 and .maxCapital <= 1000) and any(.[]; .orders | length > 1)' "$W"/size/*.json > /dev/null || { echo "FAIL: an order over the most one may be, or never more than one an evening"; exit 1; }
 # the desk's learnt brackets day by day: every order's, each day's take-profit over its buy and its stop under it
 jq -e --slurpfile o "$W/$first.orders" '([$o[0].orders[].ticker] - keys) == [] and all(.[][]; (.[2] == null or .[3] == null or .[1] == null) or (.[2] > .[1] and .[3] < .[1]))' "$W/$first.levels" > /dev/null \
   || { echo "FAIL: the learnt brackets: an order without its days, or a take-profit under its buy or a stop over it"; exit 1; }
