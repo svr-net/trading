@@ -333,7 +333,7 @@ function renderTemplates(m) {
     f.append(shape(`${said[x.kind]}: ${pct(x.over, 2)} a night`, x.shape), c);
     return f;
   }));
-  $('like-note').textContent = 'Every share expected to gain after its costs. Each joins the next session\'s orders above. The solid line is the share, the dashed one the shape it is closest to.';
+  $('like-note').textContent = 'Every share expected to gain after its costs. Each joins the next session\'s orders above where it still gains at our order\'s size and trades enough for it at the close and the open. The solid line is the share, the dashed one the shape it is closest to.';
   table($('like'), [['Share'], ['Expected', 'num'], [said.chart], [said.nights]],
     t.next.map((x) => [[x.ticker], [pct(x.promise, 2), `num ${tone(x.promise)}`], [shape(`${x.ticker}, ${said.chart}`, x.chart, x.like), 'little'], [shape(`${x.ticker}, ${said.nights}`, x.nights, x.nightsLike), 'little']]), t.best ? `None now. The best, ${t.best.ticker}, is expected to make ${pct(t.best.promise, 2)}.` : 'None now.');
 }
