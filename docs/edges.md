@@ -374,6 +374,43 @@ Five rules, each written down before its result (31 December 2026), all in Synap
 - **The 10-year by a cheaper way,** a New York fund (IEF, 7 to 10 years) as a CFD, at IBKR's own closes: +0.17% a month before costs in 2019-2026, as the yields say, and +0.12% after them (96 months, t 1.7; the bar was 2). It is fading: +0.20% to 2022,
   +0.04% since. IBKR's prices of it begin in August 2017, so the years before 2019 could not be judged. Fails. Shorter and longer Treasuries beside it (SHY, IEI, TLT) do no better: t -0.4, 1.8 and 0.9.
 
+## The winning trades, looked at backwards
+
+What did the trades that made money look like before they were bought, and do trades that look like them make money again? Asked in Synaptic on 1 January 2027: every past trade lies
+in a space at the place its traits give it, and a new one is forecast by what the 50 or 200 past trades nearest to it made, all of them over before its quarter. Each share on each day is a trade (bought at the next open, sold at the week's last
+close), with 15 traits: its moves over a day to a year, its gap, its volume, its swing, the market's own moves.
+
+| The five best forecasts a day (200 nearest), a trade after costs | First half | Second half, from 2022 (APAC) or 2023 |
+|---|---|---|
+| US, 1,236,656 trades, 0.12% a round trip | -0.05% (t -0.3) | +0.03% (t 0.2) |
+| UK, 216,390, 1.15% | -1.31% (t -12.3) | -1.03% (t -14.0) |
+| EU, 122,319, 0.32% | -0.47% (t -5.3) | -0.17% (t -2.2) |
+| APAC, 425,610, 0.33% | -0.32% (t -3.8) | -0.38% (t -4.4) |
+
+- **The winners looked like the losers.** Each day's best tenth against its worst tenth, before they were bought, in a trait's usual spread over the rest, first half then second:
+
+  | | US best / worst | UK | EU | APAC |
+  |---|---|---|---|---|
+  | how much it swings | +0.43 / +0.45, +0.53 / +0.54 | +0.31 / +0.37, +0.37 / +0.35 | +0.26 / +0.29, +0.45 / +0.41 | +0.48 / +0.56, +0.64 / +0.67 |
+  | its volume against usual | +0.10 / +0.11, +0.10 / +0.12 | +0.06 / +0.08, +0.05 / +0.10 | +0.08 / +0.12, +0.07 / +0.08 | +0.05 / +0.09, +0.06 / +0.07 |
+
+  No other trait was over 0.15 in either. A share that swings more wins more and loses more.
+- **It can find a pattern:** one planted in made-up trades was found and made +1.58% a trade; with none planted it lost its costs.
+- **Measured against the day's other shares,** in each share's own swings, it does no better: the US made +0.22% (t 1.5) in the second half but +0.03% in the first, and the other way round with 50 nearest. APAC's forecasts agreed with what followed up to 2022
+  (t 5.7) and not since (t -0.3).
+- **The engine's own 55,061 candidates** (`behaviour.bin`): asked of every market's trades, those it would keep lost after their costs in all five markets; asked of a market's own, it kept none that gained.
+
+Fails for shares. On the **index trade** it does see something. Of the closes in the lowest 10% on the five US funds, those like past ones that paid made +0.47% a trade (2003-2014) and +0.37% (2015-2026), the others +0.03% and 0.00% (100 nearest; a day's
+five funds move together, so the t of each half is nearer 2 than 3). But it adds no profit to the trade as it runs:
+
+| The Nasdaq's trade, a year of the account after costs | 2003-2014 | 2015-2026 |
+|---|---|---|
+| as it runs (lowest 10%) | +3.8%, worst fall 5% | +3.4%, worst fall 7% |
+| any close in the day's lower half that the past speaks for (a forecast over 0, the best of the first half) | +4.1%, 7% | +2.2%, 7% |
+| the best forecast of the weak ones among Nasdaq, S&P 500, Dow and small companies | +5.0%, 8% | +3.3%, 5% |
+
+The bar was more a year in both halves and a worst fall at most a quarter deeper. Fails, the last one narrowly. The rule stays.
+
 ## What the numbers leave out
 
 The share lists hold companies still listed, which flatters every share rule. Results dates miss foreign companies and six large banks. The

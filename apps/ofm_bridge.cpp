@@ -718,15 +718,12 @@ class Bridge {
         if (!whole.empty() && !fetch(std::vector<std::string>(whole.begin(), whole.end()), rec::kWhole)) return {false, r.last.empty() ? "failed" : r.last};
       }
       if (fresh.size() < 2) return {false, r.last + ": no bars from IBKR; the kept file unchanged"};
-      // the market's day not over yet (before its report): today's bars are partial (IBKR's bar so far), not kept; the
-      // fetch after the report brings the day's own
-      std::size_t partial = 0;
-      if (floor<seconds>(clockNow()) < sch::at(m, sch::times().at(m).report, floor<seconds>(clockNow()))) {
-        const std::string d = today(m);
-        const auto cut = std::remove_if(fresh.begin() + 1, fresh.end(), [&](const Row& x) { return x[0].compare(0, 10, d) == 0; });
-        partial = std::size_t(fresh.end() - cut);
-        fresh.erase(cut, fresh.end());
-      }
+      // the market's session not over yet (an early close's included): today's bars are partial (IBKR's bar so far), not
+      // kept; the fetch after the close brings the day's own
+      const std::string open = rec::unfinished(m, today(m), floor<seconds>(clockNow()));
+      const auto cut = std::remove_if(fresh.begin() + 1, fresh.end(), [&](const Row& x) { return x[0].compare(0, 10, open) == 0; });
+      const auto partial = std::size_t(fresh.end() - cut);
+      fresh.erase(cut, fresh.end());
       // the shares fetched whole that IBKR answered: their kept days replaced by the answer, their first day kept
       std::set<std::string> answered;
       std::map<std::string, std::string> earliest;
