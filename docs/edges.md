@@ -485,6 +485,25 @@ Built from it: Australia's nights (`include/scan/night.hpp`, `include/bridge/nig
 | UK, as CFDs | +0.24%, 452, 48% won | -0.40%, 62 | does not |
 | US | +0.05%, 961, 52% won | -0.38%, 217 | does not |
 
+### The winning behaviour, drawn as templates
+
+`bars/templates.synaptic` (1 January 2027), after Jiang, Kelly and Xiu, [(Re-)Imag(in)ing Price Trends](https://economics.yale.edu/sites/default/files/2023-11/The%20Journal%20of%20Finance%20-%202023%20-%20JIANG%20-%20Re%25E2%2580%2590%20Imag%20in%20ing%20Price%20Trends_0.pdf): a chart stretched between its own
+low and high says more than its prices do. 64 templates are the 20-session charts that come back, 24 the ways a share's own nights went over a week to a year. What the night after each made is learnt again every year on the years before, and a share is a
+candidate while its templates promise more than its costs. Five a night at most; "by luck": every share given another's nights.
+
+| A trade after costs | the templates | by luck | under the night book's own rules | on 5-minute prices |
+|---|---|---|---|---|
+| **Australia** | **+0.31%, 3,903 (t 7.3)** | -0.37%, 385 | +0.33%, 1,399 | +0.81%, 152 |
+| EU, as CFDs | +0.15%, 723 (t 2.3) | +0.39%, 109 | +0.03%, 386 | -0.03%, 72 |
+| UK, as CFDs | +0.04%, 234 (t 0.3) | -0.79%, 7 | +0.19%, 385 | -0.30%, 34 |
+| US | +0.07%, 6,783 (t 2.5); nothing since 2022 | -0.04%, 6,338 | | |
+
+- **What wins is the same in every market**: nights that rose over every span from a week to a year, and a chart that fell from its top to its bottom in 20 sessions. What loses: nights that fell, and the steady riser at its high.
+- **It finds what the night book had already found.** With both voices heard, the charts' counts for nothing in Australia by 2026 and for 0.16 of 1 in the EU (0.43 in the UK, whose nights still lose on 5-minute prices); the book's own trades did as well where the charts disagreed (+0.46% against +0.27% in
+  Australia). So the book stays as it is. Where both promise more than the costs Australia's nights made +0.55% (471, t 3.9), on 5-minute prices +1.01% (91); it buys those already.
+- **More shares do not help.** Taught by every listed share, 1,224 in Australia and Singapore for 519, the book makes +0.24% a trade for +0.30%; the EU +0.20% for +0.24%; the UK +0.25% for +0.19%, on too few 5-minute prices to tell.
+- **A week is too short for the charts to pay.** Over 11,000 shares, bought on Monday and sold on Friday, the favourite tenth beats the average share by 0.2% to 0.25% a week, and only among shares that trade under 1 million a day, which cost 0.5% to 1.6%.
+
 ### At GBP 100,000, and chosen on the day
 
 The fees have a least amount, so a larger account pays less of them. The same test with twice the account (5% of it an order, one a night):

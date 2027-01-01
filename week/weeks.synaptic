@@ -6,13 +6,15 @@ import "std:text";
 import "std:files";
 import "std:time";
 
-// A share's days, oldest first. `level`: its log close with splits taken out; `opened`: its log open on the same scale.
+// A share's days, oldest first. `level`: its log close with splits taken out; `opened`, `high`, `low`: the same scale.
 struct Share {
   name: String,
   day: List<Int>,
   close: List<Float>,
   opened: List<Float>,
   level: List<Float>,
+  high: List<Float>,
+  low: List<Float>,
   traded: List<Float>,
 }
 
@@ -73,6 +75,8 @@ def read_days(dir: String) -> Result<List<Share>, String> with io {
       }
       let o = unwrap_or(parse_float(f[2]), 0.0);
       let c = unwrap_or(parse_float(f[5]), 0.0);
+      let h = unwrap_or(parse_float(f[3]), 0.0);
+      let l = unwrap_or(parse_float(f[4]), 0.0);
       if (o <= 0.0 || c <= 0.0) {
         continue;
       }
@@ -82,7 +86,7 @@ def read_days(dir: String) -> Result<List<Share>, String> with io {
       }
       if (!has(at, f[1])) {
         at[f[1]] = len(shares);
-        shares.append(Share(f[1], [], [], [], [], []));
+        shares.append(Share(f[1], [], [], [], [], [], [], []));
       }
       let i = at[f[1]];
       let n = len(shares[i].day);
@@ -98,12 +102,21 @@ def read_days(dir: String) -> Result<List<Share>, String> with io {
       let gap = if_small(log(o) - before);
       shares[i].opened.append(level + gap);
       shares[i].level.append(level + if_small(log(c) - before));
+      shares[i].high.append(level + if_small(log(c) - before) + log(max(h, c) / c));
+      shares[i].low.append(level + if_small(log(c) - before) + log(min(if_above(l, c), c) / c));
       shares[i].day.append(day);
       shares[i].close.append(c);
       shares[i].traded.append(c * unwrap_or(parse_float(f[6]), 0.0));
     }
   }
   return Ok(shares);
+}
+
+def if_above(x: Float, other: Float) -> Float {
+  if (x > 0.0) {
+    return x;
+  }
+  return other;
 }
 
 def if_small(move: Float) -> Float {

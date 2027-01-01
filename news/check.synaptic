@@ -93,7 +93,7 @@ def planted(drift: Float) -> money.Record with io {
   }
   var shares: List<week.Share> = [];
   for k in 0 .. 60 {
-    var s = week.Share("S" + str(k), [], [], [], [], []);
+    var s = week.Share("S" + str(k), [], [], [], [], [], [], []);
     var level = 4.0;
     for d in days {
       s.opened.append(level);
