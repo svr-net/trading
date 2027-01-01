@@ -290,6 +290,8 @@ function renderMarket() {
   if (near?.bought && !off) {
     $('next-note').textContent += ` Near the close: ${near.under && !near.under.now ? `no buys while its index fund (${near.under.fund.split(':').pop()}) is over its 200-day average. Under it, one share a day` : "one more share a day, the best on the prices then, with a stop, sold by the week's last close, while it still pays at what IBKR charges"}. Its test: ${near.bought} trades, ${pct(near.after, 2)} each after costs.`;
   }
+  const night = state.next[m]?.night;
+  if (night?.bought && !off) $('next-note').textContent += ` Over a night: shares that tend to rise while the market is shut, bought 10 minutes before the close and sold in the next opening auction. ${night.picks?.length ? `The evening's best: ${night.picks.slice(0, night.slots).map((p) => p.ticker.split(':').pop()).join(', ')}.` : 'None promises enough for the next one.'} Its test: ${night.bought} trades, ${night.won} won, ${pct(night.after, 2)} each after costs.`;
   const bar = (p) => { const s = el('span', null, 'prob'); const b = el('span', null, 'bar'); const i = el('i'); i.style.width = `${Math.round(100 * (p || 0))}%`; b.append(i); s.append(b, el('span', p == null ? '–' : `${Math.round(100 * p)}%`)); return s; };
   table($('next'), [['Share'], ['Buy (from the close)', 'num'], ['Take-profit (from the buy)', 'num'], ['Stop-loss (from the buy)', 'num'], ['Held up to', 'num'], ['P(net gain)'], ['Expected', 'num']],
     (ix?.test ? [] : nx?.orders || []).map((o) => [[o.ticker, '', () => openChart([m], o.ticker, o)], [off || only ? 'not placed: buys are off' : o.placed === false ? 'waiting for money' : `placed near the open${o.capital ? ` · ${money(o.capital)}` : ''}`, 'under'],

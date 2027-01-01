@@ -80,6 +80,7 @@ export function book(b) {
   for (const k of ['orders', 'unfunded']) if (Array.isArray(b[k])) out[k] = b[k].map(own);
   if (b.costs) { const { capital, ...rest } = b.costs; out.costs = rest; }
   if (b.near) { const { order, commission, ...rest } = b.near; out.near = rest; }
+  if (b.night) { const { order, ...rest } = b.night; out.night = rest; }
   return out;
 }
 export const budget = (b) => { const { total, amount, ...rest } = b; return rest; };

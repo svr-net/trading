@@ -60,11 +60,14 @@ struct Costs {
     if (market != "US" || !(value > 0)) return 0;
     return 0.0000278 * value + std::min(8.30, 0.000166 * (price > 0 ? std::floor(value / price) : 0.0));
   }
+  double spreadOf(const std::string& t) const {
+    const auto sp = spread.find(t);
+    return sp != spread.end() ? sp->second : spreadOther;
+  }
   // The round trip as a share of the order's value; price in the currency (not pence).
   double roundTrip(double value, const std::string& t, double price) const {
     // the spread crossed once over the round trip (half buying at the ask, half selling at the bid)
-    const auto sp = spread.find(t);
-    return value > 0 ? (2 * commission(value, t, price) + saleFees(value, price)) / value + buyTax(t) + (sp != spread.end() ? sp->second : spreadOther) : 0.0;
+    return value > 0 ? (2 * commission(value, t, price) + saleFees(value, price)) / value + buyTax(t) + spreadOf(t) : 0.0;
   }
 
   // What the costs rest on, each from its file ("": none): the shares free of stamp duty (one a line), the spreads

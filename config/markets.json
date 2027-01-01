@@ -117,6 +117,7 @@
     },
     "APAC": {
       "lead": "US",
+      "night": ["ASX"],
       "live": {
         "name": "model",
         "params": {

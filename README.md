@@ -86,6 +86,13 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   each day on IBKR's 10 years of QQQ's daily bars; its test (on the page) gives each year the settings learnt on the
   years before. Its state is `dip.json` beside the history. The evidence for it, and the 37 other rules tried beside it:
   [docs/edges.md](docs/edges.md).
+- **The night trades (`include/scan/night.hpp`, `include/bridge/night.hpp`; the markets with `"night"` in `config/markets.json`, the
+  exchanges traded):** each evening every share is read as 20 words (its nights' and days' moves, how often it is up at
+  night, its place among the others), and what the next night makes is learnt for the market and for each share itself,
+  both weighed as they have earned. The best shares are bought 10 minutes before the next session's close and sold in the
+  opening auction after it, never over a weekend. An order is at most a fifth of what the share's auctions trade, and how
+  much a share must promise is learnt on the trades before. Nothing is bought while IBKR does not take opening-auction
+  orders, or after it missed two in a row. The evidence: [docs/edges.md](docs/edges.md).
 - **The world fund (`fund/`, `include/bridge/fund.hpp`):** a quarter of the account in one fund of the developed world's
   shares, held past Friday: the market's return beside the index trade. Its rules are in Synaptic, asked by the bridge and
   by their replay alike ([docs/ibkr.md](docs/ibkr.md), 2e3). Switched off since 30 December 2026.
@@ -134,7 +141,7 @@ Prices are never published, only results.
 
 `.github/workflows/uk-portfolio.yml` runs on weekday evenings. It updates the data, runs each market's model
 (`apps/ofm_scan run`, which also sizes the book and splits the account's money over the markets by each one's own daily
-results, its near-close test's among them: at least `account.paper_floor` each, more only on an edge still gaining, at most `account.market_cap`),
+results, its near-close and night tests' among them: at least `account.paper_floor` each, more only on an edge still gaining, at most `account.market_cap`),
 publishes the results to the page (`ofm_scan track`, `index`), writes the orders to the private store for the
 bridge and emails the report (`ofm_scan mail`).
 

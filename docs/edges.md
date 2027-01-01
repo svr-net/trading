@@ -452,7 +452,29 @@ next session's end, sold in the opening auction of the morning after; never over
   0.16% of commission both ways).
 - Without auctions' sizes and spreads every market looks far better (+0.22% to +0.83% a trade): most of that is small shares whose auctions trade next to nothing.
 - The day side (sold at the open, bought back before the end) pays its costs nowhere, and teaching all markets together does not help.
-- Not known yet: whether IBKR takes opening-auction orders for these shares. The list holds only shares still listed, the 0.1% was chosen after seeing the results, and 2026 was weaker.
+- Not known yet: whether IBKR takes opening-auction orders for these shares (its [limits of a paper account](https://www.interactivebrokers.com/support/faq/content/limitations-paper-trading-account-35807733) name auction orders). The list holds only shares still listed, the 0.1% was chosen after seeing the results, and 2026 was weaker.
+
+### Share by share
+
+Asked next: does each share have a behaviour of its own? What a night makes was learnt twice, of all the market's shares and of each share's own departure from them, and the two weighed as each has earned so far; templates of one and two words, and the
+same five ways. Only the nights repeat, in every market. Each market at its own costs for an order the account can place:
+
+| Nights, a trade after costs | on daily prices | on 5-minute prices, orders that fit | sold 5 to 10 minutes after the open |
+|---|---|---|---|
+| **Australia** | **+0.21%, 7,154 (t 5.9)** | **+0.68%, 248 promised 0.1% or more (t 3.0)** | |
+| EU, as CFDs (0.11% a round trip) | +0.20%, 2,475 (t 4.1) | +0.11%, 621, all Amsterdam's (t 1.6); each year since 2024 up | -0.04% |
+| US (0.06%) | +0.12%, 7,493 (t 3.0) | +0.04%, 2,489 (t 0.5); 2026 -0.12% | -0.06% |
+| UK, as CFDs (0.115%) | +0.08%, 6,644 (t 2.5) | -0.07%, 1,238 (t -1.2) | -0.23% |
+| INDEX, 25 funds (0.28%) | none: the best nights after a fall make 0.1 to 0.16% before costs since 2022 | | |
+
+- **Shares whose own nights repeat** (promised 0.1% or more, 20 nights or more): Australia 21 shares, 19 made money, 15 in both halves of their history (SRL, EOS, PNR, HLO, GL1); EU 19, 14 and 8 (THEON, ENR, NXFIL, CMBT, FER); UK 30, 22 and 12
+  (YCA, JDW, FRES, BPT); US 30, 19 and 8 (MRVL, MDB, HIMS).
+- In Australia each share's own voice adds to the market's (+0.20% without it) and is worth little alone (+0.04%).
+- **The EU is the nearest to paying, not there.** As shares, at the 0.1% and EUR 4 a side IBKR really charges, the same nights lose 0.06%; as CFDs they pay, by too little to be sure of.
+- With each share's nights shuffled Australia makes nothing, the US and the EU still half of theirs: there it is a few shares that rose by night all along, not a behaviour that says when.
+- Buying the day, two or three sessions or the week, and selling any of them short, pays in no market (every t under 1.5 after costs).
+
+Built from it: Australia's nights (`include/scan/night.hpp`, `include/bridge/night.hpp`), on both voices. Its own test at the account's order size: 784 nights, 51% won, +0.40% each, all eight years up; 3,240 and +0.32% with five orders a night.
 
 ## What the numbers leave out
 

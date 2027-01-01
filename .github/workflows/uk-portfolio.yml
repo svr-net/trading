@@ -170,6 +170,12 @@ jobs:
         run: |
           : > report/near.json
           if jq -e --arg m "$MARKET" '.markets[$m].near' config/markets.json > /dev/null; then ofm ofm_scan near "$MARKET" data/eoddata data/intraday report/near.json | tee -a "$GITHUB_STEP_SUMMARY"; fi
+      # The night trades (scan/night.hpp), the same way (its "night": the exchanges), for orders/<MARKET>-night.json
+      - name: The night trades
+        continue-on-error: true
+        run: |
+          : > report/night.json
+          if jq -e --arg m "$MARKET" '.markets[$m].night' config/markets.json > /dev/null; then ofm ofm_scan night "$MARKET" data/eoddata data/intraday report/night.json | tee -a "$GITHUB_STEP_SUMMARY"; fi
       - name: The replays' check learning kept for the next night
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
@@ -202,7 +208,7 @@ jobs:
             # record that came first), stamped now: the scan published last has seen them all, and its split, the
             # newest, sizes every market (into this market's book, its page report and its budget).
             ofm ofm_scan split --market "$MARKET" | tee -a "$GITHUB_STEP_SUMMARY"
-            jq -c --arg ex "$EXCHANGES" --slurpfile near report/near.json '.exchanges = ($ex | split(",")) | if $near[0] then .near = $near[0] else . end' report/ofm.json | node tools/public.mjs book > "web/data/$M.json"  # its money as parts of the account's; the page names the exchanges scanned
+            jq -c --arg ex "$EXCHANGES" --slurpfile near report/near.json --slurpfile night report/night.json '.exchanges = ($ex | split(",")) | if $near[0] then .near = $near[0] else . end | if $night[0] then .night = $night[0] else . end' report/ofm.json | node tools/public.mjs book > "web/data/$M.json"  # its money as parts of the account's; the page names the exchanges scanned
             ofm ofm_scan track report/ofm.json "$TRACK"
             ofm ofm_scan index report/strategies.json web/data/strategies.json  # the market's entry in the strategies' index
             # The market's share of the account's daily limit and its record (results only), read by the other markets' scans.

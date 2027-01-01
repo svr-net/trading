@@ -30,7 +30,7 @@ namespace bridge {
 inline bool marketRef(const std::string& ref, const std::string& market) {
   const std::string p = "ofm-" + market;
   if (ref.rfind(p, 0) != 0) return false;
-  for (const std::string k : {"-", "H-", "S", "D-"})
+  for (const std::string k : {"-", "H-", "S", "D-", "N-"})
     if (ref.compare(p.size(), k.size(), k) == 0) return true;
   return false;
 }
