@@ -2,10 +2,10 @@
 // evening's best shares bought ten minutes before the next session's close and sold in the opening auction after it, never
 // over a weekend, while the market's own test pays. As IBKR's CFDs on the shares where the book says so ("cfd").
 // Nothing trades between the two, so no stop could work there: the auction's sale is each share's exit, whatever the price.
-//   plan   once a session: whether IBKR takes an order for the share's opening auction, nothing placed (asked as a buy: a
-//          sale of what is not held would be a short one)
-//   buy    the evening's picks, the best first, as far as the market's money goes; none while IBKR would not sell them in
-//          the auction, or has not in the last kMisses sales: sold after the open instead, at the bid, they lose money
+//   plan   once a session: whether IBKR takes an order for the share's opening auction, and at the fee the test counts,
+//          nothing placed (asked as a buy: a sale of what is not held would be a short one)
+//   buy    the evening's picks, the best first, as far as the market's money goes; none while IBKR would charge more, or not sell them
+//          in the auction, or has not in the last kMisses sales: sold after the open instead, at the bid, they lose money
 //   sell   after the close, and again before the open: each share's sale in the opening auction placed, if it is not waiting
 //   open   after the open: the sales noted; what the auction has not sold within kPatience minutes sold at market
 //   now    what it holds sold at market now
@@ -116,11 +116,14 @@ class Nights {
     const Share c = ib_.qualify(contract(ticker, cfd));
     const std::string name = ticker + (cfd ? "'s CFD" : "");
     if (!c.valid()) return say(name + " not found at IBKR"), false;
-    const double qty = std::max(1.0, sharesFor({{"ticker", ticker}}, num(book, "order"), price(ib_.qualify(shareOf(ticker, market_)))));
+    const double px = price(ib_.qualify(shareOf(ticker, market_))), qty = std::max(1.0, sharesFor({{"ticker", ticker}}, num(book, "order"), px));
     const Fate f = ib_.wouldTake(c, inAuction("BUY", qty, ref_ + "-try"));
     const bool taken = f.fate != "dead";
+    const double fees = f.feeCurrency == c.currency ? 2 * f.fee / (qty * px) : NAN;  // both orders', a part of what it buys
     st_["auction"] = {{"day", today_}, {"taken", taken}, {"said", said(f.messages)}};
-    say(std::to_string(picks.size()) + " shares promise enough after costs; asked on " + name + ", IBKR " + (taken ? "takes" : "DOES NOT TAKE") + " orders for its opening auction" + said(f.messages));
+    if (fees >= 0) st_["auction"]["fees"] = fees;
+    say(std::to_string(picks.size()) + " shares promise enough after costs; asked on " + name + ", IBKR " + (taken ? "takes" : "DOES NOT TAKE") + " orders for its opening auction" + (fees >= 0 ? std::format(", {:.2f}% for both", 100 * fees) : "") + said(f.messages));
+    if (!picks.empty() && fees > num(picks[0], "cost")) return say(std::format("its test counts {:.2f}%, the spread too: TOO DEAR", 100 * num(picks[0], "cost"))), false;
     return taken;
   }
 

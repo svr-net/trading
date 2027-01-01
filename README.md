@@ -93,7 +93,7 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
   opening auction after it, never over a weekend. An order is at most a fifth of what the share's auctions trade, and how
   much a share must promise is learnt on the trades before. A market buys while its own test makes money after costs, all of
   it and the trades on real 5-minute prices (`pays`). Nothing is bought while IBKR does not take opening-auction
-  orders, or after it missed two in a row. The evidence: [docs/edges.md](docs/edges.md).
+  orders or would charge more than the test counts, or after the auction missed two in a row. The evidence: [docs/edges.md](docs/edges.md).
 - **The world fund (`fund/`, `include/bridge/fund.hpp`):** a quarter of the account in one fund of the developed world's
   shares, held past Friday: the market's return beside the index trade. Its rules are in Synaptic, asked by the bridge and
   by their replay alike ([docs/ibkr.md](docs/ibkr.md), 2e3). Switched off since 30 December 2026.

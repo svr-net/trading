@@ -94,7 +94,10 @@ int main() {
   b.wouldSay["MKT"] = {"dead", {"387: Unsupported order type for this exchange"}};
   r = step(b, "2026-12-01", "buy", book, 20000);
   expect(!r.first && b.trades.empty(), "the auction's sale not taken by IBKR: nothing bought: " + r.second);
-  b.wouldSay.clear();
+  b.wouldSay["MKT"] = {"taken", {}, 10, "GBP"};
+  r = step(b, "2026-12-01", "buy", book, 20000);
+  expect(!r.first && b.trades.empty(), "IBKR's fee over what the test counts: nothing bought: " + r.second);
+  b.wouldSay["MKT"] = {"taken", {}, 5, "GBP"};
   r = step(b, "2026-12-01", "buy", book, 20000);
   expect(r.first && b.trades.size() == 2 && b.trades[0]->share.symbol == "BBB" && b.trades[0]->order.qty == 37 && b.trades[1]->order.qty == 56 && kept()["held"]["BBB"]["entry"] == 120.0,
          "the two best bought, an order's worth each: " + r.second);
