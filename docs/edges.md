@@ -411,6 +411,27 @@ five funds move together, so the t of each half is nearer 2 than 3). But it adds
 
 The bar was more a year in both halves and a worst fall at most a quarter deeper. Fails, the last one narrowly. The rule stays.
 
+## The UK's weeks as a trade grammar: it recognises, it does not pay
+
+Asked on 1 January 2027 of every pair of weeks since 2016 (475 shares): how did the next week's winners behave the week before, and do those who behave like that win again? A share's week is a sentence of 13 words
+(its quarter, month and week, its group, where it closed, its nights, its volume, its last day, its swing, the market), each the third of that week's shares it falls in. A template is up to three words with one of
+three ways to buy and four to sell, all sold by Friday: 101,556 of them were met 100 times or more. They are learnt from the quarters before, each believed as far as its own evidence goes, and traded in the next, five shares a week, a share
+counting for every template near it. In Synaptic; nothing trades on it.
+
+| After the costs of a CFD (a share also pays 0.5% of stamp duty) | a trade | the same with the weeks' results shuffled |
+|---|---|---|
+| filled where the day's low or high got there | +0.43% (t 2.5), 1,538 trades; exact matches only: +0.37% | +0.03% (t 0.1) |
+| filled only when the price went a whole spread further | +0.24% (t 1.6) | |
+| the same picks on 5-minute prices since October 2023, filled where £5,000 traded | -0.38% to -0.57%; random shares -0.82% to -0.85% | |
+| taught on those 5-minute results themselves, judged since October 2024 | -0.27% (t -1.3) | -0.28% (t -0.9) |
+| US, EU, APAC, daily prices, a whole spread further | +0.17% (t 0.8), +0.14% (0.7), -0.06% (-0.4) | US +0.16% (t 0.9) |
+
+- **The daily test's gain was fills nobody would have got.** A day's low or high can be one small trade; a waiting buy in a little-traded share counted on it. The best of twelve distinct templates that gained on daily prices: "it closed the week low, it
+  swings as most do, it is much traded; bought once it is half a swing over, sold on Friday", +0.11% on 5-minute prices (1,221 trades, t 0.6); ten of the twelve lost.
+- **The week before says which shares will move, not which way.** Jumpy, cheap to trade, rising volume: 77% and 86% of 30 picks a week offered a trade of over 2% after costs in hindsight, against 47% and 55% of all shares. Held from
+  the first morning to Friday they made what the others made.
+- Judge a waiting order on 5-minute prices, never on a day's low.
+
 ## What the numbers leave out
 
 The share lists hold companies still listed, which flatters every share rule. Results dates miss foreign companies and six large banks. The
