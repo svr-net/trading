@@ -362,7 +362,7 @@ def planted(drift: Float) -> money.Record {
   var shares: List<week.Share> = [];
   var es: List<Event> = [];
   for k in 0 .. 80 {
-    var s = week.Share("S" + str(k), [], [], [], [], []);
+    var s = week.Share("S" + str(k), [], [], [], [], [], [], []);
     var level = 4.0;
     es.append(Event(start * 86400 + 43200, k, "other", ""));
     for d in days {

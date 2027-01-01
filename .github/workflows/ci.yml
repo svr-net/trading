@@ -57,7 +57,7 @@ jobs:
   week:
     runs-on: ubuntu-24.04
     env:
-      SYNAPTIC: b3176bc959c98d3d03b422c66d3fe135d9b3c619  # 14.3.0
+      SYNAPTIC: 9536318a9a317d5ad2a2774ba225ff64170c877f  # 14.5.0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -81,7 +81,7 @@ jobs:
       - name: The news, the bars and the index studies
         run: |
           for p in read check replay comment quiet grammar; do ~/synaptic/synaptic build "news/$p.synaptic" --runtime ~/synaptic -o "news.$p"; done
-          for p in index/study index/months bars/grammar; do ~/synaptic/synaptic build "$p.synaptic" --runtime ~/synaptic -o "${p%/*}.${p#*/}"; ./${p%/*}.${p#*/} check; done
+          for p in index/study index/months bars/grammar bars/templates; do ~/synaptic/synaptic build "$p.synaptic" --runtime ~/synaptic -o "${p%/*}.${p#*/}"; ./${p%/*}.${p#*/} check; done
           ./news.check && ./news.comment check && ./news.quiet check && ./news.grammar check && ./news.read check ~/synaptic/grammar
 
   e2e:

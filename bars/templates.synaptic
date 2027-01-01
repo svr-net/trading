@@ -1,0 +1,582 @@
+// A share's behaviour as templates, and the shares that behave like them tonight. After Jiang, Kelly and Xiu, "(Re-)Imag(in)ing Price
+// Trends" (Journal of Finance, 2023): a chart stretched between its own low and high says more than the prices do. The templates are
+// the charts that come back: of the last 20 sessions, and of the share's own nights over a year. What the nights after each made is
+// learnt again every year on the years before it, and a share is a candidate while its templates promise more than its costs.
+// A night: read after a session's close, bought near the next one's, sold at the open after that, never over a weekend.
+//   templates night MARKET EOD   the test after costs, the same with every share given another's nights, and the next session's candidates
+//   templates check              on made-up shares; it stops at the first mistake
+import "../week/weeks.synaptic" as week;
+import "../week/rules.synaptic" as money;
+import "std:list";
+import "std:map";
+import "std:text";
+import "std:files";
+
+system {
+  threads: 4,
+}
+
+// ---- the charts
+const WINDOW: Int = 20;
+const PAST: Int = 250;
+const SPANS: Int = 7;
+const NIGHTS: List<Int> = [5, 10, 20, 40, 60, 120, 250];
+
+// The last WINDOW sessions to `i`, stretched between their own low and high: each close, each session's middle, each volume.
+def chart(s: week.Share, i: Int) -> Vec {
+  var top = -1e9;
+  var bottom = 1e9;
+  var most = 1.0;
+  for k in i - WINDOW + 1 .. i + 1 {
+    top = max(top, s.high[k]);
+    bottom = min(bottom, s.low[k]);
+    most = max(most, s.traded[k]);
+  }
+  let size = max(top - bottom, 0.000001);
+  var x: Vec = [0.0; 3 * WINDOW];
+  for k in 0 .. WINDOW {
+    let j = i - WINDOW + 1 + k;
+    x[k] = (s.level[j] - bottom) / size;
+    x[WINDOW + k] = ((s.high[j] + s.low[j]) / 2.0 - bottom) / size;
+    x[2 * WINDOW + k] = 0.5 * s.traded[j] / most;
+  }
+  return x;
+}
+
+def zeros(n: Int) -> Vec {
+  var x: Vec = [];
+  for k in 0 .. n {
+    x.append(0.0);
+  }
+  return x;
+}
+
+def total(x: Vec) -> Float {
+  var sum = 0.0;
+  for v in x {
+    sum += v;
+  }
+  return sum;
+}
+
+def night_to(s: week.Share, k: Int) -> Float {
+  return min(0.3, max(-0.3, s.opened[k] - s.level[k - 1]));
+}
+
+// What its nights made together over the last 5 to 250 sessions, in its usual moves.
+def nights(s: week.Share, i: Int, swing: Float) -> Vec {
+  var x: Vec = [0.0; SPANS];
+  var sum = 0.0;
+  var at = 0;
+  for k in 1 .. PAST + 1 {
+    sum += night_to(s, i + 1 - k);
+    if (k == NIGHTS[at]) {
+      x[at] = min(3.0, max(-3.0, sum / swing / sqrt(float(k)) * 2.0)) / 3.0;
+      at += 1;
+      if (at == SPANS) {
+        break;
+      }
+    }
+  }
+  return x;
+}
+
+// ---- the cases: every evening of every share, and the night it could have bought
+const NONE: Float = -9.0;
+
+struct Case {
+  share: Int,
+  at: Int,
+  day: Int,
+  swing: Float,
+  cost: Float,
+  night: Float,
+}
+
+def cases_of(s: week.Share, share: Int, least: Float, cost: Cost) -> List<Case> {
+  var out: List<Case> = [];
+  let n = len(s.day);
+  for i in PAST + 1 .. n {
+    var traded = 0.0;
+    var square = 0.0;
+    for k in i - 19 .. i + 1 {
+      traded += s.traded[k] / 20.0;
+      square += (s.level[k] - s.level[k - 1]) * (s.level[k] - s.level[k - 1]) / 20.0;
+    }
+    if (traded < least || s.day[i] - s.day[i - 19] > 45) {
+      continue;
+    }
+    var night = NONE;
+    if (i + 2 < n && week.week_of(s.day[i + 1]) == week.week_of(s.day[i + 2]) && s.day[i + 1] - s.day[i] < 6 && abs(s.opened[i + 2] - s.level[i + 1]) < 0.5) {
+      night = exp(s.opened[i + 2] - s.level[i + 1]) - 1.0;
+    }
+    if (night == NONE && i + 1 < n) {
+      continue;
+    }
+    out.append(Case(share, i, s.day[i], max(0.003, sqrt(square)), cost_of(cost, s.name, s.close[i]), night));
+  }
+  return out;
+}
+
+// ---- the templates: the charts that come back, and how close a chart is to each
+struct Panel {
+  centres: List<Vec>,
+  width: Float,
+}
+
+struct Parts {
+  sums: List<Vec>,
+  n: Vec,
+  far: Float,
+}
+
+def joined(a: Parts, b: Parts) -> Parts {
+  var out = a;
+  for k in 0 .. len(out.sums) {
+    out.sums[k] += b.sums[k];
+  }
+  out.n += b.n;
+  out.far += b.far;
+  return out;
+}
+
+def nearest(d: Vec) -> Int {
+  var at = 0;
+  for k in 1 .. len(d) {
+    if (d[k] < d[at]) {
+      at = k;
+    }
+  }
+  return at;
+}
+
+def panel_of(xs: List<Vec>, count: Int) -> Panel {
+  var centres = collect(range(0, count), fn(k) => xs[k * len(xs) / count]);
+  var width = 1.0;
+  for turn in 0 .. 12 {
+    let now = centres;
+    let none = Parts(collect(now, fn(c) => c * 0.0), zeros(count), 0.0);
+    let p = par_fold_range(0, len(xs), none, fn(acc: Parts, i: Int) -> Parts {
+      var out = acc;
+      let d = distances(now, xs[i]);
+      let k = nearest(d);
+      out.sums[k] += xs[i];
+      out.n[k] += 1.0;
+      out.far += d[k];
+      return out;
+    }, joined);
+    for k in 0 .. count {
+      if (p.n[k] > 0.0) {
+        centres[k] = p.sums[k] / p.n[k];
+      }
+    }
+    width = p.far / float(len(xs));
+  }
+  return Panel(centres, width);
+}
+
+// How much of a chart each template says: all of them together say it once.
+def close_to(p: Panel, x: Vec) -> Vec {
+  let e = exp(distances(p.centres, x) * (-4.0 / p.width));
+  return e / total(e);
+}
+
+struct Templates {
+  charts: Panel,
+  nights: Panel,
+}
+
+def reading(t: Templates, s: week.Share, c: Case) -> Vec {
+  var x = close_to(t.charts, chart(s, c.at));
+  for v in close_to(t.nights, nights(s, c.at, c.swing)) {
+    x.append(v);
+  }
+  return x;
+}
+
+// ---- what followed them
+struct Sums {
+  m: List<Vec>,
+  y: Vec,
+  n: Float,
+  night: Float,
+}
+
+def none(size: Int) -> Sums {
+  let zero = zeros(size);
+  return Sums(collect(range(0, size), fn(k) => zero), zero, 0.0, 0.0);
+}
+
+def added(a: Sums, b: Sums) -> Sums {
+  var out = a;
+  for k in 0 .. len(out.y) {
+    out.m[k] += b.m[k];
+  }
+  out.y += b.y;
+  out.n += b.n;
+  out.night += b.night;
+  return out;
+}
+
+// What each template is worth, in usual moves over the session's average: the least squares, held towards nothing.
+def worth(s: Sums, hold: Float) -> Vec {
+  let size = len(s.y);
+  var l = s.m;
+  var y = s.y;
+  for i in 0 .. size {
+    l[i][i] += hold;
+  }
+  // elimination without pivots: the matrix is positive
+  for i in 0 .. size {
+    for j in i + 1 .. size {
+      let f = l[j][i] / l[i][i];
+      if (f != 0.0) {
+        l[j] -= l[i] * f;
+        y[j] -= y[i] * f;
+      }
+    }
+  }
+  var w = zeros(size);
+  for k in 0 .. size {
+    let i = size - 1 - k;
+    w[i] = (y[i] - dot(l[i], w)) / l[i][i];
+  }
+  return w;
+}
+
+// ---- its costs
+struct Cost {
+  spread: Map<String, Float>,
+  other: Float,
+  order: Float,
+}
+
+// The least step of a price in Sydney, as a part of it.
+def tick(name: String, price: Float) -> Float {
+  if (!starts_with(name, "ASX:")) {
+    return 0.0;
+  }
+  if (price < 0.1) {
+    return 0.001 / price;
+  }
+  if (price < 2.0) {
+    return 0.005 / price;
+  }
+  return 0.01 / price;
+}
+
+// Bought across half the spread, sold in an auction without one, an order's fee twice.
+def cost_of(c: Cost, name: String, price: Float) -> Float {
+  return max(unwrap_or(c.spread.get(name), c.other), tick(name, price)) / 2.0 + 2.0 * c.order;
+}
+
+// IBKR's least fee on an order of the size the account places, as a part of it (docs/ibkr.md; the UK's and the EU's as CFDs).
+def order_fee(market: String) -> Float {
+  return match (market) {
+    "US" => 0.0003,
+    "UK" => 0.00125,
+    "EU" => 0.00107,
+    _ => 0.00125,
+  };
+}
+
+def read_costs(dir: String, market: String) -> Result<Cost, String> with io {
+  var spread: Map<String, Float> = map();
+  for file in sorted(try list_dir(dir)) {
+    for line in lines(text(try read_file(dir + "/" + file))) {
+      let f = split(line, ",");
+      if (len(f) >= 4 && f[0] != "date") {
+        let x = unwrap_or(parse_float(f[3]), 0.0);
+        if (x > 0.0) {
+          spread[f[1]] = x;
+        }
+      }
+    }
+  }
+  let all = sorted(collect(keys(spread), fn(k) => spread[k]));
+  return Ok(Cost(spread, all[len(all) * 3 / 4], order_fee(market)));
+}
+
+// ---- the study: each year traded on what the years before it taught
+const CHARTS: Int = 64;
+const PATHS: Int = 24;
+const PLACES: Int = 5;
+
+struct Offer {
+  case: Int,
+  promise: Float,
+}
+
+struct Trade {
+  day: Int,
+  after: Float,
+  before: Float,
+}
+
+struct Study {
+  templates: Templates,
+  worth: Vec,
+  trades: List<Trade>,
+  tonight: List<Offer>,
+}
+
+def year_of(day: Int) -> Int {
+  return unwrap(parse_int(slice(week.iso_day(day), 0, 4)));
+}
+
+// Each night less its session's average, in the share's usual moves.
+def made_of(cases: List<Case>) -> List<Float> {
+  var sum: Map<Int, Float> = map();
+  var n: Map<Int, Int> = map();
+  for c in cases {
+    if (c.night != NONE) {
+      sum[c.day] = unwrap_or(sum.get(c.day), 0.0) + c.night;
+      n[c.day] = unwrap_or(n.get(c.day), 0) + 1;
+    }
+  }
+  return collect(cases, fn(c) -> Float {
+    if (c.night == NONE) {
+      return NONE;
+    }
+    return min(5.0, max(-5.0, (c.night - sum[c.day] / float(n[c.day])) / c.swing));
+  });
+}
+
+def study(shares: List<week.Share>, cases: List<Case>) -> Study {
+  let made = made_of(cases);
+  let years = collect(cases, fn(c) => year_of(c.day));
+  let first = fold(years, 9999, fn(a, y) => min(a, y));
+  let last = fold(years, 0, fn(a, y) => max(a, y));
+  // the templates, from the first two years' charts
+  let early = keep(range(0, len(cases)), fn(i) => years[i] < first + 2);
+  let some = collect(range(0, min(40000, len(early))), fn(k) => early[k * len(early) / min(40000, len(early))]);
+  let t = Templates(panel_of(par_collect(some, fn(i) => chart(shares[cases[i].share], cases[i].at)), CHARTS), panel_of(par_collect(some, fn(i) => nights(shares[cases[i].share], cases[i].at, cases[i].swing)), PATHS));
+  let size = CHARTS + PATHS;
+  var sums = none(size);
+  var w = zeros(size);
+  var usual = 0.0;
+  var promise = collect(cases, fn(c) => NONE);
+  for year in first .. last + 1 {
+    let now = keep(range(0, len(cases)), fn(i) => years[i] == year);
+    if (year >= first + 2) {
+      w = worth(sums, 0.002 * sums.n);
+      usual = sums.night / sums.n;
+      let said = par_collect(now, fn(i) => usual + dot(w, reading(t, shares[cases[i].share], cases[i])) * cases[i].swing);
+      for k in 0 .. len(now) {
+        promise[now[k]] = said[k];
+      }
+    }
+    sums = added(sums, par_fold(now, none(size), fn(acc: Sums, i: Int) -> Sums {
+      var out = acc;
+      if (made[i] != NONE) {
+        let x = reading(t, shares[cases[i].share], cases[i]);
+        for k in 0 .. size {
+          if (x[k] > 0.0001) {
+            out.m[k] += x * x[k];
+          }
+        }
+        out.y += x * made[i];
+        out.n += 1.0;
+        out.night += cases[i].night;
+      }
+      return out;
+    }, added));
+  }
+  // every evening's best, after their costs
+  var by: Map<Int, List<Offer>> = map();
+  var tonight: List<Offer> = [];
+  for i in 0 .. len(cases) {
+    let c = cases[i];
+    let after = promise[i] - c.cost;
+    if (promise[i] == NONE) {
+      continue;
+    }
+    if (c.night == NONE) {
+      tonight.append(Offer(i, after));
+    } else if (after > 0.0) {
+      var day = unwrap_or(by.get(c.day), []);
+      day.append(Offer(i, after));
+      by[c.day] = day;
+    }
+  }
+  var trades: List<Trade> = [];
+  for day in sorted(keys(by)) {
+    for o in best_of(by[day], PLACES) {
+      let c = cases[o.case];
+      trades.append(Trade(c.day, c.night - c.cost, c.night));
+    }
+  }
+  return Study(t, w, trades, best_of(tonight, PLACES));
+}
+
+def best_of(xs: List<Offer>, places: Int) -> List<Offer> {
+  let all = sorted_by(xs, fn(a, b) => a.promise > b.promise);
+  return slice(all, 0, min(places, len(all)));
+}
+
+// ---- said
+def percent(x: Float) -> String {
+  return fixed(100.0 * x, 2) + "%";
+}
+
+def told(name: String, trades: List<Trade>) {
+  let after = collect(trades, fn(t) => t.after);
+  var line = name + ": " + str(len(trades)) + " trades, " + str(len(keep(after, fn(x) => x > 0.0)) * 100 / max(1, len(after))) + "% won, " + percent(money.mean(collect(trades, fn(t) => t.before))) + " before costs, " + percent(money.mean(after)) + " after, t " + fixed(money.t_of(after), 1) + " |";
+  for year in 2015 .. 2040 {
+    let these = collect(keep(trades, fn(t) => year_of(t.day) == year), fn(t) => t.after);
+    if (len(these) > 0) {
+      line += " " + str(year % 100) + ": " + str(len(these)) + " " + percent(money.mean(these));
+    }
+  }
+  print(line);
+}
+
+// Drawn, each item from 0 to 1 a bar.
+def drawn(x: Vec) -> String {
+  let bars = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+  var out = "";
+  for v in x {
+    out += bars[min(7, max(0, int(floor(8.0 * v))))];
+  }
+  return out;
+}
+
+def closes(x: Vec) -> Vec {
+  return slice(x, 0, WINDOW);
+}
+
+// A share's nights over 5 to 250 sessions: the middle is none, higher rose.
+def paths(x: Vec) -> Vec {
+  return collect(x, fn(v) => 0.5 + 0.5 * v);
+}
+
+// The templates that are worth the most, and the shares that behave like them tonight.
+def show(shares: List<week.Share>, cases: List<Case>, s: Study) {
+  let order = sorted_by(range(0, CHARTS + PATHS), fn(a, b) => s.worth[a] > s.worth[b]);
+  for k in concat(slice(order, 0, 4), slice(order, len(order) - 2, len(order))) {
+    if (k < CHARTS) {
+      print("template: chart ", drawn(closes(s.templates.charts.centres[k])), fixed(s.worth[k], 3) + " of a usual day's move");
+    } else {
+      print("template: nights", drawn(paths(s.templates.nights.centres[k - CHARTS])), fixed(s.worth[k], 3) + " of a usual day's move");
+    }
+  }
+  for o in s.tonight {
+    let c = cases[o.case];
+    let x = chart(shares[c.share], c.at);
+    let n = nights(shares[c.share], c.at, c.swing);
+    print("tonight:", pad_right(shares[c.share].name, 10, " "), percent(o.promise) + " after costs: chart " + drawn(closes(x)) + " like " + drawn(closes(s.templates.charts.centres[nearest(distances(s.templates.charts.centres, x))])) + ", nights " + drawn(paths(n)) + " like " + drawn(paths(s.templates.nights.centres[nearest(distances(s.templates.nights.centres, n))])));
+  }
+}
+
+// Every share given another's nights: what luck alone would look like.
+def swapped(cases: List<Case>) -> List<Case> {
+  var out = cases;
+  let order = sorted_by(range(0, len(cases)), fn(a, b) => cases[a].day < cases[b].day || cases[a].day == cases[b].day && a < b);
+  var from = 0;
+  while (from < len(order)) {
+    var to = from;
+    while (to < len(order) && cases[order[to]].day == cases[order[from]].day) {
+      to += 1;
+    }
+    for k in from .. to {
+      out[order[k]].night = cases[order[from + (k - from + (to - from) / 2) % (to - from)]].night;
+    }
+    from = to;
+  }
+  return out;
+}
+
+// What a share trades a session, at least, for the account's orders to fit in its auctions: in the prices' own unit (London's pence).
+def least_of(market: String) -> Float {
+  return match (market) {
+    "US" => 20000000.0,
+    "UK" => 30000000.0,
+    "EU" => 200000.0,
+    _ => 300000.0,
+  };
+}
+
+def all_cases(shares: List<week.Share>, least: Float, cost: Cost) -> List<Case> {
+  var out: List<Case> = [];
+  for list in par_collect_range(0, len(shares), fn(k) => cases_of(shares[k], k, least, cost)) {
+    for c in list {
+      out.append(c);
+    }
+  }
+  return out;
+}
+
+// ---- made-up shares: each night after an evening that closed near its chart's low pays `pay`, every other is noise
+def made_up(k: Int, pay: Float) -> week.Share {
+  var s = week.Share("X" + str(k), [], [], [], [], [], [], []);
+  var seed = 7919 * (k + 1);
+  var level = 3.0;
+  for d in 0 .. 1400 {
+    var draws: List<Float> = [];
+    for j in 0 .. 3 {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      draws.append(float(seed / 65536 % 1000) / 1000.0 - 0.5);
+    }
+    var gap = 0.01 * draws[0];
+    if (d > WINDOW + 2) {
+      let x = chart(s, d - 2);
+      if (x[WINDOW - 1] < 0.15) {
+        gap += pay;
+      }
+    }
+    let open = level + gap;
+    level = open + 0.03 * draws[1] - 0.3 * gap;
+    s.day.append(12002 + d / 5 * 7 + d % 5);
+    s.opened.append(open);
+    s.level.append(level);
+    s.close.append(exp(level));
+    s.high.append(max(open, level) + 0.002);
+    s.low.append(min(open, level) - 0.002);
+    s.traded.append(1000.0 * (1.5 + draws[2]));
+  }
+  return s;
+}
+
+def checks() -> Result<Unit, String> {
+  let free = Cost(map(), 0.002, 0.0005);
+  assert(abs(cost_of(free, "ASX:Y", 0.5) - 0.006) < 0.000001 && abs(cost_of(free, "LSE:Y", 0.5) - 0.002) < 0.000001, "half a tick where it is wider than the spread, and both fees");
+  let s = made_up(0, 0.01);
+  let x = chart(s, 300);
+  let inside = keep(range(0, 2 * WINDOW), fn(k) => x[k] < 0.0 || x[k] > 1.0);
+  assert(len(inside) == 0, "a chart lies between its own low and high");
+  let cs = cases_of(s, 0, 0.0, free);
+  assert(len(keep(cs, fn(c) => c.day % 7 == 0)) == 0 && cs[len(cs) - 1].at == 1399, "no night over a weekend, and tonight last");
+  let c = cs[10];
+  assert(abs(c.night - (exp(s.opened[c.at + 2] - s.level[c.at + 1]) - 1.0)) < 0.000001, "bought at the next close, sold at the open after it");
+  let w = worth(Sums([[4.0, 1.0], [1.0, 3.0]], [1.0, 2.0], 1.0, 0.0), 0.0);
+  assert(abs(w[0] - 1.0 / 11.0) < 0.000001 && abs(w[1] - 7.0 / 11.0) < 0.000001, "least squares: " + str(w));
+  for pay in [0.01, 0.0] {
+    let shares = par_collect_range(0, 40, fn(k) => made_up(k, pay));
+    let found = study(shares, all_cases(shares, 0.0, free));
+    let after = collect(found.trades, fn(t) => t.after);
+    if (pay > 0.0) {
+      assert(len(after) > 200 && money.mean(after) > 0.003 && money.t_of(after) > 5.0, "what was planted is found: " + str(len(after)) + " trades, " + percent(money.mean(after)));
+    } else {
+      assert(len(after) == 0 || money.t_of(after) < 2.5, "nothing planted, nothing found: " + str(len(after)) + " trades, t " + fixed(money.t_of(after), 1));
+    }
+  }
+  print("the behaviour templates: OK");
+  return Ok();
+}
+
+def main(args: List<String>) -> Result<Unit, String> with io {
+  if (len(args) == 1 && args[0] == "check") {
+    return checks();
+  }
+  if (len(args) == 3 && args[0] == "night") {
+    let shares = try week.read_days(args[2] + "/ibkr/" + args[1] + "/daily");
+    let cases = all_cases(shares, least_of(args[1]), try read_costs(args[2] + "/spreads/" + args[1], args[1]));
+    print(args[1] + ":", str(len(shares)) + " shares,", str(len(cases)) + " evenings");
+    let s = study(shares, cases);
+    told("the templates", s.trades);
+    told("by luck", study(shares, swapped(cases)).trades);
+    show(shares, cases, s);
+    return Ok();
+  }
+  return Err("templates night MARKET EOD | check");
+}
