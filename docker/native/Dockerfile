@@ -35,7 +35,7 @@ FROM build AS check
 COPY tools/check/strategy_check.sh tools/check/
 RUN cmake --build build \
  && sh tools/check/strategy_check.sh build/ofm_strategy && build/ecga_check && build/ofm_scan test && build/eod_git_check build/eod_git build/ofm_eod \
- && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_dip_check && build/bridge_risk_check && build/bridge_store_check && build/bridge_mirror_check && touch /checked
+ && QUIET=1 build/bridge_holds_check && QUIET=1 build/bridge_steps_check && build/bridge_schedule_check && build/bridge_dip_check && build/bridge_night_check && build/bridge_risk_check && build/bridge_store_check && build/bridge_mirror_check && touch /checked
 
 FROM alpine:${ALPINE} AS tools
 RUN --mount=type=secret,id=ca,required=false \

@@ -57,12 +57,12 @@ struct Market {
     return under.empty() || (d != under.begin() && std::prev(d)->second);
   }
 };
-// A market's daily bars since 2018, by share: those of the exchanges asked (none: all).
-inline std::map<std::string, std::vector<Bar>> barsOf(const std::filesystem::path& store, const std::string& market, const std::vector<std::string>& exchanges) {
+// A market's daily bars since a year, by share: those of the exchanges asked (none: all).
+inline std::map<std::string, std::vector<Bar>> barsOf(const std::filesystem::path& store, const std::string& market, const std::vector<std::string>& exchanges, const std::string& since = "2018") {
   std::map<std::string, std::vector<Bar>> bars;
   std::vector<std::filesystem::path> months;
   for (const auto& e : std::filesystem::directory_iterator(store / "ibkr" / market / "daily"))
-    if (e.path().extension() == ".csv" && e.path().filename().string() >= "2018") months.push_back(e.path());
+    if (e.path().extension() == ".csv" && e.path().filename().string() >= since) months.push_back(e.path());
   std::sort(months.begin(), months.end());
   for (const auto& path : months) {
     std::ifstream in(path);

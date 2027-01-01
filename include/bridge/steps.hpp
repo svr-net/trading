@@ -178,8 +178,8 @@ inline ojson fin(double x) { return std::isfinite(x) && std::fabs(x) < 1e300 ? o
 inline ojson report(Broker& ib, const std::string& market, const std::string& today) {
   // the day's orders (ofm-<M>-<day>), the hold book's buys and their close (ofm-<M>H-<day>), its brackets and the
   // safety net's stops (ofm-<M>S...), the index trade's (ofm-<M>D-..., its stop from an earlier day): left out until 23 Nov
-  // and 30 Dec
-  const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today, sref = "ofm-" + market + "S", dref = "ofm-" + market + "D-";
+  // and 30 Dec; the night trades' (ofm-<M>N-..., sold under the day they were bought)
+  const std::string ref = "ofm-" + market + "-" + today, href = "ofm-" + market + "H-" + today, sref = "ofm-" + market + "S", dref = "ofm-" + market + "D-", nref = "ofm-" + market + "N-";
   std::map<long long, Ord> orders;
   auto all = ib.openOrders();
   for (const auto& o : ib.completedOrders()) all.push_back(o);
@@ -205,7 +205,7 @@ inline ojson report(Broker& ib, const std::string& market, const std::string& to
                      {"pnl", f.side == "SLD" ? fin(f.realizedPnl) : ojson()}});  // IBKR's own, after the commissions (the live check's)
   }
   for (const auto& f : fills_) {
-    if (f.ref.rfind(ref, 0) != 0 && f.ref.rfind(href, 0) != 0 && f.ref.rfind(sref, 0) != 0 && f.ref.rfind(dref, 0) != 0) continue;
+    if (f.ref.rfind(ref, 0) != 0 && f.ref.rfind(href, 0) != 0 && f.ref.rfind(sref, 0) != 0 && f.ref.rfind(dref, 0) != 0 && f.ref.rfind(nref, 0) != 0) continue;
     if (!per.contains(f.share.symbol))
       per[f.share.symbol] = {{"ticker", f.share.symbol}, {"currency", f.share.currency}, {"bought", 0.0}, {"buy_value", 0.0}, {"sold", 0.0},
                              {"sell_value", 0.0},     {"pnl", 0.0},                    {"commission", 0.0}};

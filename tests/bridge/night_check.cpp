@@ -1,0 +1,159 @@
+// The night trades (bridge/night.hpp) against the stand-in IBKR: bought before the close as far as the market's money goes,
+// sold in the next opening auction, at market when the auction missed them; nothing bought on the week's last session, twice,
+// without money, when IBKR would not take the auction's sale or has missed the last two; and their steps on Sydney's times.
+#include <unistd.h>
+
+#include <filesystem>
+#include <format>
+#include <iostream>
+#include <string>
+
+#include "bridge/fake_broker.hpp"
+#include "bridge/night.hpp"
+#include "bridge/schedule.hpp"
+
+using namespace bridge;
+using namespace std::chrono;
+namespace sch = bridge::schedule;
+namespace cal = bridge::calendar;
+
+static int bad = 0;
+static void expect(bool ok, const std::string& what) {
+  std::cout << what << ": " << (ok ? "OK" : "FAILED") << "\n";
+  bad += !ok;
+}
+
+struct Market : test::FakeBroker {  // an order at market fills at the price now, one for the auction waits for it
+  int place(const Share& s, const NewOrder& o) override {
+    const int id = FakeBroker::place(s, o);
+    if (T* t = trades.back().get(); o.type == "MKT" && o.tif != "OPG" && t->status == "Submitted") fill(t, o.qty, priceOf.at(s.symbol));
+    return id;
+  }
+  void auction(double price) {  // the opening auction: every order waiting for it filled
+    for (auto& t : trades)
+      if (t->order.tif == "OPG" && t->status == "Submitted") fill(t.get(), t->order.qty, price);
+  }
+  std::vector<Ord> waiting() {
+    std::vector<Ord> r;
+    for (const auto& o : openOrders())
+      if (o.tif == "OPG") r.push_back(o);
+    return r;
+  }
+};
+
+static std::string walk(const std::string& day, const std::string& since) {
+  sch::World w;
+  w.night = true, w.nightSince = since, w.session = cal::session("APAC", day), w.closesAt = cal::earlyClose("APAC", day);
+  const auto* z = sch::zoneOf("APAC");
+  const auto start = z->to_sys(local_days{parseDay(day).time_since_epoch()}, choose::earliest);
+  std::string times;
+  for (auto t = floor<seconds>(start); t < start + hours(24); t += seconds(30)) {
+    w.now = t;
+    for (const auto& s : sch::due("APAC", w)) {
+      if (!s.starts_with("night-")) continue;
+      times += s.substr(6) + std::format(" {:%H:%M} ", zoned_time(z, floor<minutes>(t)).get_local_time());
+      w.done.insert(s);
+      if (s == "night-open") w.nightSince = "";
+      if (s == "night-buy") w.nightSince = day;
+    }
+  }
+  return times;
+}
+
+int main() {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("ofm-night-" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  const fs::path file = dir / "night.json";
+  const auto step = [&](Market& b, const std::string& day, const std::string& action, const ojson& book = ojson::object(), double money = 0) {
+    nights::Nights n(b, day, file);
+    return n.run(action, book, money);
+  };
+  const auto kept = [&] { return ojson::parse(std::ifstream(file)); };
+  const auto sydney = [&](const std::string& day, int h, int m) { bridge::clock() = [=] { return floor<seconds>(sch::zoneOf("APAC")->to_sys(local_days{parseDay(day).time_since_epoch()} + hours(h) + minutes(m))); }; };
+  const auto pick = [](const char* t) { return ojson{{"ticker", t}, {"promise", 0.004}, {"cost", 0.003}, {"why", "often up at night"}}; };
+  const ojson book = {{"asOf", "2026-11-30"}, {"order", 4500.0}, {"slots", 2}, {"probe", "ASX:BHP"}, {"test", {{"after", 0.003}}}, {"picks", {pick("ASX:BBB"), pick("ASX:CCC"), pick("ASX:DDD")}}};
+  ojson empty = book;
+  empty["picks"] = ojson::array();
+
+  // Tuesday 1 December 2026: asked first, then bought
+  Market b;
+  b.priceOf = {{"BBB", 120}, {"CCC", 80}, {"DDD", 100}, {"BHP", 45}};
+  sydney("2026-12-01", 15, 50);
+  auto r = step(b, "2026-12-01", "plan", empty);
+  expect(r.first && b.trades.empty() && b.askedOf.size() == 1 && b.askedOf[0].tif == "OPG" && kept()["auction"]["taken"] == true, "nothing picked: asked on the exchange's busiest share, nothing placed: " + r.second);
+  r = step(b, "2026-12-01", "buy", empty, 20000);
+  expect(r.first && b.trades.empty(), "nothing picked, nothing bought: " + r.second);
+  r = step(b, "2026-12-01", "buy", book, 0);
+  expect(r.first && b.trades.empty(), "no money, nothing bought: " + r.second);
+  b.wouldSay["MKT"] = {"dead", {"387: Unsupported order type for this exchange"}};
+  r = step(b, "2026-12-01", "buy", book, 20000);
+  expect(!r.first && b.trades.empty(), "the auction's sale not taken by IBKR: nothing bought: " + r.second);
+  b.wouldSay.clear();
+  r = step(b, "2026-12-01", "buy", book, 20000);
+  expect(r.first && b.trades.size() == 2 && b.trades[0]->share.symbol == "BBB" && b.trades[0]->order.qty == 37 && b.trades[1]->order.qty == 56 && kept()["held"]["BBB"]["entry"] == 120.0,
+         "the two best bought, an order's worth each: " + r.second);
+  r = step(b, "2026-12-01", "buy", book, 20000);
+  expect(b.trades.size() == 2, "asked again the same day: nothing bought twice: " + r.second);
+  r = step(b, "2026-12-01", "open");
+  expect(r.first && b.trades.size() == 2, "the day they are bought nothing is sold");
+  r = step(b, "2026-12-01", "sell");
+  expect(r.first && b.waiting().size() == 2 && b.waiting()[0].qty == 37 && b.waiting()[0].ref == "ofm-APACN-2026-12-01-o", "after the close, each one's sale in the opening auction: " + r.second);
+  const ojson shown = nights::Nights::desk(kept());
+  expect(shown.size() == 2 && shown["BBB"]["exit"] == "sold in the opening auction of 2026-12-02", "the desk shows them with their sale");
+
+  // the morning after
+  sydney("2026-12-02", 9, 0);
+  r = step(b, "2026-12-02", "sell");
+  expect(r.first && b.waiting().size() == 2, "before the open: both sales still waiting, none placed twice: " + r.second);
+  sydney("2026-12-02", 10, 5);
+  r = step(b, "2026-12-02", "open");
+  expect(!r.first && r.second.starts_with("waiting") && b.trades.size() == 4, "five minutes after the open, not filled: waited for: " + r.second);
+  b.fillsFrom = b.fillList.size();
+  b.auction(121);
+  r = step(b, "2026-12-02", "open");
+  expect(r.first && kept()["held"].empty() && kept()["trades"].size() == 2 && kept()["trades"][0]["out"] == 121.0 && kept()["trades"][0]["by"] == "auction" && kept()["missed"] == 0, "sold in the auction: " + r.second);
+
+  // the auction misses a sale, twice: sold at market, and then nothing more is bought
+  for (const auto& [day, next] : {std::pair{"2026-12-02", "2026-12-03"}, {"2026-12-07", "2026-12-08"}}) {
+    sydney(day, 15, 50);
+    step(b, day, "buy", book, 4500);
+    step(b, day, "sell");
+    sydney(next, 10, 35);
+    b.fillsFrom = b.fillList.size();
+    r = step(b, next, "open");
+    expect(r.first && b.waiting().empty() && b.positions().empty() && kept()["held"].empty() && kept()["trades"].back()["by"] == "missed", std::string("missed by the auction: its order cancelled, sold at market once: ") + r.second);
+  }
+  const std::size_t before = b.trades.size();
+  sydney("2026-12-08", 15, 50);
+  r = step(b, "2026-12-08", "buy", book, 20000);
+  expect(r.first && b.trades.size() == before && kept()["missed"] == 2, "two missed in a row: nothing more bought: " + r.second);
+
+  // the week's last session, money for one, a share already held, and a sale asked for now
+  fs::remove(file);
+  Market c;
+  c.priceOf = b.priceOf;
+  sydney("2026-12-04", 15, 50);
+  r = step(c, "2026-12-04", "buy", book, 20000);
+  expect(r.first && c.trades.empty(), "the week's last session: " + r.second);
+  sydney("2026-12-07", 15, 50);
+  c.place(c.qualify({0, "BBB", "ASX", "", "AUD"}), NewOrder::of("BUY", "MKT", 10, 0, 0, "ofm-APACH-2026-12-07", "DAY"));
+  r = step(c, "2026-12-07", "buy", book, 6000);
+  expect(c.trades.size() == 2 && c.trades[1]->share.symbol == "CCC" && kept()["held"].size() == 1, "a share another book holds left alone, and only what the money is enough for: " + r.second);
+  step(c, "2026-12-07", "sell");
+  r = step(c, "2026-12-07", "now");
+  expect(r.first && c.waiting().empty() && c.positions().size() == 1 && c.positions()[0].share.symbol == "BBB" && kept()["held"].empty(), "sold now, its auction's sale gone first, the other book's share kept: " + r.second);
+
+  // the steps on Sydney's times
+  const std::string tuesday = walk("2026-12-01", "");
+  expect(tuesday == "plan 10:30 buy 15:50 sell 16:25 ", "a day that starts with nothing: " + tuesday);
+  const std::string wednesday = walk("2026-12-02", "2026-12-01");
+  expect(wednesday == "check 07:00 open 10:02 plan 10:30 buy 15:50 sell 16:25 ", "a day that starts holding: " + wednesday);
+  const std::string half = walk("2026-12-24", "2026-12-23");
+  expect(half.find("buy") == std::string::npos && half.find("open 10:02") != std::string::npos, "an early-closing day: sold, nothing bought: " + half);
+  expect(walk("2026-12-25", "2026-12-24").empty(), "a holiday: nothing");
+
+  fs::remove_all(dir);
+  std::cout << (bad ? "FAILED\n" : "the night trades: OK\n");
+  return bad != 0;
+}
