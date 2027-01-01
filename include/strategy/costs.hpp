@@ -16,6 +16,7 @@
 struct Costs {
   std::string market;
   bool tiered = false;
+  bool cfd = false;  // the shares traded as IBKR's CFDs, held a night: 0.05% an order, 3 in its currency at least, no tax on buying
   std::set<std::string> stampFree;
   std::map<std::string, std::vector<double>> venue;  // amount, rate, minimum, fee, tax on buying, tax both sides, tax on buying held
   std::map<std::string, double> spread;  // each share's quoted spread measured at IBKR (its median over the session, a fraction)
@@ -29,6 +30,7 @@ struct Costs {
   }
   double commission(double value, const std::string& t, double price) const {
     if (!(value > 0)) return 0;
+    if (cfd) return std::max(3.0, 0.0005 * value);
     if (market == "US") {
       const double sh = price > 0 ? std::max(1.0, std::floor(value / price)) : 1.0;
       return tiered ? std::max(0.35, 0.0035 * sh) + 0.0005 * sh : std::min(0.01 * value, std::max(1.0, 0.005 * sh));
@@ -51,6 +53,7 @@ struct Costs {
     return ex == "PAR" || ex == "AMS" || ex == "BRU" || ex == "LIS" || ex == "MSE" || ex == "FRA";
   }
   double buyTax(const std::string& t) const {
+    if (cfd) return 0.05 / 360;  // none, but a night's financing: IBKR's benchmark and up to 2.5%
     if (market == "UK") return stampFree.count(t) ? 0.0 : 0.005;
     if (market == "US") return 0.0;
     const auto* v = venueOf(t);

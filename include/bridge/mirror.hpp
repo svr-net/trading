@@ -105,10 +105,10 @@ class Mirror {
   static bool kept(const std::string& rel, const std::string& today = std::format("{:%F}", std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now()))) {
     std::string f = rel;
     std::replace(f.begin(), f.end(), '\\', '/');
-    if (f == "history.jsonl" || f == "fills.json" || f == "dip.json" || f == "fund.json" || f == "night.json" || f == "risk-state.json") return true;
-    // each market's book (holds-<MARKET>.json) and the models
+    if (f == "history.jsonl" || f == "fills.json" || f == "dip.json" || f == "fund.json" || f == "risk-state.json") return true;
+    // each market's books (holds-<MARKET>.json, night-<MARKET>.json) and the models
     const bool json = f.size() > 5 && f.compare(f.size() - 5, 5, ".json") == 0;
-    if (f.find('/') == std::string::npos && ((json && f.rfind("holds-", 0) == 0) || f.rfind("model-", 0) == 0))
+    if (f.find('/') == std::string::npos && ((json && (f.rfind("holds-", 0) == 0 || f.rfind("night-", 0) == 0)) || f.rfind("model-", 0) == 0))
       return true;
     if (f.rfind("state/", 0) == 0) {
       std::vector<std::string> p;

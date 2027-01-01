@@ -22,10 +22,11 @@
 //   dip-guard   04:00 to C+55, every 5 minutes while it holds: its stop kept working and raised
 //   dip-close   C+18 to C+50, every 2 minutes until done: sold when the fund recovered, else bought on a weak close (not on
 //               an early-closing day: the CFD stops with the market); the week's last session: from C-5, what it holds sold
-// The night trades (bridge/night.hpp; Sydney's sessions, O and C its open and close):
+// The night trades (bridge/night.hpp; the market's own sessions, O and C its open and close):
 //   night-open  O+2 to C, every 5 minutes until done, holding from an earlier day: the auction's sales noted, a missed one made
 //   night-plan  O+30 to C-30, hourly until done: whether IBKR would take the buy and the auction's sale
-//   night-buy   ten minutes before the close, every 2 minutes until done, 3 times at most; not on an early-closing day
+//   night-buy   ten minutes before the close, every 2 minutes until done, 3 times at most; not on an early-closing day, nor
+//               while the near-close buy runs (what it bought is no longer the market's money)
 //   night-sell  C+25 to C+300, every 10 minutes until done, while it holds; night-check: the same from O-180 to O-3
 // The world fund (bridge/fund.hpp; the UK's, on London's sessions):
 //   fund        10:00 to 20 minutes before the close step, every 10 minutes until done, 6 times at most: kept at its part
@@ -106,7 +107,7 @@ struct World {
   bool dipHeld = false, dipLast = false;      // it holds a position; the week's last session in New York
   std::string dipCloses;                      // New York's close when early (hh:mm); "" the usual
   bool fund = false;                          // the world fund is the market's
-  bool night = false;                         // the night trades are the market's
+  bool night = false;                         // the market has night trades (every one but INDEX)
   std::string nightSince;                     // what they hold was bought on this day (the earliest; "" nothing held)
 };
 // The market's usual close (hh:mm): its open and its regular session (the US 16:00, the UK 16:30).
@@ -198,7 +199,7 @@ inline std::vector<std::string> due(const std::string& m, const World& w) {
     };
     if (before) step("night-check", opens(-180), opens(-3), 10, 0), step("night-open", opens(2), shut(0), 5, 0);
     step("night-plan", opens(30), shut(-30), 60, 0);
-    if (w.buysOn && early == 0) step("night-buy", at(m, opening::hhmm(near::times().at(m).buy), w.now), at(m, opening::hhmm(near::times().at(m).buy), w.now, 6), 2, 3);
+    if (w.buysOn && early == 0 && !w.running.contains("hold-near")) step("night-buy", at(m, opening::hhmm(near::times().at(m).buy), w.now), at(m, opening::hhmm(near::times().at(m).buy), w.now, 6), 2, 3);
     if (held) step("night-sell", shut(25), shut(300), 10, 0);
   }
   const bool session = between(at(m, t.place, w.now, -30), close(-15));

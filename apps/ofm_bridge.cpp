@@ -292,7 +292,7 @@ class Bridge {
           if (o.is_object() && o.contains("ticker")) out.insert(o["ticker"].get<std::string>());
     }
     auto keep = holdSymbols(m);
-    if (m == nights::kMarket) keep.merge(symbolsIn(nightState(), {"held"}));
+    keep.merge(symbolsIn(nightState(m), {"held"}));
     std::vector<std::string> v;
     for (const auto& t : out)
       if (!keep.count(t.substr(t.rfind(':') == std::string::npos ? 0 : t.rfind(':') + 1))) v.push_back(t);
@@ -547,11 +547,11 @@ class Bridge {
     if (d.ok && d.active && action != "plan") report(m);  // INDEX's day was reported at Xetra's close: again, with this
     return d;
   }
-  // --- the night trades (bridge/night.hpp), APAC's: their own references, state (night.json) and IBKR connection, on the
-  // evening's picks (orders/APAC-night.json) and the market's money on the newest split
-  fs::path nightState() const { return history / "night.json"; }
-  Done nightAction(const std::string& action) {
-    const std::string m = nights::kMarket;
+  // --- a market's night trades (bridge/night.hpp): their own references, state (night-<MARKET>.json) and IBKR connection,
+  // on the evening's picks (orders/<MARKET>-night.json; none: the market has no night trades) and the market's money on the
+  // newest split
+  fs::path nightState(const std::string& m) const { return history / ("night-" + m + ".json"); }
+  Done nightAction(const std::string& m, const std::string& action) {
     const Done d = step([&]() -> Done {
       ojson bk = ojson::object();
       double money = 0;
@@ -564,7 +564,7 @@ class Bridge {
       }
       const ojson r = isolated("night trades " + action, kJobSeconds, [&] {
         auto ib = Ib::connect(rec::clientId(m) + 4);
-        nights::Nights held(*ib, today(m), nightState());
+        nights::Nights held(*ib, m, today(m), nightState(m));
         const auto [done, said] = held.run(action, bk, money, symbolsIn(holdState(m), {"positions", "pending", "plans"}));
         ib->close();
         return ojson{{"done", done}, {"said", said}, {"acted", held.acted()}};
@@ -962,7 +962,9 @@ class Bridge {
         auto ib = Ib::connect(env("IB_HOST", "127.0.0.1"), std::stoi(env("IB_PORT", "4002")), rec::clientId(m) + 6, 2);
         // the held rows: the multi-day book's, and the index trade's, the world fund's or the night trades'
         const ojson index = m == dip::kMarket ? stateOf(dipState()) : ojson::object();
-        ojson s = steps::state(*ib, m, list, day, stateOf(holdState(m)), m == fund::kMarket ? fund::Fund::desk(stateOf(fundState())) : m == nights::kMarket ? nights::Nights::desk(stateOf(nightState())) : dip::Dip::desk(index));
+        ojson other = nights::Nights::desk(stateOf(nightState(m)), m);
+        other.update(m == fund::kMarket ? fund::Fund::desk(stateOf(fundState())) : dip::Dip::desk(index));
+        ojson s = steps::state(*ib, m, list, day, stateOf(holdState(m)), other);
         if (index.contains("test")) s["index"] = index;
         ib->close();
         return s;
@@ -1072,7 +1074,7 @@ class Bridge {
       if (isDone(m, s)) w.done.insert(s);
     w.automatic = std::find(automatic.begin(), automatic.end(), m) != automatic.end();
     w.fund = m == fund::kMarket;
-    if ((w.night = w.automatic && m == nights::kMarket)) w.nightSince = nights::Nights::since(stateOf(nightState()));
+    if ((w.night = w.automatic && m != dip::kMarket)) w.nightSince = nights::Nights::since(stateOf(nightState(m)));
     w.holdBook = w.automatic && liveIsHold(m);
     w.session = bridge::calendar::session(m, d), w.closesAt = bridge::calendar::earlyClose(m, d);
     if (const std::string ny = today("US"); w.automatic && m == dip::kMarket && bridge::calendar::session("US", ny)) {
@@ -1137,7 +1139,7 @@ class Bridge {
       else if (s == "flat") job(m, s, [this, m] { return flatCheck(m); }, false);
       else if (s == "report") job(m, s, [this, m] { return report(m); }, true);
       else if (s == "fund") job(m, s, [this] { return fundLook(); }, true);
-      else if (s.starts_with("night-")) job(m, s, [this, s] { return nightAction(s == "night-check" ? "sell" : s.substr(6)); }, true);
+      else if (s.starts_with("night-")) job(m, s, [this, m, s] { return nightAction(m, s == "night-check" ? "sell" : s.substr(6)); }, true);
       else if (s.starts_with("dip-")) job(m, s, [this, s] { return dipAction(s.substr(4)); }, s == "dip-close");
     }
   }
@@ -1345,10 +1347,10 @@ class Bridge {
       std::set<std::string> books;
       for (const auto& m : automatic) {
         for (const auto& s : holdSymbols(m)) books.insert(s);
+        books.merge(symbolsIn(nightState(m), {"held"}));
       }
       if (stateOf(dipState()).contains("held")) books.insert(dip::index().symbol);
       if (stateOf(fundState()).contains("held")) books.insert(risk::kFund);
-      for (const auto& s : symbolsIn(nightState(), {"held"})) books.insert(s);
       for (const auto& p : x.value("positions", ojson::array()))
         if (p.value("qty", 0.0) < 0 || !books.count(p.value("symbol", ""))) none += (none.empty() ? "" : ", ") + p.value("symbol", "") + (p.value("qty", 0.0) < 0 ? " (SOLD SHORT)" : "");
       std::string foreign;
@@ -1627,8 +1629,8 @@ class Bridge {
     }
     if (r.path == "/report" || r.path == "/liquidate" || r.path == "/close") {
       const Done d = r.path == "/report" ? report(m) : r.path == "/liquidate" ? holdsAction(m, "liquidate") : closeMarket(m);
-      if (r.path == "/liquidate" && (m == dip::kMarket || m == nights::kMarket)) {
-        const Done t = m == dip::kMarket ? dipAction("sell") : nightAction("now");
+      if (r.path == "/liquidate") {
+        const Done t = m == dip::kMarket ? dipAction("sell") : nightAction(m, "now");
         return reply(d.ok && t.ok ? 200 : 500, {{"ok", d.ok && t.ok}, {"log", d.summary + "; " + t.summary}});
       }
       return reply(d.ok ? 200 : 500, {{"ok", d.ok}, {"log", d.summary}});

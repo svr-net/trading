@@ -173,7 +173,7 @@ inline double cost(Broker& ib, const Account& a, const Share& s, double qty, dou
       if (!(price > 0) && !quotes.empty() && quotes[0].count(k)) price = quotes[0].at(k);
     if (!(price > 0)) price = ib.referenceClose(s);
   }
-  return qty * price * a.rate(s.currency) / (s.currency == "GBP" && s.secType != "CFD" ? 100 : 1);  // London's prices are in pence
+  return qty * price * a.rate(s.currency) / pence(s);
 }
 
 // What the account holds and waits to buy, in its currency: of the one contract, and of everything together (a CFD at its
@@ -185,7 +185,7 @@ inline Exposure exposure(Broker& ib, const Account& a, const std::vector<Holding
   Exposure e;
   const auto add = [&](int id, double v) { e.all += v, e.one += id == conId ? v : 0; };
   for (const Holding& h : held)
-    add(h.share.conId, std::fabs(h.share.secType != "CFD" && h.value != 0 ? h.value : h.qty * h.marketPrice) * a.rate(h.share.currency));
+    add(h.share.conId, std::fabs(h.share.secType != "CFD" && h.value != 0 ? h.value : h.qty * h.marketPrice / pence(h.share)) * a.rate(h.share.currency));
   for (const Ord& w : ib.openOrders())
     if (w.action == "BUY" && !w.dead() && w.status != "Filled" && w.qty > w.filled) add(w.share.conId, cost(ib, a, w.share, w.qty - w.filled, w.limit));
   return e;
@@ -211,7 +211,7 @@ inline std::string refusedBuy(Broker& ib, const Share& s, const NewOrder& o, con
   const auto over = [&](double x, double most, const std::string& in) {
     return x <= most * a.value * (1 + 1e-9) ? std::string() : std::format("it would put {:.1f}% of the account in {}, over the {}% allowed", 100 * x / a.value, in, g(100 * most));
   };
-  const std::string why = over(one, s.secType == "CFD" ? l.perIndex : isFund(s) ? l.perFund : l.perShare, s.symbol);
+  const std::string why = over(one, isIndex(s) ? l.perIndex : isFund(s) ? l.perFund : l.perShare, s.symbol);
   return why.empty() ? over(all, l.invested, "all positions together") : why;
 }
 

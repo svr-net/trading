@@ -657,7 +657,7 @@ Record closeOf(const std::string& market, bool own) {
   for (const std::string k : {"near", "night"}) {
     ojson n;
     if (!(own && tryOJson("report/" + k + ".json", n)) && tryOJson("web/data/" + lower(market) + ".json", n)) n = n.value(k, ojson::object());
-    if (n.is_object() && n.value("after", 0.0) > 0 && fresh({{"date", n.value("asOf", std::string())}})) all = plus(all, recordOf(n.value("record", ojson::object())));
+    if (n.is_object() && n.value("pays", n.value("after", 0.0) > 0) && fresh({{"date", n.value("asOf", std::string())}})) all = plus(all, recordOf(n.value("record", ojson::object())));
   }
   return all;
 }
@@ -1931,20 +1931,24 @@ int cmdNear(const std::vector<std::string>& a) {
 }
 
 // night MARKET STORE INTRADAY REPORT: the market's night trades (scan/night.hpp), each share's nights learnt again and
-// tested, on the exchanges whose opening auction takes the sale (config/markets.json's "night"); an order the most the
-// account's limits let one share have. For the bridge: STORE/orders/<MARKET>-night.json; its test, results only, to REPORT.
+// tested, by the market's "night" in config/markets.json: its "exchanges" (none: all of them), and "cfd" where IBKR's CFDs
+// cost less than the shares (their commission, and the tax on buying); an order the most the account's limits let one
+// share have. For the bridge: STORE/orders/<MARKET>-night.json; its test, results only, to REPORT.
 int cmdNight(const std::vector<std::string>& a) {
   if (a.size() < 5) die("night MARKET STORE INTRADAY REPORT");
   const std::string market = a[1], store = a[2];
   const Evening e(market, store);
+  const ojson setting = e.config["markets"][market].at("night");
+  Costs costs = e.costs(market);
+  costs.cfd = setting.value("cfd", false);
   const double one = readOJson("config/risk.json").at("perShare").get<double>() * (e.daily + e.acc.value("reserve", 0.0)) * e.rate(), most = one >= MIN_ORDER ? one : near::kOrder;
-  const night::Book b = night::evening(market, e.config["markets"][market].at("night").get<std::vector<std::string>>(), store, a[3], e.costs(market), most, [&](const auto& test) { return e.money(test, most); });
+  const night::Book b = night::evening(market, setting.value("exchanges", std::vector<std::string>()), store, a[3], costs, most, [&](const auto& test) { return e.money(test, most); });
   writeFile(store + "/orders/" + market + "-night.json", b.json().dump());
   ojson report = b.test;
   for (const auto& p : b.picks) report["picks"].push_back({{"ticker", p.ticker}, {"promise", p.promise}, {"why", p.why}});
   writeFile(a[4], report.dump());
-  std::printf("nights: %s after %s: %d bought, %d won, %+.2f%% a night before costs, %+.2f%% after; the next: %zu of up to %zu%s%s\n", market.c_str(), b.asOf.c_str(), b.test.value("bought", 0), b.test.value("won", 0),
-              100 * b.test.value("before", 0.0), 100 * b.test.value("after", 0.0), std::min(b.picks.size(), b.slots), b.slots, b.picks.empty() ? "" : ", first ", b.picks.empty() ? "" : b.picks[0].ticker.c_str());
+  std::printf("nights: %s after %s: %d bought, %d won, %+.2f%% a night before costs, %+.2f%% after, %+.2f%% on 5-minute prices (%d): %s; the next: %zu of up to %zu%s%s\n", market.c_str(), b.asOf.c_str(), b.test.value("bought", 0), b.test.value("won", 0),
+              100 * b.test.value("before", 0.0), 100 * b.test.value("after", 0.0), 100 * b.test["real"].value("after", 0.0), b.test["real"].value("bought", 0), b.test.value("pays", false) ? "it buys" : "it does not buy", std::min(b.picks.size(), b.slots), b.slots, b.picks.empty() ? "" : ", first ", b.picks.empty() ? "" : b.picks[0].ticker.c_str());
   return 0;
 }
 
@@ -2767,7 +2771,7 @@ int cmdTest() {
     Costs costs;
     costs.market = "APAC", costs.spreadOther = 0.001;
     const auto trades = [&](const night::Board& m, const std::vector<night::Offer>& offers) {
-      const night::Shop shop{m, costs, 1, night::spreadsOf(m, costs), std::vector<std::vector<float>>(m.lines.size())};
+      const night::Shop shop{m, costs, night::spreadsOf(m, costs), std::vector<night::Seen>(m.lines.size(), {std::vector<float>(m.days.size(), 1e6f), std::vector<float>(m.days.size(), 1.f)})};
       return night::tested(shop, offers, 10000, 3);
     };
     const night::Board m = night::boardOf(bars(900, true), 1), luck = night::boardOf(bars(900, false), 1), before = night::boardOf(bars(840, true), 1);

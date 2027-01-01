@@ -75,7 +75,7 @@ const data = {
   '/data/eu.json': JSON.stringify({ asOf: '2026-12-11', near: { order: 1190, commission: 1.37, bought: 280, after: 0.0032 }, budget: { total: 100, trades: 2, amount: 50, share: 0.35, currency: 'EUR' },
     orders: [order('EEA', true, 60), order('EEB', false, 50), order('EEC', true, 30)] }),
   // APAC's own scan gave it no money (its orders kept apart), the newest split (its own, the only one) 20%: placed
-  '/data/apac.json': JSON.stringify({ asOf: '2026-12-11', night: { bought: 784, won: 398, after: 0.004, slots: 1, picks: [{ ticker: 'ASX:NNN', promise: 0.005, why: 'often up at night' }, { ticker: 'ASX:MMM', promise: 0.004, why: '' }] }, budget: { total: 0, trades: 2, amount: 0, share: 0, full: 10000, currency: 'AUD', at: '2026-12-13T22:00:00Z', split: { APAC: 0.2, UK: 0.5, US: 2.4e-129 } },
+  '/data/apac.json': JSON.stringify({ asOf: '2026-12-11', night: { bought: 784, won: 398, after: 0.004, real: { bought: 171, after: 0.007 }, pays: true, slots: 1, picks: [{ ticker: 'ASX:NNN', promise: 0.005, why: 'often up at night' }, { ticker: 'ASX:MMM', promise: 0.004, why: '' }] }, budget: { total: 0, trades: 2, amount: 0, share: 0, full: 10000, currency: 'AUD', at: '2026-12-13T22:00:00Z', split: { APAC: 0.2, UK: 0.5, US: 2.4e-129 } },
     orders: [], unfunded: [order('PPP', true, 3000), order('QQQ', true, 3000)] }),
   // INDEX: its own book too, so no real file of the repository's (the scans' own newer split) takes part
   '/data/index.json': JSON.stringify({ asOf: '2026-12-11', budget: { total: 0, trades: 0, amount: 0, share: 0, currency: 'EUR' }, orders: [] }),
