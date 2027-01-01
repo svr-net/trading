@@ -57,7 +57,7 @@ jobs:
   week:
     runs-on: ubuntu-24.04
     env:
-      SYNAPTIC: 32c5c1d26d8ec13cace94459af30ef0f5f4eda2f  # 14.1.0
+      SYNAPTIC: b3176bc959c98d3d03b422c66d3fe135d9b3c619  # 14.3.0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
