@@ -89,10 +89,12 @@ backtest, and a bridge beside IB Gateway on GitHub Actions places the orders at 
 - **The night trades (`include/scan/night.hpp`, `include/bridge/night.hpp`; the markets with `"night"` in `config/markets.json`: its
   `exchanges`, all without, and `cfd` where IBKR's CFDs on the shares cost less than the shares):** each evening every share is read as 20 words (its nights' and days' moves, how often it is up at
   night, its place among the others), and what the next night makes is learnt for the market and for each share itself,
-  both weighed as they have earned. The best shares are bought 10 minutes before the next session's close and sold in the
-  opening auction after it, never over a weekend. An order is at most a fifth of what the share's auctions trade, and how
-  much a share must promise is learnt on the trades before. A market buys while its own test makes money after costs, all of
-  it and the trades on real 5-minute prices (`pays`). Nothing is bought while IBKR does not take opening-auction
+  both weighed as they have earned. Every share that should gain after its costs, and the behaviour templates' that should
+  (`bars/templates.synaptic`), is bought on the paper account, the best five a market at most and an order each, 10 minutes
+  before the next session's close and sold in the opening auction after it, never over a weekend. An order is at most a
+  fifth of what the share's auctions trade. The test buys by the least promise learnt on the trades before; `pays` says
+  whether all of it and its trades on real 5-minute prices make money, and only then does it count for the market's share of
+  the account's money. Nothing is bought while IBKR does not take opening-auction
   orders or would charge more than the test counts, or after the auction missed two in a row. The evidence: [docs/edges.md](docs/edges.md).
 - **The world fund (`fund/`, `include/bridge/fund.hpp`):** a quarter of the account in one fund of the developed world's
   shares, held past Friday: the market's return beside the index trade. Its rules are in Synaptic, asked by the bridge and
@@ -191,7 +193,7 @@ with `SYNAPTIC` set to the folder it is built or installed in. `news/grammar.syn
 ## The bars' grammar (`bars/`) and the index studies (`index/`)
 
 [Synaptic](https://github.com/svr-net/synaptic) on the price feeds themselves. `bars/grammar.synaptic` turns the daily and 5-minute open, high, low, close and volume into words, finds the phrases they make and asks whether they pay (they do not);
-`bars/templates.synaptic` draws the charts that come back, learns what the night after each made, and names the shares that behave like them now: every scan runs it for the page (`templates night APAC EOD OUT ASX`);
+`bars/templates.synaptic` draws the charts that come back, learns what the night after each made, and names the shares that behave like them now: every scan runs it for the page and the night trades (`templates night APAC EOD OUT ASX`);
 `index/study.synaptic` and `index/months.synaptic` ask what more the index trade could do. Nothing trades on them. See [docs/edges.md](docs/edges.md).
 
 ## The trading desk (`web/`)

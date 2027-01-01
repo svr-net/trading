@@ -1938,25 +1938,28 @@ int cmdNear(const std::vector<std::string>& a) {
   return 0;
 }
 
-// night MARKET STORE INTRADAY REPORT: the market's night trades (scan/night.hpp), each share's nights learnt again and
+// night MARKET STORE INTRADAY REPORT [PATTERNS]: the market's night trades (scan/night.hpp), each share's nights learnt again and
 // tested, by the market's "night" in config/markets.json: its "exchanges" (none: all of them), and "cfd" where IBKR's CFDs
 // cost less than the shares (their commission, and the tax on buying); an order the most the account's limits let one
-// share have. For the bridge: STORE/orders/<MARKET>-night.json; its test, results only, to REPORT.
+// share have. PATTERNS: the behaviour templates' file, whose shares are picked too. For the bridge:
+// STORE/orders/<MARKET>-night.json; its test and the shares to buy, results only, to REPORT.
 int cmdNight(const std::vector<std::string>& a) {
-  if (a.size() < 5) die("night MARKET STORE INTRADAY REPORT");
+  if (a.size() < 5) die("night MARKET STORE INTRADAY REPORT [PATTERNS]");
   const std::string market = a[1], store = a[2];
   const Evening e(market, store);
   const ojson setting = e.config["markets"][market].at("night");
   Costs costs = e.costs(market);
   costs.cfd = setting.value("cfd", false);
   const double most = e.most() >= MIN_ORDER ? e.most() : near::kOrder;
-  const night::Book b = night::evening(market, setting.value("exchanges", std::vector<std::string>()), store, a[3], costs, most, [&](const auto& test) { return e.money(test, most); });
+  ojson patterns;
+  if (a.size() > 5) tryOJson(a[5], patterns);
+  const night::Book b = night::evening(market, setting.value("exchanges", std::vector<std::string>()), store, a[3], costs, most, [&](const auto& test) { return e.money(test, most); }, patterns);
   writeFile(store + "/orders/" + market + "-night.json", b.json().dump());
   ojson report = b.test;
-  for (const auto& p : b.picks) report["picks"].push_back({{"ticker", p.ticker}, {"promise", p.promise}, {"why", p.why}});
+  for (std::size_t i = 0; i < std::min(b.picks.size(), b.slots); ++i) report["picks"].push_back({{"ticker", b.picks[i].ticker}, {"promise", b.picks[i].promise}, {"why", b.picks[i].why}});
   writeFile(a[4], report.dump());
   std::printf("nights: %s after %s: %d bought, %d won, %+.2f%% a night before costs, %+.2f%% after, %+.2f%% on 5-minute prices (%d): %s; the next: %zu of up to %zu%s%s\n", market.c_str(), b.asOf.c_str(), b.test.value("bought", 0), b.test.value("won", 0),
-              100 * b.test.value("before", 0.0), 100 * b.test.value("after", 0.0), 100 * b.test["real"].value("after", 0.0), b.test["real"].value("bought", 0), b.test.value("pays", false) ? "it buys" : "it does not buy", std::min(b.picks.size(), b.slots), b.slots, b.picks.empty() ? "" : ", first ", b.picks.empty() ? "" : b.picks[0].ticker.c_str());
+              100 * b.test.value("before", 0.0), 100 * b.test.value("after", 0.0), 100 * b.test["real"].value("after", 0.0), b.test["real"].value("bought", 0), b.test.value("pays", false) ? "it pays" : "it loses", std::min(b.picks.size(), b.slots), b.slots, b.picks.empty() ? "" : ", first ", b.picks.empty() ? "" : b.picks[0].ticker.c_str());
   return 0;
 }
 
@@ -2778,10 +2781,10 @@ int cmdTest() {
     };
     Costs costs;
     costs.market = "APAC", costs.spreadOther = 0.001;
-    const auto trades = [&](const night::Board& m, const std::vector<night::Offer>& offers) {
-      const night::Shop shop{m, costs, night::spreadsOf(m, costs), std::vector<night::Seen>(m.lines.size(), {std::vector<float>(m.days.size(), 1e6f), std::vector<float>(m.days.size(), 1.f)})};
-      return night::tested(shop, offers, 10000, 3);
+    const auto shopOf = [&](const night::Board& m) {
+      return night::Shop{m, costs, night::spreadsOf(m, costs), std::vector<night::Seen>(m.lines.size(), {std::vector<float>(m.days.size(), 1e6f), std::vector<float>(m.days.size(), 1.f)})};
     };
+    const auto trades = [&](const night::Board& m, const std::vector<night::Offer>& offers) { return night::tested(shopOf(m), offers, 10000, 3); };
     const night::Board m = night::boardOf(bars(900, true), 1), luck = night::boardOf(bars(900, false), 1), before = night::boardOf(bars(840, true), 1);
     const auto offers = night::offersOf(m, night::sentencesOf(m, 1e5)), past = night::offersOf(before, night::sentencesOf(before, 1e5));
     const night::Test t = trades(m, offers), none = trades(luck, night::offersOf(luck, night::sentencesOf(luck, 1e5)));
@@ -2795,6 +2798,17 @@ int cmdTest() {
       if (x.at + 2 < before.days.size()) ++known, same += offers[known - 1].at == x.at && offers[known - 1].share == x.share && offers[known - 1].promise == x.promise;
     check(known > 500 && same == known, "nights: no evening's promise changes with a later session");
     check(!past.empty() && past.back().at + 1 == before.days.size() && !past.back().why.empty() && past.front().why.empty(), "nights: the last evening's offers, with the words that speak for them");
+    {  // the evening's shares: its own, and the patterns' at the same costs, each once, the best first
+      const auto own = night::picksOf(shopOf(m), offers, {}, 10000);
+      const auto isOwn = [&](const std::string& ticker) { return std::any_of(own.begin(), own.end(), [&](const auto& p) { return p.ticker == ticker; }); };
+      std::size_t other = 39;
+      while (isOwn(m.lines[other].ticker)) --other;
+      const auto held = std::size_t(std::find_if(m.lines.begin(), m.lines.end(), [&](const auto& l) { return isOwn(l.ticker); }) - m.lines.begin());
+      const auto both = night::picksOf(shopOf(m), offers, {{other, 0.05}, {other - 1, 0.0001}, {held, 0.05}}, 10000);
+      check(!own.empty() && both.size() == std::min(own.size() + 1, 2 * night::kPicks) && both[0].ticker == m.lines[other].ticker && std::fabs(both[0].promise + both[0].cost - 0.05) < 1e-12 &&
+                std::is_sorted(both.begin(), both.end(), [](const auto& x, const auto& y) { return x.promise > y.promise; }),
+            "nights: a pattern's share that should gain after its costs joins the evening's, one that should not does not, none twice");
+    }
     std::vector<float> traded(30, 50000);
     check(night::roomOf(traded, 29) == 10000.0 && !night::roomOf(traded, 3) && !night::roomOf({}, 29), "nights: an order a fifth of what its auctions trade, none where that is not known");
     std::cout << "nights: what repeats is bought, noise is not, no evening sees a later one; OK\n";

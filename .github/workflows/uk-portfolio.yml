@@ -170,18 +170,18 @@ jobs:
         run: |
           : > report/near.json
           if jq -e --arg m "$MARKET" '.markets[$m].near' config/markets.json > /dev/null; then ofm ofm_scan near "$MARKET" data/eoddata data/intraday report/near.json | tee -a "$GITHUB_STEP_SUMMARY"; fi
-      # The night trades (scan/night.hpp), the same way, for orders/<MARKET>-night.json
-      - name: The night trades
-        continue-on-error: true
-        run: |
-          : > report/night.json
-          if jq -e --arg m "$MARKET" '.markets[$m].night' config/markets.json > /dev/null; then ofm ofm_scan night "$MARKET" data/eoddata data/intraday report/night.json | tee -a "$GITHUB_STEP_SUMMARY"; fi
-      # The behaviour templates (bars/templates.synaptic), for the page: what winning shares looked like, and the shares that look so now
+      # The behaviour templates (bars/templates.synaptic), for the page and the night trades: what winning shares looked like, and the shares that look so now
       - name: The behaviour templates
         continue-on-error: true
         run: |
           : > report/templates.json
           if jq -e --arg m "$MARKET" '.markets[$m].night' config/markets.json > /dev/null; then ofm templates night "$MARKET" data/eoddata report/templates.json $(jq -r --arg m "$MARKET" '.markets[$m].night.exchanges // [] | join(",")' config/markets.json) | tee -a "$GITHUB_STEP_SUMMARY"; fi
+      # The night trades (scan/night.hpp), the same way, for orders/<MARKET>-night.json
+      - name: The night trades
+        continue-on-error: true
+        run: |
+          : > report/night.json
+          if jq -e --arg m "$MARKET" '.markets[$m].night' config/markets.json > /dev/null; then ofm ofm_scan night "$MARKET" data/eoddata data/intraday report/night.json report/templates.json | tee -a "$GITHUB_STEP_SUMMARY"; fi
       - name: The replays' check learning kept for the next night
         if: ${{ !cancelled() }}
         uses: actions/cache/save@v4
