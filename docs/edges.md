@@ -489,18 +489,21 @@ Built from it: Australia's nights (`include/scan/night.hpp`, `include/bridge/nig
 
 `bars/templates.synaptic` (1 January 2027), after Jiang, Kelly and Xiu, [(Re-)Imag(in)ing Price Trends](https://economics.yale.edu/sites/default/files/2023-11/The%20Journal%20of%20Finance%20-%202023%20-%20JIANG%20-%20Re%25E2%2580%2590%20Imag%20in%20ing%20Price%20Trends_0.pdf): a chart stretched between its own
 low and high says more than its prices do. 64 templates are the 20-session charts that come back, 24 the ways a share's own nights went over a week to a year. What the night after each made is learnt again every year on the years before, and a share is a
-candidate while its templates promise more than its costs. Five a night at most; "by luck": every share given another's nights.
+candidate while its templates promise more than its costs, by the least that the years before say surely pays (their average trade less two errors, 0.05% or more). Five a night at most; "by luck": every share given another's nights.
 
 | A trade after costs | the templates | by luck | under the night book's own rules | on 5-minute prices |
 |---|---|---|---|---|
-| **Australia** | **+0.31%, 3,929 (t 7.4)** | -0.48%, 146 | +0.33%, 1,399 | +0.81%, 152 |
-| EU, as CFDs | +0.15%, 723 (t 2.3) | +0.39%, 109 | +0.03%, 386 | -0.03%, 72 |
-| UK, as CFDs | +0.04%, 234 (t 0.3) | -0.79%, 7 | +0.19%, 385 | -0.30%, 34 |
-| US | +0.07%, 6,783 (t 2.5); nothing since 2022 | -0.04%, 6,338 | | |
+| **Australia** | **+0.53%, 1,457 (t 6.7)** | -0.57%, 80 | +0.33%, 1,399 | +0.81%, 152 |
+| EU, as CFDs | +0.13%, 420 (t 1.4) | +0.71%, 37 | +0.03%, 386 | -0.03%, 72 |
+| UK, as CFDs | -0.17%, 105 (t -0.7) | -2.24%, 4 | +0.19%, 385 | -0.30%, 34 |
+| US | +0.09%, 2,048 (t 1.4) | +0.07%, 488 | | |
 
 - **What wins is the same in every market**: nights that rose over every span from a week to a year, and a chart that fell from its top to its bottom in 20 sessions. What loses: nights that fell, and the steady riser at its high.
 - **It finds what the night book had already found.** With both voices heard, the charts' counts for nothing in Australia by 2026 and for 0.16 of 1 in the EU (0.43 in the UK, whose nights still lose on 5-minute prices); the book's own trades did as well where the charts disagreed (+0.46% against +0.27% in
   Australia). So the book stays as it is. Where both promise more than the costs Australia's nights made +0.55% (471, t 3.9), on 5-minute prices +1.01% (91); it buys those already.
+- **Only the most promising.** Every share that promised more than its costs bought, Australia made +0.31% on 3,929 (t 7.4), the EU +0.15% on 723, the UK +0.04% on 234, the US +0.07% on 6,783. In Australia the promise tells: over 0.2% the nights made +0.79% on 839, and money in 9 of 10 years. The US
+  nights that promised as much made +2.8% on 72, all but 3 of them in 2020: no rule. The night book learns its own least promise already, by the surest record; by the average trade less two errors Australia's made more each (+0.89% on 5-minute prices for +0.52%) and less in all (+80% of its money for +135%), and lost in 2026:
+  it stays.
 - **More shares do not help.** Taught by every listed share, 1,224 in Australia and Singapore for 519, the book makes +0.24% a trade for +0.30%; the EU +0.20% for +0.24%; the UK +0.25% for +0.19%, on too few 5-minute prices to tell.
 - **A week is too short for the charts to pay.** Over 11,000 shares, bought on Monday and sold on Friday, the favourite tenth beats the average share by 0.2% to 0.25% a week, and only among shares that trade under 1 million a day, which cost 0.5% to 1.6%.
 

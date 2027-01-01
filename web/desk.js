@@ -316,17 +316,18 @@ function renderMarket() {
 // ---- what winning shares looked like, and the shares that look so now (the scan's data/<market>.json: bars/templates.synaptic)
 function renderTemplates(m) {
   const t = state.next[m]?.templates, said = { chart: 'Last 20 sessions', nights: 'Nights only, a year' }, count = (n) => n.toLocaleString('en-GB');
-  $('templates').hidden = !t;
-  if (!t) return;
-  $('templates-note').textContent = `The shapes that keep coming back, and what the next night made after each (bought near the close, sold at the next open) over the average share, before costs. Traded together, five a night at most and each year on what the years before it taught, they made ${pct(t.after, 2)} a trade after costs over ${count(t.bought)} trades. Given another share's nights, which is luck alone: ${t.luck.bought ? `${pct(t.luck.after, 2)} over ${count(t.luck.bought)}` : 'no trade'}.`;
+  $('templates').hidden = !t?.least;
+  if (!t?.least) return;
+  $('templates-note').textContent = `The shapes that keep coming back, and what the next night made after each (bought near the close, sold at the next open) over the average share, before costs. Only the most promising shares bought, five a night at most and each year on what the years before it taught, they made ${pct(t.after, 2)} a trade after costs over ${count(t.bought)} trades. Given another share's nights, which is luck alone: ${t.luck.bought ? `${pct(t.luck.after, 2)} over ${count(t.luck.bought)}` : 'no trade'}.`;
   $('shapes').replaceChildren(...t.templates.map((x) => {
     const f = el('figure'), c = el('figcaption', said[x.kind]);
     c.append(el('b', `${pct(x.over, 2)} a night`, tone(x.over)), el('span', `seen ${count(x.seen)} times`));
     f.append(shape(`${said[x.kind]}: ${pct(x.over, 2)} a night`, x.shape), c);
     return f;
   }));
+  $('like-note').textContent = `Only shares expected to make more than ${pct(t.least, 2)} after costs: what the trades before say is the surest to pay. The solid line is the share, the dashed one the shape it is closest to. These are matches, not orders, and no night is held over a weekend.`;
   table($('like'), [['Share'], ['Expected', 'num'], [said.chart], [said.nights]],
-    t.next.map((x) => [[x.ticker], [pct(x.promise, 2), `num ${tone(x.promise)}`], [shape(`${x.ticker}, ${said.chart}`, x.chart, x.like), 'little'], [shape(`${x.ticker}, ${said.nights}`, x.nights, x.nightsLike), 'little']]), '');
+    t.next.map((x) => [[x.ticker], [pct(x.promise, 2), `num ${tone(x.promise)}`], [shape(`${x.ticker}, ${said.chart}`, x.chart, x.like), 'little'], [shape(`${x.ticker}, ${said.nights}`, x.nights, x.nightsLike), 'little']]), t.best ? `None now. The best, ${t.best.ticker}, is expected to make ${pct(t.best.promise, 2)}.` : 'None now.');
 }
 
 // ---- the latest trades of the market's own tests, newest first: its night trades' and near-close buys' (the scan's
