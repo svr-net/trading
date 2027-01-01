@@ -60,14 +60,15 @@ class FakeBroker : public Broker {
     return q;
   }
   Share exitShare(const Share& s) override {
-    const Share q = qualify({s.conId, s.conId != 0 ? "" : s.symbol, "", "", ""});
+    const Share q = qualify({s.conId, s.conId != 0 ? "" : s.symbol, "", "", "", s.secType});
     return q.valid() ? q.routed(q.primaryExchange) : Share{};
   }
   std::set<std::string> refused;  // shares IBKR does not know
   std::map<std::string, double> priceOf;  // a share's price now (else its last close)
   std::vector<Bar> daily;  // the daily bars of any share asked for
   std::vector<Bar> bars(const Share&, const std::string&, int) override { return daily; }
-  Ticks ticks(const Share&) override { return {{}, 0.5, 1.0}; }
+  double magnifier = 1;  // London's prices: 100, in pence
+  Ticks ticks(const Share&) override { return {{}, 0.5, magnifier}; }
   double referenceClose(const Share& s) override { return closes().at(s.symbol); }
   double floorPrice(const Share& s) override { if (noSales.count(s.symbol)) return std::nan(""); return roundTo(closes().at(s.symbol) * 0.97, 0.5, "down"); }
 

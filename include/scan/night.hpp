@@ -353,27 +353,32 @@ inline std::vector<double> spreadsOf(const Board& m, const Costs& costs) {
   }
   return out;
 }
-// What each session traded where an order goes in: around the opening auction, and in the minutes before its close
-// (the less of the two; NAN: no 5-minute bars of it).
-inline std::vector<std::vector<float>> tradedAt(const Board& m, const std::string& market, const std::string& intraday, double unit, const std::set<std::size_t>& shares) {
-  std::vector<std::vector<float>> out(m.lines.size());
+// A share's sessions on its 5-minute bars, where an order goes in (empty: it has none, so it is never traded; NAN: none that day).
+struct Seen {
+  std::vector<float> traded;  // around the opening auction or in the minutes before the close, the less of the two
+  std::vector<float> paid;    // the last price before the buy, as a part of the session's close
+};
+inline std::vector<Seen> seenAt(const Board& m, const std::string& market, const std::string& intraday, double unit, const std::set<std::size_t>& shares) {
+  std::vector<Seen> out(m.lines.size());
   const std::vector<std::size_t> in(shares.begin(), shares.end());
   const auto& close = near::times().at(market);
   near::inParallel(in.size(), [&](std::size_t i) {
     const std::string dir = opening::folderOf(intraday, market, m.lines[in[i]].ticker);
     if (dir.empty()) return;
     const auto days = opening::loadBars(dir);
-    auto& v = out[in[i]];
-    v.assign(m.days.size(), NAN);
-    for (std::size_t d = 0; d < v.size(); ++d) {
+    Seen& seen = out[in[i]];
+    seen.traded.assign(m.days.size(), NAN), seen.paid = seen.traded;
+    for (std::size_t d = 0; d < m.days.size(); ++d) {
       const auto bars = days.find(near::dateOf(m.days[d]));
       if (bars == days.end() || bars->second.empty()) continue;
-      double first = 0, late = 0;
+      double first = 0, late = 0, last = NAN;
       for (const auto& b : bars->second) {
         if (b.minute < bars->second.front().minute + 5) first += b.c * b.v / unit;
         if (b.minute >= close.buy - 10 && b.minute < close.buy + 5) late += b.c * b.v / unit;
+        if (b.minute < close.buy) last = b.c;
       }
-      v[d] = float(std::min(first, late));
+      seen.traded[d] = float(std::min(first, late));
+      if (const double part = last / unit / m.lines[in[i]].price[d]; std::fabs(part - 1) < 0.1) seen.paid[d] = float(part);
     }
   });
   return out;
@@ -391,6 +396,7 @@ struct Trade {
   std::size_t bought, sold;  // the session near whose close it was bought, and the one it was sold at the open of
   std::size_t share;
   double before, after;
+  bool real;  // on its 5-minute bars: an order fitted, at the price then
 };
 struct Test {
   double order = 0;
@@ -411,9 +417,14 @@ struct Priced {  // an offer after its costs at the order's value
 struct Shop {
   const Board& m;
   const Costs& costs;
-  double unit;
   std::vector<double> spread;
-  std::vector<std::vector<float>> traded;
+  std::vector<Seen> seen;
+  // What an offer's night made: from the price ten minutes before the close, where the 5-minute bars have it, else the close.
+  double night(const Offer& o) const {
+    const auto& paid = seen[o.share].paid;
+    return std::isfinite(paid[o.at + 1]) ? (1 + o.night) / paid[o.at + 1] - 1 : o.night;
+  }
+  bool real(const Offer& o) const { return std::isfinite(seen[o.share].paid[o.at + 1]) && roomOf(seen[o.share].traded, o.at); }
   // An evening's offers, the best after their costs first: bought across half the spread, sold in an auction without one.
   // `known`: only those whose 5-minute bars show an order fits; else a session older than the bars counts too.
   std::vector<Priced> priced(const std::vector<Offer>& offers, std::size_t from, std::size_t to, double order, bool known) const {
@@ -421,9 +432,10 @@ struct Shop {
     for (std::size_t i = from; i < to; ++i) {
       const Offer& o = offers[i];
       const Line& l = m.lines[o.share];
+      if (seen[o.share].traded.empty()) continue;
       const double price = l.price[o.at], cost = costs.roundTrip(order, l.ticker, price) - costs.spreadOf(l.ticker) + std::max(spread[o.share], tick(l.ticker, price) / price) / 2;
       if (o.promise <= cost || price > order) continue;
-      if (const auto room = roomOf(traded[o.share], o.at); room ? *room < order : known) continue;
+      if (const auto room = roomOf(seen[o.share].traded, o.at); room ? *room < order : known) continue;
       out.push_back({&o, cost, o.promise - cost});
     }
     std::stable_sort(out.begin(), out.end(), [](const Priced& a, const Priced& b) { return a.after > b.after; });
@@ -447,9 +459,9 @@ inline Test tested(const Shop& shop, const std::vector<Offer>& offers, double or
     const auto list = shop.priced(offers, b, e, order, false);
     for (std::size_t i = 0; i < std::min(list.size(), kPicks); ++i) {
       const auto& [o, cost, after] = list[i];
-      const double net = o->night - cost;
+      const double gross = shop.night(*o), net = gross - cost;
       for (std::size_t k = 0; k < kLeast.size() && after > kLeast[k]; ++k) made[k][0] += 1, made[k][1] += net, made[k][2] += net * net;
-      if (i < slots && after > t.least) t.trades.push_back({at + 1, at + 2, o->share, o->night, net});
+      if (i < slots && after > t.least) t.trades.push_back({at + 1, at + 2, o->share, gross, net, shop.real(*o)});
     }
   }
   return t;
@@ -465,13 +477,14 @@ struct Book {
   std::string asOf;  // the session it was made after
   double order = 0;
   std::size_t slots = 1;
+  bool cfd = false;         // bought as IBKR's CFDs on the shares
   std::string probe;        // the share that trades the most: what IBKR takes is asked on it while nothing is picked
   std::vector<Pick> picks;  // the best first, some more than the slots: one may not trade
   nlohmann::ordered_json test;
   nlohmann::ordered_json json() const {
     auto list = nlohmann::ordered_json::array();
     for (const auto& p : picks) list.push_back({{"ticker", p.ticker}, {"promise", p.promise}, {"cost", p.cost}, {"why", p.why}});
-    return {{"asOf", asOf}, {"order", order}, {"slots", slots}, {"probe", probe}, {"test", test}, {"picks", std::move(list)}};
+    return {{"asOf", asOf}, {"order", order}, {"slots", slots}, {"cfd", cfd}, {"probe", probe}, {"test", test}, {"picks", std::move(list)}};
   }
 };
 // The market's book after its last session. `most`: the most one order may be; `moneyFor`: the market's money on its
@@ -484,7 +497,7 @@ inline Book evening(const std::string& market, const std::vector<std::string>& e
   const auto offers = offersOf(m, sentencesOf(m, 60 * most));
   std::set<std::size_t> offered;
   for (const auto& o : offers) offered.insert(o.share);
-  const Shop shop{m, costs, unit, spreadsOf(m, costs), tradedAt(m, market, intraday, unit, offered)};
+  const Shop shop{m, costs, spreadsOf(m, costs), seenAt(m, market, intraday, unit, offered)};
   Test t;
   double money = moneyFor({});
   for (int round = 0; round < 3; ++round) {  // tested again on the money its record earns it, while that moves by a tenth
@@ -495,7 +508,7 @@ inline Book evening(const std::string& market, const std::vector<std::string>& e
     money = earned;
   }
   const auto busiest = std::max_element(m.lines.begin(), m.lines.end(), [](const Line& x, const Line& y) { return x.value.back() < y.value.back(); });
-  Book b{near::dateOf(m.days.back()), t.order, t.slots, busiest->ticker, {}, {}};
+  Book b{near::dateOf(m.days.back()), t.order, t.slots, costs.cfd, busiest->ticker, {}, {}};
   std::size_t last = offers.size();
   while (last > 0 && offers[last - 1].at + 1 == m.days.size()) --last;
   for (const auto& p : shop.priced(offers, last, offers.size(), t.order, true))
@@ -508,11 +521,14 @@ inline Book evening(const std::string& market, const std::vector<std::string>& e
     void add(const Trade& x) { ++n, won += x.after > 0, before += x.before, after += x.after; }
     nlohmann::ordered_json json(const char* what, const std::string& name) const { return {{what, name}, {"bought", n}, {"won", won}, {"before", before / std::max(1, n)}, {"after", after / std::max(1, n)}}; }
   };
-  Sum all;
+  Sum all, real;  // the whole test, and its trades on 5-minute bars: it buys while both made money
   std::map<std::string, Sum> years, shares;
-  for (const auto& x : t.trades) all.add(x), years[near::dateOf(m.days[x.bought]).substr(0, 4)].add(x), shares[m.lines[x.share].ticker].add(x);
+  for (const auto& x : t.trades) {
+    if (x.real) real.add(x);
+    all.add(x), years[near::dateOf(m.days[x.bought]).substr(0, 4)].add(x), shares[m.lines[x.share].ticker].add(x);
+  }
   b.test = all.json("market", market);
-  b.test.update({{"asOf", b.asOf}, {"slots", t.slots}, {"order", t.order}, {"least", t.least}, {"sessions", t.record(m).size()}});
+  b.test.update({{"asOf", b.asOf}, {"real", real.json("to", b.asOf)}, {"pays", all.after > 0 && real.after > 0}, {"slots", t.slots}, {"order", t.order}, {"least", t.least}, {"sessions", t.record(m).size()}});
   for (const auto& [d, x] : t.record(m)) b.test["record"][near::dateOf(d)] = std::round(x * 1e6) / 1e6;
   for (const auto& [y, v] : years) b.test["years"].push_back(v.json("year", y));
   std::vector<std::pair<std::string, Sum>> by(shares.begin(), shares.end());

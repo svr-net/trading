@@ -170,7 +170,7 @@ jobs:
         run: |
           : > report/near.json
           if jq -e --arg m "$MARKET" '.markets[$m].near' config/markets.json > /dev/null; then ofm ofm_scan near "$MARKET" data/eoddata data/intraday report/near.json | tee -a "$GITHUB_STEP_SUMMARY"; fi
-      # The night trades (scan/night.hpp), the same way (its "night": the exchanges), for orders/<MARKET>-night.json
+      # The night trades (scan/night.hpp), the same way, for orders/<MARKET>-night.json
       - name: The night trades
         continue-on-error: true
         run: |

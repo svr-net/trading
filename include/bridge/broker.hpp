@@ -56,6 +56,10 @@ struct Fill {
   double commission = 0, realizedPnl = 0;
 };
 
+// An index CFD (the index trade's: IBUST100), not a CFD on a share; and London's prices are in pence, an index CFD's not.
+inline bool isIndex(const Share& s) { return s.secType == "CFD" && s.symbol.starts_with("IB") && std::isdigit(static_cast<unsigned char>(s.symbol.back())); }
+inline double pence(const Share& s) { return s.currency == "GBP" && !isIndex(s) ? 100 : 1; }
+
 // The share's price increments by price band (low edge, increment), its smallest tick and price magnifier.
 struct Bar {
   std::string time;

@@ -476,6 +476,15 @@ same five ways. Only the nights repeat, in every market. Each market at its own 
 
 Built from it: Australia's nights (`include/scan/night.hpp`, `include/bridge/night.hpp`), on both voices. Its own test at the account's order size: 784 nights, 51% won, +0.38% each, seven of eight years up (2021 -0.09%); 3,240 and +0.32% with five orders a night.
 
+**Every market's, built on 1 January 2027.** The same learner and the same trade, at the account's order size in each market (one a night), the buy at the price ten minutes before the close wherever the 5-minute bars have it, and CFDs at 0.05% a side, EUR or GBP 3 at least, and a night's financing. A market buys while both columns make money:
+
+| A trade after costs | the whole test | on 5-minute prices, orders that fit | |
+|---|---|---|---|
+| **Australia** | +0.41%, 784, 50% won | +0.71%, 171 | buys |
+| EU, as CFDs | +0.20%, 343, 53% won | +0.08%, 91 | buys; too few to be sure of |
+| UK, as CFDs | +0.24%, 452, 48% won | -0.40%, 62 | does not |
+| US | +0.05%, 961, 52% won | -0.38%, 217 | does not |
+
 ## What the numbers leave out
 
 The share lists hold companies still listed, which flatters every share rule. Results dates miss foreign companies and six large banks. The

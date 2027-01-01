@@ -102,6 +102,13 @@ int main() {
     limits(R"({"invested": 0.4})");
     expect(!a.buy(uk, 1000, 249) && says(a.why, "all positions together"), "everything together over its part", a.why);
   }
+  {  // a CFD on one of London's shares: a share's part, in pence
+    fresh();
+    Account a;
+    Share on = uk;
+    on.secType = "CFD";
+    expect(!a.buy(on, 1100, 249) && says(a.why, "over the 5% allowed") && a.buy(on, 1000, 249), "a CFD on a share at 249p: 1,000 pass, 1,100 do not", a.why);
+  }
   {  // the world fund's own part: this one listing's alone
     fresh();
     Account a;

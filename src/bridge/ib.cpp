@@ -612,9 +612,9 @@ Share Ib::qualify(const Share& s) {
 }
 
 Share Ib::exitShare(const Share& s) {
-  const Share q = qualify({s.conId, s.conId != 0 ? "" : s.symbol, "", "", s.conId != 0 ? "" : s.currency});
+  const Share q = qualify({s.conId, s.conId != 0 ? "" : s.symbol, "", "", s.conId != 0 ? "" : s.currency, s.secType});
   if (!q.valid()) return {};
-  return q.routed(!q.primaryExchange.empty() ? q.primaryExchange : q.exchange);
+  return q.routed(q.secType == "CFD" ? "SMART" : !q.primaryExchange.empty() ? q.primaryExchange : q.exchange);
 }
 
 Ticks Ib::ticks(const Share& s) {

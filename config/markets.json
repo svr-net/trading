@@ -2,6 +2,7 @@
   "about": "Each market's model for the daily scan (apps/ofm_scan), run by the engine apps/ofm_strategy: no strategy. Every share with a year of real bars is learnt from, unless its round trip costs more than it usually moves while a trade is held; at each close the behaviour drops the shares no trade could be forecast to pay in, before any trade is learnt, and of the rest, the most promising first, the nested Monte Carlo simulates every share's next session from blocks of real days, its spread shaped walk-forward by a neural network; it takes only the candidates whose trades behave like the trades that made money after their costs over the last year (a ridge regression of the candidates' real results after their costs on the fifths of their shares' ranked features and their trades' own, refitted at every reset: a candidate is taken only when its forecast is over 0), and chooses the book with the most expected log growth less 0.1 times its expected shortfall (mcesl), each trade's buy limit and bracket learnt on its share's replayed sessions after its costs (an order placed only when that pays). A share is a candidate only when it trades at least 100,000 a day (minvalue: an order must be able to fill). Bought 5 minutes after the open or at its limit during the day, in every market: each 5-minute check looks for new buys. Each market learns its own settings (\"params\" is where it started, \"learn\" each setting's range): every scan runs the settings in use and a step either way of three of them in turn, chosen walk-forward, each day the one whose year before was best; the next night starts from the choice (the published book's settings). Every market's buy fills at most 20% of its first 5-minute bar (entrypart 0.2: a fact of trading, not learnt), the UK's orders up to 2% of a share's daily traded value (--adv-share 0.02) and held up to its learnt longest (hold, at most 5 sessions) under its bracket, which works at IBKR from the fill (good till cancelled, kept working by the bridge's 5-minute checks): sold at the take-profit, the stop, or the close of its last session. Everything is after the broker's costs (IBKR's commissions on the plan the account's own fills show, docs/ibkr.md 2h; UK stamp duty on non-AIM shares, none on AIM: tools/eoddata/aim.txt). The scan replays the trades on their real 5-minute bars (include/scan/intraday.hpp): the 5-minute rule and a market whose trades lose there places nothing. A market's lead (\"lead\": APAC's the US): its orders set from the open the lead's session since its close implies (the close times exp(beta x the lead's move), beta the open's gap on it learnt walk-forward on the 250 sessions before; ofm_scan lead: the lead's shares' mean daily move), in the backtest and at the bridge's placing alike. A market's budget ({\"total\": T, \"slots\": [k, ...]}) runs the model once for each book of k positions and keeps the k whose year before was best. The account ({\"daily_max\": D, \"currency\": \"EUR\"}): at most D across the markets. \"paper_floor\" (on paper): the least share each market gets; 0. \"fund\": a market's own funding apart from fund_t: \"always\" money on its record whatever the rule (the UK, 19 Dec: its year +20.2% with t 1.89, its last 120 days -3.8% a year), \"never\" none (its record left out of the split); the others by the rule. \"fund_t\": every market prepared and scanned, money only to one whose own record (the replay the split is chosen on) shows an edge, its mean day at least fund_t standard errors over nothing and still gaining over its last 120 days; the others none until theirs does.",
   "markets": {
     "UK": {
+      "night": {"cfd": true},
       "live": {
         "name": "model",
         "params": {
@@ -41,6 +42,7 @@
     },
     "EU": {
       "near": true,
+      "night": {"cfd": true},
       "live": {
         "name": "model",
         "params": {
@@ -79,6 +81,7 @@
     },
     "US": {
       "near": {"under": "FRA:SXR8"},
+      "night": {},
       "live": {
         "name": "model",
         "params": {
@@ -117,7 +120,7 @@
     },
     "APAC": {
       "lead": "US",
-      "night": ["ASX"],
+      "night": {"exchanges": ["ASX"]},
       "live": {
         "name": "model",
         "params": {
